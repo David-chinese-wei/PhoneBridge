@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/playerRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_player">
+
+    <!-- 顶部返回 -->
+    <TextView
+        android:id="@+id/btnPlayerBack"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_marginLeft="18dp"
+        android:layout_marginTop="14dp"
+        android:background="@drawable/bg_circle_ghost"
+        android:gravity="center"
+        android:text="‹"
+        android:textColor="@color/pb_text"
+        android:textSize="26sp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|right"
+        android:layout_marginRight="24dp"
+        android:layout_marginTop="22dp"
+        android:letterSpacing="0.16"
+        android:text="PHONEBRIDGE · LANDSCAPE PLAYER"
+        android:textColor="#7E8F80"
+        android:textSize="10sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="34dp"
+        android:paddingRight="34dp">
+
+        <com.dianxing.phonebridge.ui.DiscView
+            android:id="@+id/discView"
+            android:layout_width="200dp"
+            android:layout_height="200dp" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="28dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:text="NOW PLAYING · 电脑系统声音"
+                android:textColor="@color/pb_lime"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvTrackTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="电脑未在播放"
+                android:textColor="@color/pb_text"
+                android:textSize="25sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvTrackSub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="在电脑上播放音乐后，这里会显示实时播放状态"
+                android:textColor="@color/pb_muted"
+                android:textSize="12sp" />
+
+            <com.dianxing.phonebridge.ui.VisualizerView
+                android:id="@+id/visualizer"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="10dp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="播放进度（拖动可调节电脑端播放位置）"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/tvPlayerPos"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="--:-- / --:--"
+                    android:textColor="@color/pb_lime"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/sbPlayerProgress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="1000"
+                android:progressDrawable="@drawable/seekbar_progress"
+                android:thumbTint="@color/pb_lime" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnPlayerPrev"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    style="@style/PbRoundGhost"
+                    android:text="«" />
+
+                <TextView
+                    android:id="@+id/btnPlayerPlay"
+                    android:layout_width="58dp"
+                    android:layout_height="58dp"
+                    android:layout_marginLeft="12dp"
+                    style="@style/PbRoundLime"
+                    android:text="▶" />
+
+                <TextView
+                    android:id="@+id/btnPlayerNext"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginLeft="12dp"
+                    style="@style/PbRoundGhost"
+                    android:text="»" />
+
+                <TextView
+                    android:id="@+id/btnPlayerMute"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="16dp"
+                    android:background="@drawable/bg_btn_ghost"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="静音"
+                    android:textColor="@color/pb_text"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnPlayerSpeakerOn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="12dp"
+                    android:background="@drawable/bg_btn_ghost"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="开启电脑声音回传"
+                    android:textColor="@color/pb_lime"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

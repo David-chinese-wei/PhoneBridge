@@ -1,0 +1,168 @@
+<UserControl x:Class="PhoneBridge.Desktop.Pages.DevicesPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="Transparent" Focusable="False">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,20,24,24">
+            <TextBlock Text="设备" Style="{StaticResource PageTitle}" />
+            <TextBlock Text="配对手机：扫码、手动输入 IP 或通过 USB 接入" Style="{StaticResource PageSubtitle}" />
+
+            <Grid Margin="0,18,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 左列 -->
+                <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                    <!-- 配对信息 -->
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="配对信息" Style="{StaticResource CardTitle}" />
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="本机 IP 地址" Style="{StaticResource SectionLabel}" />
+                                    <TextBlock x:Name="LocalIpsText" Text="—" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    <Grid Margin="0,14,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="监听端口" Style="{StaticResource SectionLabel}" />
+                                            <TextBlock x:Name="PairPortText" Text="47811" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,0" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="26,0,0,0">
+                                            <TextBlock Text="连接 PIN" Style="{StaticResource SectionLabel}" />
+                                            <TextBox x:Name="PairPinBox" Style="{StaticResource DarkTextBox}" Width="92" Margin="0,4,0,0" MaxLength="16" />
+                                        </StackPanel>
+                                        <Button Grid.Column="2" Content="保存 PIN" Style="{StaticResource SecondaryButton}" VerticalAlignment="Bottom" Margin="10,0,0,0" Click="SavePinButton_Click" />
+                                    </Grid>
+                                    <TextBlock x:Name="PairSaveStatus" Text="" Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="手机端扫码，或手动输入 IP:端口 与 PIN 发起连接" Style="{StaticResource SecondaryText}" Margin="0,12,0,0" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="PairUriText" Style="{StaticResource MutedText}" FontFamily="Consolas" Margin="0,8,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Border Grid.Column="1" Background="#FFFFFF" CornerRadius="10" Padding="10" Margin="16,0,0,0" VerticalAlignment="Top">
+                                    <Image x:Name="QrImage" Width="156" Height="156" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                                </Border>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 手动 IP 配对 -->
+                    <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock Text="手动 IP 配对" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="手机在设置中切换为「电脑连接手机（监听模式）」时使用；连接后本机作为拨号方接入。" Style="{StaticResource SecondaryText}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="84" />
+                                    <ColumnDefinition Width="84" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="手机 IP" Style="{StaticResource SectionLabel}" />
+                                    <TextBox x:Name="ManualIpBox" Style="{StaticResource DarkTextBox}" Margin="0,4,8,0" Text="192.168.1.100" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="端口" Style="{StaticResource SectionLabel}" />
+                                    <TextBox x:Name="ManualPortBox" Style="{StaticResource DarkTextBox}" Margin="0,4,8,0" Text="47811" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="PIN" Style="{StaticResource SectionLabel}" />
+                                    <TextBox x:Name="ManualPinBox" Style="{StaticResource DarkTextBox}" Margin="0,4,8,0" MaxLength="16" />
+                                </StackPanel>
+                                <Button x:Name="DialButton" Grid.Column="3" Content="连接" Style="{StaticResource PrimaryButton}" VerticalAlignment="Bottom" Click="DialButton_Click" />
+                            </Grid>
+                            <TextBlock x:Name="DialStatusText" Text="" Style="{StaticResource MutedText}" Margin="0,10,0,0" TextWrapping="Wrap" />
+
+                            <Border Height="1" Background="{StaticResource BorderSoftBrush}" Margin="0,14,0,12" />
+
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="扫描局域网监听端" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ScanStatusText" Text="未扫描" Style="{StaticResource MutedText}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <Button x:Name="ScanButton" Content="扫描局域网" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right" Click="ScanButton_Click" />
+                            </Grid>
+                            <ListBox x:Name="ScanList" Style="{StaticResource DarkListBox}" ItemContainerStyle="{StaticResource DarkListItem}" Margin="0,8,0,0" MaxHeight="170" SelectionChanged="ScanList_SelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12" />
+                                                <TextBlock Text="{Binding Detail}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding Badge}" Foreground="{StaticResource AccentCyanBrush}" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <TextBlock x:Name="ScanEmptyText" Text="点击「扫描局域网」发现处于监听模式的手机" Style="{StaticResource MutedText}" Margin="0,8,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- 右列 -->
+                <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                    <!-- USB 连接 -->
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="USB 连接（adb 自动检测）" Style="{StaticResource CardTitle}" />
+                            <Grid Margin="0,14,0,0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse x:Name="AdbDot" Width="8" Height="8" Fill="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="AdbStateText" Text="正在检测 adb…" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" Margin="8,0,0,0" />
+                                </StackPanel>
+                                <Button x:Name="AdbRefreshButton" Content="立即检测" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" Click="AdbRefreshButton_Click" />
+                            </Grid>
+                            <TextBlock x:Name="AdbDetailText" Text="" Style="{StaticResource SecondaryText}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                            <Border Background="{StaticResource InsetBrush}" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="检测到 device 状态设备时自动执行：" Style="{StaticResource MutedText}" />
+                                    <TextBlock x:Name="AdbCommandText" Text="adb -s &lt;serial&gt; reverse tcp:47811 tcp:47811" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="随后手机端连接 127.0.0.1:47811 即可经 USB 接入本机（每 2 秒自动轮询一次，隐藏窗口执行）。" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 历史设备 -->
+                    <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock Text="历史设备" Style="{StaticResource CardTitle}" />
+                            <ItemsControl x:Name="HistoryList" Margin="0,10,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding Detail}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding TimeText}" Foreground="{StaticResource TextMutedBrush}" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Top" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="HistoryEmptyText" Text="暂无历史设备" Style="{StaticResource MutedText}" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

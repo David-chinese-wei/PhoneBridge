@@ -1,0 +1,52 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PhoneBridge.Core", "PhoneBridge.Core\PhoneBridge.Core.csproj", "{5877483C-F36A-414B-A6B0-4DE60309A51D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PhoneBridge.Audio", "PhoneBridge.Audio\PhoneBridge.Audio.csproj", "{9DC5F579-F809-49C8-9DB5-0D78F6EA67A0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PhoneBridge.Video", "PhoneBridge.Video\PhoneBridge.Video.csproj", "{3399F29B-860C-4DA9-9ABE-B5783FABF21F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PhoneBridge.Desktop", "PhoneBridge.Desktop\PhoneBridge.Desktop.csproj", "{873795CE-ADD6-474B-8111-C3DE768E253B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PhoneBridge.TestHost", "PhoneBridge.TestHost\PhoneBridge.TestHost.csproj", "{E4D0FBF7-EB7C-4B89-BAE9-E395432A28E1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PhoneBridge.Tests", "PhoneBridge.Tests\PhoneBridge.Tests.csproj", "{5190FD54-9B23-4681-9919-55ED0864F53F}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{5877483C-F36A-414B-A6B0-4DE60309A51D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5877483C-F36A-414B-A6B0-4DE60309A51D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5877483C-F36A-414B-A6B0-4DE60309A51D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5877483C-F36A-414B-A6B0-4DE60309A51D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9DC5F579-F809-49C8-9DB5-0D78F6EA67A0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9DC5F579-F809-49C8-9DB5-0D78F6EA67A0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9DC5F579-F809-49C8-9DB5-0D78F6EA67A0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9DC5F579-F809-49C8-9DB5-0D78F6EA67A0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3399F29B-860C-4DA9-9ABE-B5783FABF21F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3399F29B-860C-4DA9-9ABE-B5783FABF21F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3399F29B-860C-4DA9-9ABE-B5783FABF21F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3399F29B-860C-4DA9-9ABE-B5783FABF21F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{873795CE-ADD6-474B-8111-C3DE768E253B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{873795CE-ADD6-474B-8111-C3DE768E253B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{873795CE-ADD6-474B-8111-C3DE768E253B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{873795CE-ADD6-474B-8111-C3DE768E253B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E4D0FBF7-EB7C-4B89-BAE9-E395432A28E1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E4D0FBF7-EB7C-4B89-BAE9-E395432A28E1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E4D0FBF7-EB7C-4B89-BAE9-E395432A28E1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E4D0FBF7-EB7C-4B89-BAE9-E395432A28E1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5190FD54-9B23-4681-9919-55ED0864F53F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5190FD54-9B23-4681-9919-55ED0864F53F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5190FD54-9B23-4681-9919-55ED0864F53F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5190FD54-9B23-4681-9919-55ED0864F53F}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

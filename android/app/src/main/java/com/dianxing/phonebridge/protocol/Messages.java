@@ -1,0 +1,980 @@
+package com.dianxing.phonebridge.protocol;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.List;
+
+/** PBCP v1 各消息的 JSON 构造与解析。未知字段一律忽略。 */
+public final class Messages {
+    private Messages() {
+    }
+
+    public static final Charset UTF8 = Charset.forName("UTF-8");
+
+    public static final String STREAM_VIDEO = "video";
+    public static final String STREAM_MIC = "microphone";
+    public static final String STREAM_SPEAKER = "speaker";
+
+    public static final String CMD_SET_VIDEO_CONFIG = "set_video_config";
+    public static final String CMD_SWITCH_CAMERA = "switch_camera";
+    public static final String CMD_SET_CAMERA = "set_camera";
+    public static final String CMD_SET_TORCH = "set_torch";
+    public static final String CMD_SET_MIC_CONFIG = "set_mic_config";
+    public static final String CMD_SET_SPEAKER_CONFIG = "set_speaker_config";
+    public static final String CMD_SET_SPEAKER_VOLUME = "set_speaker_volume";
+    public static final String CMD_REQUEST_KEYFRAME = "request_keyframe";
+    /** 手机 → 电脑：反控电脑音量（0.0~1.0，绝对音量）。 */
+    public static final String CMD_SET_PC_VOLUME = "set_pc_volume";
+    /** 手机 → 电脑：媒体键（play_pause / next / prev / stop / mute）。 */
+    public static final String CMD_MEDIA_KEY = "media_key";
+    /** 手机 → 电脑：快捷操作（lock / show_desktop / task_manager）。 */
+    public static final String CMD_PC_ACTION = "pc_action";
+    /** 电脑 → 手机：电脑播放状态与系统音量（供音乐播放器模块显示）。 */
+    public static final String CMD_MEDIA_STATE = "media_state";
+    /** 手机 → 电脑：拖动媒体播放进度（毫秒）。 */
+    public static final String CMD_MEDIA_SEEK = "media_seek";
+    /** 电脑 → 手机：电脑运行状态（CPU / 内存 / 运行时长）。 */
+    public static final String CMD_PC_STATS = "pc_stats";
+    /** 手机 → 电脑：多链路分流计划（routes / link_mbps / audio_priority）。 */
+    public static final String CMD_LINK_PLAN = "link_plan";
+    /** 电脑 → 手机：多链路实时分流状态。 */
+    public static final String CMD_LINK_STATUS = "link_status";
+    /** 手机 → 电脑：键盘音量键映射事件（up / down / mute）。 */
+    public static final String CMD_VOLUME_KEY = "volume_key";
+
+    // ---------------------------------------------------------------------
+    // 通用辅助
+    // ---------------------------------------------------------------------
+
+    private static JSONObject put(JSONObject o, String k, Object v) {
+        try {
+            o.put(k, v);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        return o;
+    }
+
+    public static byte[] toBytes(JSONObject o) {
+        return o.toString().getBytes(UTF8);
+    }
+
+    public static JSONObject toJsonObject(byte[] payload) throws JSONException {
+        return new JSONObject(new String(payload, UTF8));
+    }
+
+    /** 安全解析 JSON 对象，失败返回 null。 */
+    public static JSONObject parseQuietly(byte[] payload) {
+        try {
+            return new JSONObject(new String(payload, UTF8));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static JSONObject optObject(JSONObject o, String key) {
+        if (o == null || !o.has(key) || o.isNull(key)) {
+            return null;
+        }
+        JSONObject v = o.optJSONObject(key);
+        return v;
+    }
+
+    // ---------------------------------------------------------------------
+    // 配置模型
+    // ---------------------------------------------------------------------
+
+    public static class VideoConfig {
+        public int width = 1280;
+        public int height = 720;
+        public int fps = 30;
+        public String format = "mjpeg";
+        public int rotation = 0;
+        public boolean mirror = false;
+
+        public VideoConfig() {
+        }
+
+        public VideoConfig(int width, int height, int fps, int rotation, boolean mirror) {
+            this.width = width;
+            this.height = height;
+            this.fps = fps;
+            this.rotation = rotation & 0xFF;
+            this.mirror = mirror;
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            put(o, "width", width);
+            put(o, "height", height);
+            put(o, "fps", fps);
+            put(o, "format", format == null ? "mjpeg" : format);
+            put(o, "rotation", rotation);
+            put(o, "mirror", mirror);
+            return o;
+        }
+
+        public static VideoConfig fromJson(JSONObject o) {
+            VideoConfig c = new VideoConfig();
+            if (o == null) {
+                return c;
+            }
+            c.width = o.optInt("width", c.width);
+            c.height = o.optInt("height", c.height);
+            c.fps = o.optInt("fps", c.fps);
+            String f = o.optString("format", "mjpeg");
+            c.format = (f == null || f.length() == 0) ? "mjpeg" : f;
+            c.rotation = o.optInt("rotation", 0);
+            c.mirror = o.optBoolean("mirror", false);
+            return c;
+        }
+
+        /** 比较宽高/帧率/格式（用于 STREAM_STATE 幂等判断）。 */
+        public boolean sameStream(VideoConfig other) {
+            if (other == null) {
+                return false;
+            }
+            return width == other.width && height == other.height && fps == other.fps
+                    && (format == null ? "mjpeg" : format).equals(other.format == null ? "mjpeg" : other.format);
+        }
+
+        /** 比较显示属性（rotation / mirror）。 */
+        public boolean sameDisplay(VideoConfig other) {
+            return other != null && rotation == other.rotation && mirror == other.mirror;
+        }
+
+        public boolean equalsAll(VideoConfig other) {
+            return sameStream(other) && sameDisplay(other);
+        }
+
+        public VideoConfig copy() {
+            return new VideoConfig(width, height, fps, rotation, mirror);
+        }
+
+        @Override
+        public String toString() {
+            return width + "x" + height + "@" + fps + " rot=" + rotation + " mirror=" + mirror;
+        }
+    }
+
+    public static class AudioConfig {
+        public int sampleRate = 44100;
+        public int channels = 1;
+        public String format = "pcm_s16le";
+
+        public AudioConfig() {
+        }
+
+        public AudioConfig(int sampleRate, int channels) {
+            this.sampleRate = sampleRate;
+            this.channels = channels;
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            put(o, "sampleRate", sampleRate);
+            put(o, "channels", channels);
+            put(o, "format", format == null ? "pcm_s16le" : format);
+            return o;
+        }
+
+        public static AudioConfig fromJson(JSONObject o, int defaultRate, int defaultChannels) {
+            AudioConfig c = new AudioConfig(defaultRate, defaultChannels);
+            if (o == null) {
+                return c;
+            }
+            c.sampleRate = o.optInt("sampleRate", defaultRate);
+            c.channels = o.optInt("channels", defaultChannels);
+            String f = o.optString("format", "pcm_s16le");
+            c.format = (f == null || f.length() == 0) ? "pcm_s16le" : f;
+            return c;
+        }
+
+        public boolean sameStream(AudioConfig other) {
+            if (other == null) {
+                return false;
+            }
+            return sampleRate == other.sampleRate && channels == other.channels
+                    && (format == null ? "pcm_s16le" : format).equals(other.format == null ? "pcm_s16le" : other.format);
+        }
+
+        public AudioConfig copy() {
+            return new AudioConfig(sampleRate, channels);
+        }
+
+        @Override
+        public String toString() {
+            return sampleRate + "Hz/" + channels + "ch";
+        }
+    }
+
+    public static class StreamConfigSet {
+        public VideoConfig video;
+        public AudioConfig mic;
+        public AudioConfig speaker;
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            if (video != null) {
+                put(o, "video", video.toJson());
+            }
+            if (mic != null) {
+                put(o, "mic", mic.toJson());
+            }
+            if (speaker != null) {
+                put(o, "speaker", speaker.toJson());
+            }
+            return o;
+        }
+
+        public static StreamConfigSet fromJson(JSONObject o) {
+            StreamConfigSet s = new StreamConfigSet();
+            if (o == null) {
+                return s;
+            }
+            JSONObject v = optObject(o, "video");
+            if (v != null) {
+                s.video = VideoConfig.fromJson(v);
+            }
+            JSONObject m = optObject(o, "mic");
+            if (m != null) {
+                s.mic = AudioConfig.fromJson(m, 44100, 1);
+            }
+            JSONObject sp = optObject(o, "speaker");
+            if (sp != null) {
+                s.speaker = AudioConfig.fromJson(sp, 48000, 2);
+            }
+            return s;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // HELLO / HELLO_ACK
+    // ---------------------------------------------------------------------
+
+    public static class Hello {
+        public int protocol = Protocol.VERSION;
+        public String role = Protocol.ROLE_ANDROID;
+        public String deviceId = "";
+        public String name = "";
+        public String model = "";
+        public String osVersion = "";
+        public int sdk = 0;
+        public String appVersion = "1.0.0";
+        public String pin = "";
+        /** 本连接使用的物理链路：wifi / usb / bt。 */
+        public String link = "wifi";
+        public List<String> videoFormats = new ArrayList<String>();
+        public boolean mic = true;
+        public boolean speaker = true;
+        public StreamConfigSet config = new StreamConfigSet();
+
+        public Hello() {
+            videoFormats.add("mjpeg");
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            put(o, "protocol", protocol);
+            put(o, "role", role);
+            put(o, "deviceId", deviceId);
+            put(o, "name", name);
+            put(o, "model", model);
+            put(o, "osVersion", osVersion);
+            put(o, "sdk", sdk);
+            put(o, "appVersion", appVersion);
+            put(o, "pin", pin == null ? "" : pin);
+            put(o, "link", link == null ? "wifi" : link);
+            JSONObject caps = new JSONObject();
+            JSONArray arr = new JSONArray();
+            if (videoFormats != null) {
+                for (int i = 0; i < videoFormats.size(); i++) {
+                    arr.put(videoFormats.get(i));
+                }
+            }
+            put(caps, "video", arr);
+            put(caps, "mic", mic);
+            put(caps, "speaker", speaker);
+            put(o, "capabilities", caps);
+            put(o, "config", config == null ? new StreamConfigSet().toJson() : config.toJson());
+            return o;
+        }
+
+        public static Hello fromJson(JSONObject o) {
+            Hello h = new Hello();
+            if (o == null) {
+                return h;
+            }
+            h.protocol = o.optInt("protocol", 0);
+            h.role = o.optString("role", "");
+            h.deviceId = o.optString("deviceId", "");
+            h.name = o.optString("name", "");
+            h.model = o.optString("model", "");
+            h.osVersion = o.optString("osVersion", "");
+            h.sdk = o.optInt("sdk", 0);
+            h.appVersion = o.optString("appVersion", "");
+            h.pin = o.optString("pin", "");
+            JSONObject caps = optObject(o, "capabilities");
+            if (caps != null) {
+                JSONArray arr = caps.optJSONArray("video");
+                List<String> list = new ArrayList<String>();
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String s = arr.optString(i, "");
+                        if (s != null && s.length() > 0) {
+                            list.add(s);
+                        }
+                    }
+                }
+                h.videoFormats = list;
+                h.mic = caps.optBoolean("mic", true);
+                h.speaker = caps.optBoolean("speaker", true);
+            }
+            JSONObject cfg = optObject(o, "config");
+            if (cfg != null) {
+                StreamConfigSet set = StreamConfigSet.fromJson(cfg);
+                if (set.video != null) {
+                    h.config.video = set.video;
+                }
+                if (set.mic != null) {
+                    h.config.mic = set.mic;
+                }
+                if (set.speaker != null) {
+                    h.config.speaker = set.speaker;
+                }
+            }
+            return h;
+        }
+    }
+
+    public static class HelloAck {
+        public int protocol = Protocol.VERSION;
+        public boolean ok = false;
+        public String code = "";
+        public String message = "";
+        public String serverId = "";
+        public String name = "";
+        public String sessionId = "";
+        public boolean pinRequired = false;
+        public long serverTimeMs = 0;
+        public StreamConfigSet config = new StreamConfigSet();
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            put(o, "protocol", protocol);
+            put(o, "ok", ok);
+            if (!ok) {
+                put(o, "code", code == null ? "" : code);
+                if (message != null && message.length() > 0) {
+                    put(o, "message", message);
+                }
+                return o;
+            }
+            put(o, "serverId", serverId == null ? "" : serverId);
+            put(o, "name", name == null ? "" : name);
+            put(o, "sessionId", sessionId == null ? "" : sessionId);
+            put(o, "pinRequired", pinRequired);
+            put(o, "serverTimeMs", serverTimeMs);
+            if (config != null) {
+                put(o, "config", config.toJson());
+            }
+            return o;
+        }
+
+        public static HelloAck fromJson(JSONObject o) {
+            HelloAck a = new HelloAck();
+            if (o == null) {
+                return a;
+            }
+            a.protocol = o.optInt("protocol", 0);
+            a.ok = o.optBoolean("ok", false);
+            a.code = o.optString("code", "");
+            a.message = o.optString("message", "");
+            a.serverId = o.optString("serverId", "");
+            a.name = o.optString("name", "");
+            a.sessionId = o.optString("sessionId", "");
+            a.pinRequired = o.optBoolean("pinRequired", false);
+            a.serverTimeMs = o.optLong("serverTimeMs", 0L);
+            JSONObject cfg = optObject(o, "config");
+            if (cfg != null) {
+                StreamConfigSet set = StreamConfigSet.fromJson(cfg);
+                if (set.video != null) {
+                    a.config.video = set.video;
+                }
+                if (set.mic != null) {
+                    a.config.mic = set.mic;
+                }
+                if (set.speaker != null) {
+                    a.config.speaker = set.speaker;
+                }
+            }
+            return a;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // STREAM_STATE
+    // ---------------------------------------------------------------------
+
+    public static class StreamState {
+        public String channel = STREAM_VIDEO;
+        public boolean on = false;
+        public JSONObject configJson; // 原始 config（可能为 null）
+        public VideoConfig videoConfig;
+        public AudioConfig audioConfig;
+        public String reason;
+
+        public StreamState() {
+        }
+
+        public static StreamState video(VideoConfig cfg) {
+            StreamState s = new StreamState();
+            s.channel = STREAM_VIDEO;
+            s.on = true;
+            s.videoConfig = cfg == null ? new VideoConfig() : cfg.copy();
+            s.configJson = s.videoConfig.toJson();
+            return s;
+        }
+
+        public static StreamState videoOff(String reason) {
+            StreamState s = new StreamState();
+            s.channel = STREAM_VIDEO;
+            s.on = false;
+            s.reason = reason;
+            return s;
+        }
+
+        public static StreamState mic(AudioConfig cfg) {
+            StreamState s = new StreamState();
+            s.channel = STREAM_MIC;
+            s.on = true;
+            s.audioConfig = cfg == null ? new AudioConfig(44100, 1) : cfg.copy();
+            s.configJson = s.audioConfig.toJson();
+            return s;
+        }
+
+        public static StreamState micOff(String reason) {
+            StreamState s = new StreamState();
+            s.channel = STREAM_MIC;
+            s.on = false;
+            s.reason = reason;
+            return s;
+        }
+
+        public static StreamState speaker(AudioConfig cfg) {
+            StreamState s = new StreamState();
+            s.channel = STREAM_SPEAKER;
+            s.on = true;
+            s.audioConfig = cfg == null ? new AudioConfig(48000, 2) : cfg.copy();
+            s.configJson = s.audioConfig.toJson();
+            return s;
+        }
+
+        public static StreamState speakerOff(String reason) {
+            StreamState s = new StreamState();
+            s.channel = STREAM_SPEAKER;
+            s.on = false;
+            s.reason = reason;
+            return s;
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            put(o, "channel", channel);
+            put(o, "state", on ? "on" : "off");
+            if (on) {
+                JSONObject cfg = configJson;
+                if (cfg == null) {
+                    if (STREAM_VIDEO.equals(channel)) {
+                        cfg = (videoConfig == null ? new VideoConfig() : videoConfig).toJson();
+                    } else if (STREAM_MIC.equals(channel)) {
+                        cfg = (audioConfig == null ? new AudioConfig(44100, 1) : audioConfig).toJson();
+                    } else {
+                        cfg = (audioConfig == null ? new AudioConfig(48000, 2) : audioConfig).toJson();
+                    }
+                }
+                put(o, "config", cfg);
+            }
+            if (reason != null && reason.length() > 0) {
+                put(o, "reason", reason);
+            }
+            return o;
+        }
+
+        public static StreamState fromJson(JSONObject o) {
+            StreamState s = new StreamState();
+            if (o == null) {
+                return s;
+            }
+            s.channel = o.optString("channel", "");
+            s.on = "on".equals(o.optString("state", "off"));
+            s.reason = o.optString("reason", "");
+            JSONObject cfg = optObject(o, "config");
+            s.configJson = cfg;
+            if (cfg != null) {
+                if (STREAM_VIDEO.equals(s.channel)) {
+                    s.videoConfig = VideoConfig.fromJson(cfg);
+                } else if (STREAM_MIC.equals(s.channel)) {
+                    s.audioConfig = AudioConfig.fromJson(cfg, 44100, 1);
+                } else if (STREAM_SPEAKER.equals(s.channel)) {
+                    s.audioConfig = AudioConfig.fromJson(cfg, 48000, 2);
+                }
+            }
+            return s;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // STATS
+    // ---------------------------------------------------------------------
+
+    public static JSONObject buildStats(double fps, double videoKbps, double audioKbps, long droppedVideo,
+                                        long droppedAudio, double rttMs, double mediaQueueMs) {
+        JSONObject o = new JSONObject();
+        put(o, "fps", round3(fps));
+        put(o, "videoKbps", round3(videoKbps));
+        put(o, "audioKbps", round3(audioKbps));
+        put(o, "droppedVideo", droppedVideo);
+        put(o, "droppedAudio", droppedAudio);
+        put(o, "rttMs", round3(rttMs));
+        put(o, "mediaQueueMs", round3(mediaQueueMs));
+        return o;
+    }
+
+    private static double round3(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return 0;
+        }
+        return Math.round(v * 1000.0) / 1000.0;
+    }
+
+    // ---------------------------------------------------------------------
+    // CONTROL
+    // ---------------------------------------------------------------------
+
+    public static JSONObject controlSetVideoConfig(int width, int height, int fps) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SET_VIDEO_CONFIG);
+        put(o, "width", width);
+        put(o, "height", height);
+        put(o, "fps", fps);
+        return o;
+    }
+
+    public static JSONObject controlSwitchCamera() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SWITCH_CAMERA);
+        return o;
+    }
+
+    /** 手机 → 电脑：设置电脑系统音量（0.0~1.0）。 */
+    public static JSONObject controlSetPcVolume(double volume) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SET_PC_VOLUME);
+        put(o, "volume", Math.round(Math.max(0, Math.min(1, volume)) * 1000.0) / 1000.0);
+        return o;
+    }
+
+    /** 手机 → 电脑：发送媒体键。key ∈ play_pause / next / prev / stop / mute。 */
+    public static JSONObject controlMediaKey(String key) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MEDIA_KEY);
+        put(o, "key", key == null ? "" : key);
+        return o;
+    }
+
+    /** 手机 → 电脑：快捷操作。action ∈ lock / show_desktop / task_manager / sleep / shutdown / restart / screenshot / explorer / settings / alt_tab / run / launch。 */
+    public static JSONObject controlPcAction(String action) {
+        return controlPcAction(action, null);
+    }
+
+    /** 手机 → 电脑：快捷操作（带目标，如 action=launch 时 target=browser/vscode/blender/terminal/explorer/settings）。 */
+    public static JSONObject controlPcAction(String action, String target) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_PC_ACTION);
+        put(o, "action", action == null ? "" : action);
+        if (target != null && target.length() > 0) {
+            put(o, "target", target);
+        }
+        return o;
+    }
+
+    /** 手机 → 电脑：拖动播放进度（毫秒）。 */
+    public static JSONObject controlMediaSeek(long positionMs) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MEDIA_SEEK);
+        put(o, "positionMs", Math.max(0, positionMs));
+        return o;
+    }
+
+    /** 电脑 → 手机：播放状态（media_state）。含系统媒体会话的曲名/艺术家/进度/时长。 */
+    public static class MediaState {
+        public double volume = 0;       // 电脑系统音量 0..1
+        public boolean playing = false; // 电脑是否正在输出声音
+        public double level = 0;        // 系统输出电平 RMS 0..1（用于可视化）
+        public boolean hasSession = false; // 是否存在系统媒体会话（可显示曲名/进度）
+        public String title = "";       // 曲名
+        public String artist = "";      // 艺术家
+        public long positionMs = 0;     // 播放位置（毫秒）
+        public long durationMs = 0;     // 总时长（毫秒）
+        public boolean valid = false;   // 是否收到过 media_state
+        public long updatedAtMs = 0;    // 本地接收时刻（SystemClock.elapsedRealtime）
+
+        public static MediaState fromJson(JSONObject c) {
+            MediaState m = new MediaState();
+            if (c == null) {
+                return m;
+            }
+            double v = c.optDouble("volume", 0);
+            double l = c.optDouble("level", 0);
+            m.volume = Double.isNaN(v) ? 0 : Math.max(0, Math.min(1, v));
+            m.level = Double.isNaN(l) ? 0 : Math.max(0, Math.min(1, l));
+            m.playing = c.optBoolean("playing", false);
+            m.hasSession = c.optBoolean("hasSession", false);
+            String t = c.optString("title", "");
+            String a = c.optString("artist", "");
+            m.title = t == null ? "" : t;
+            m.artist = a == null ? "" : a;
+            m.positionMs = Math.max(0, c.optLong("positionMs", 0));
+            m.durationMs = Math.max(0, c.optLong("durationMs", 0));
+            m.valid = true;
+            return m;
+        }
+    }
+
+    /** 电脑 → 手机：电脑运行状态（pc_stats，全部为真实系统数据）。 */
+    public static class PcStats {
+        public double cpuPercent = 0;
+        public int memUsedMb = 0;
+        public int memTotalMb = 0;
+        public long uptimeSec = 0;
+        public double netDownKbps = 0;
+        public double netUpKbps = 0;
+        public double diskFreeGb = 0;
+        public double diskTotalGb = 0;
+        public int cpuFreqMhz = 0;
+        public int cpuLogical = 0;
+        public String pcName = "";
+        public String osCaption = "";
+        public double gpuPercent = 0;
+        public double diskActivePercent = 0;
+        public double diskReadKbps = 0;
+        public double diskWriteKbps = 0;
+        public String activeNicName = "";
+        public double memCommitMb = 0;
+        public double memCommitLimitMb = 0;
+        public String statsSource = "";
+        public boolean valid = false;
+        public long updatedAtMs = 0;
+
+        public static PcStats fromJson(JSONObject c) {
+            PcStats s = new PcStats();
+            if (c == null) {
+                return s;
+            }
+            double cpu = c.optDouble("cpuPercent", 0);
+            s.cpuPercent = Double.isNaN(cpu) ? 0 : Math.max(0, Math.min(100, cpu));
+            s.memUsedMb = Math.max(0, c.optInt("memUsedMb", 0));
+            s.memTotalMb = Math.max(0, c.optInt("memTotalMb", 0));
+            s.uptimeSec = Math.max(0, c.optLong("uptimeSec", 0));
+            double down = c.optDouble("netDownKbps", 0);
+            double up = c.optDouble("netUpKbps", 0);
+            s.netDownKbps = Double.isNaN(down) ? 0 : Math.max(0, down);
+            s.netUpKbps = Double.isNaN(up) ? 0 : Math.max(0, up);
+            double df = c.optDouble("diskFreeGb", 0);
+            double dt = c.optDouble("diskTotalGb", 0);
+            s.diskFreeGb = Double.isNaN(df) ? 0 : Math.max(0, df);
+            s.diskTotalGb = Double.isNaN(dt) ? 0 : Math.max(0, dt);
+            s.cpuFreqMhz = Math.max(0, c.optInt("cpuFreqMhz", 0));
+            s.cpuLogical = Math.max(0, c.optInt("cpuLogical", 0));
+            String nm = c.optString("pcName", "");
+            String os = c.optString("osCaption", "");
+            s.pcName = nm == null ? "" : nm;
+            s.osCaption = os == null ? "" : os;
+            double gpu = c.optDouble("gpuPercent", 0);
+            double da = c.optDouble("diskActivePercent", 0);
+            double dr = c.optDouble("diskReadKbps", 0);
+            double dw = c.optDouble("diskWriteKbps", 0);
+            s.gpuPercent = Double.isNaN(gpu) ? 0 : Math.max(0, Math.min(100, gpu));
+            s.diskActivePercent = Double.isNaN(da) ? 0 : Math.max(0, Math.min(100, da));
+            s.diskReadKbps = Double.isNaN(dr) ? 0 : Math.max(0, dr);
+            s.diskWriteKbps = Double.isNaN(dw) ? 0 : Math.max(0, dw);
+            String nic = c.optString("activeNicName", "");
+            String src = c.optString("statsSource", "");
+            s.activeNicName = nic == null ? "" : nic;
+            s.statsSource = src == null ? "" : src;
+            double mc = c.optDouble("memCommitMb", 0);
+            double mcl = c.optDouble("memCommitLimitMb", 0);
+            s.memCommitMb = Double.isNaN(mc) ? 0 : Math.max(0, mc);
+            s.memCommitLimitMb = Double.isNaN(mcl) ? 0 : Math.max(0, mcl);
+            s.valid = true;
+            return s;
+        }
+    }
+
+    public static JSONObject controlSetCamera(String facing) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SET_CAMERA);
+        put(o, "facing", facing);
+        return o;
+    }
+
+    public static JSONObject controlSetTorch(boolean on) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SET_TORCH);
+        put(o, "on", on);
+        return o;
+    }
+
+    public static JSONObject controlSetMicConfig(int sampleRate) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SET_MIC_CONFIG);
+        put(o, "sampleRate", sampleRate);
+        return o;
+    }
+
+    public static JSONObject controlSetSpeakerConfig(int sampleRate, int channels) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SET_SPEAKER_CONFIG);
+        put(o, "sampleRate", sampleRate);
+        put(o, "channels", channels);
+        return o;
+    }
+
+    public static JSONObject controlSetSpeakerVolume(double volume) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SET_SPEAKER_VOLUME);
+        put(o, "volume", volume);
+        return o;
+    }
+
+    public static JSONObject controlRequestKeyframe() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_REQUEST_KEYFRAME);
+        return o;
+    }
+
+    // ---------------------------------------------------------------------
+    // ERROR / BYE
+    // ---------------------------------------------------------------------
+
+    public static JSONObject buildError(String code, String message) {
+        JSONObject o = new JSONObject();
+        put(o, "code", code == null ? "" : code);
+        if (message != null) {
+            put(o, "message", message);
+        }
+        return o;
+    }
+
+    public static JSONObject buildBye(String reason) {
+        JSONObject o = new JSONObject();
+        put(o, "reason", reason == null ? "" : reason);
+        return o;
+    }
+
+    public static String parseByeReason(JSONObject o) {
+        return o == null ? "" : o.optString("reason", "");
+    }
+
+    // ---------------------------------------------------------------------
+    // 发现（UDP）
+    // ---------------------------------------------------------------------
+
+    public static JSONObject buildProbe(String role, String deviceId) {
+        JSONObject o = new JSONObject();
+        put(o, "pb", Protocol.DISCOVER_PB);
+        put(o, "protocol", Protocol.VERSION);
+        put(o, "kind", "probe");
+        put(o, "role", role == null ? Protocol.ROLE_ANDROID : role);
+        put(o, "deviceId", deviceId == null ? "" : deviceId);
+        return o;
+    }
+
+    public static JSONObject buildAnnounce(String listenerRole, String serverId, String name, String ip, int tcpPort,
+                                           boolean pinRequired, String appVersion) {
+        JSONObject o = new JSONObject();
+        put(o, "pb", Protocol.DISCOVER_PB);
+        put(o, "protocol", Protocol.VERSION);
+        put(o, "kind", "announce");
+        put(o, "listenerRole", listenerRole == null ? Protocol.ROLE_WINDOWS : listenerRole);
+        put(o, "serverId", serverId == null ? "" : serverId);
+        put(o, "name", name == null ? "" : name);
+        put(o, "ip", ip == null ? "" : ip);
+        put(o, "tcpPort", tcpPort);
+        put(o, "pinRequired", pinRequired);
+        put(o, "appVersion", appVersion == null ? "" : appVersion);
+        return o;
+    }
+
+    public static class Announce {
+        public String listenerRole = "";
+        public String serverId = "";
+        public String name = "";
+        public String ip = "";
+        public int tcpPort = Protocol.TCP_PORT;
+        public boolean pinRequired = false;
+        public String appVersion = "";
+
+        public JSONObject toJson() {
+            return buildAnnounce(listenerRole, serverId, name, ip, tcpPort, pinRequired, appVersion);
+        }
+
+        /** 解析 announce；pb/protocol/kind 不匹配返回 null。 */
+        public static Announce fromJson(JSONObject o) {
+            if (o == null) {
+                return null;
+            }
+            if (!Protocol.DISCOVER_PB.equals(o.optString("pb", ""))) {
+                return null;
+            }
+            if (o.optInt("protocol", 0) != Protocol.VERSION) {
+                return null;
+            }
+            if (!"announce".equals(o.optString("kind", ""))) {
+                return null;
+            }
+            Announce a = new Announce();
+            a.listenerRole = o.optString("listenerRole", "");
+            a.serverId = o.optString("serverId", "");
+            a.name = o.optString("name", "");
+            a.ip = o.optString("ip", "");
+            a.tcpPort = o.optInt("tcpPort", Protocol.TCP_PORT);
+            a.pinRequired = o.optBoolean("pinRequired", false);
+            a.appVersion = o.optString("appVersion", "");
+            return a;
+        }
+    }
+
+    public static class Probe {
+        public String role = "";
+        public String deviceId = "";
+
+        public JSONObject toJson() {
+            return buildProbe(role, deviceId);
+        }
+
+        /** 解析 probe；不是 probe 返回 null。 */
+        public static Probe fromJson(JSONObject o) {
+            if (o == null) {
+                return null;
+            }
+            if (!Protocol.DISCOVER_PB.equals(o.optString("pb", ""))) {
+                return null;
+            }
+            if (o.optInt("protocol", 0) != Protocol.VERSION) {
+                return null;
+            }
+            if (!"probe".equals(o.optString("kind", ""))) {
+                return null;
+            }
+            Probe p = new Probe();
+            p.role = o.optString("role", "");
+            p.deviceId = o.optString("deviceId", "");
+            return p;
+        }
+    }
+
+    /** 解析二维码配对 URI：phonebridge://pair?ip=..&port=..&pin=..&id=..&name=.. ；非法返回 null。 */
+    public static PairUri parsePairUri(String uri) {
+        if (uri == null) {
+            return null;
+        }
+        String s = uri.trim();
+        String prefix = "phonebridge://pair";
+        if (!s.startsWith(prefix)) {
+            return null;
+        }
+        String query = "";
+        int q = s.indexOf('?');
+        if (q >= 0) {
+            query = s.substring(q + 1);
+        }
+        String ip = "", pin = "", id = "", name = "";
+        int port = Protocol.TCP_PORT;
+        boolean portInvalid = false;
+        String[] parts = query.split("&");
+        for (int i = 0; i < parts.length; i++) {
+            String kv = parts[i];
+            if (kv.length() == 0) {
+                continue;
+            }
+            int eq = kv.indexOf('=');
+            String k = eq >= 0 ? kv.substring(0, eq) : kv;
+            String v = eq >= 0 ? kv.substring(eq + 1) : "";
+            try {
+                if ("ip".equals(k)) {
+                    ip = urlDecode(v);
+                } else if ("port".equals(k)) {
+                    try {
+                        port = Integer.parseInt(urlDecode(v));
+                    } catch (NumberFormatException nfe) {
+                        portInvalid = true;
+                    }
+                } else if ("pin".equals(k)) {
+                    pin = urlDecode(v);
+                } else if ("id".equals(k)) {
+                    id = urlDecode(v);
+                } else if ("name".equals(k)) {
+                    name = urlDecode(v);
+                }
+            } catch (Exception ignore) {
+                // 单个字段非法时忽略该字段
+            }
+        }
+        if (portInvalid || ip.length() == 0 || port <= 0 || port > 65535) {
+            return null;
+        }
+        PairUri p = new PairUri();
+        p.ip = ip;
+        p.port = port;
+        p.pin = pin;
+        p.id = id;
+        p.name = name;
+        return p;
+    }
+
+    public static class PairUri {
+        public String ip = "";
+        public int port = Protocol.TCP_PORT;
+        public String pin = "";
+        public String id = "";
+        public String name = "";
+    }
+
+    /** 仅解码 %XX 与 '+'（application/x-www-form-urlencoded）。 */
+    private static String urlDecode(String s) {
+        if (s.indexOf('%') < 0 && s.indexOf('+') < 0) {
+            return s;
+        }
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '+') {
+                bos.write(' ');
+            } else if (c == '%' && i + 2 < s.length()) {
+                try {
+                    bos.write(Integer.parseInt(s.substring(i + 1, i + 3), 16));
+                    i += 2;
+                } catch (NumberFormatException e) {
+                    bos.write('%');
+                }
+            } else {
+                try {
+                    bos.write(String.valueOf(c).getBytes(UTF8));
+                } catch (Exception e) {
+                    bos.write('?');
+                }
+            }
+        }
+        try {
+            return new String(bos.toByteArray(), UTF8);
+        } catch (Exception e) {
+            return s;
+        }
+    }
+}

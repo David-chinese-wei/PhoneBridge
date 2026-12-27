@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.dianxing.phonebridge'
+    compileSdk 34
+    buildToolsVersion '34.0.0'
+
+    defaultConfig {
+        applicationId 'com.dianxing.phonebridge'
+        minSdk 23
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    // 公开仓库不包含发布签名密钥：本地有 keystore 时用 release 签名，否则回退 debug 签名（仍可构建安装）。
+    def releaseKeystore = file('../keystore/phonebridge.keystore')
+    signingConfigs {
+        release {
+            if (releaseKeystore.exists()) {
+                storeFile releaseKeystore
+                storePassword System.getenv('PHONEBRIDGE_KEYSTORE_PASSWORD') ?: 'phonebridge'
+                keyAlias System.getenv('PHONEBRIDGE_KEY_ALIAS') ?: 'phonebridge'
+                keyPassword System.getenv('PHONEBRIDGE_KEY_PASSWORD') ?: 'phonebridge'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ''
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig releaseKeystore.exists() ? signingConfigs.release : signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    // QR code decoding only (pure Java, Apache-2.0). Everything else is Android framework.
+    implementation 'com.google.zxing:core:3.5.3'
+    testImplementation 'junit:junit:4.13.2'
+    // JVM unit tests only: real org.json implementation (android.jar stubs throw on JVM).
+    testImplementation 'org.json:json:20231013'
+}

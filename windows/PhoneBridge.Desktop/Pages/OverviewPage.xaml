@@ -1,0 +1,321 @@
+<UserControl x:Class="PhoneBridge.Desktop.Pages.OverviewPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="Transparent" Focusable="False">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ==================== 顶部条 ==================== -->
+        <Grid Grid.Row="0" Margin="24,20,24,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="概览" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
+                <Border x:Name="StatusPill" Style="{StaticResource Chip}" Margin="16,0,0,0" CornerRadius="99" Padding="11,5" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="StatusText" Text="未连接" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="TopDeviceName" Text="等待手机连接" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}" Margin="14,0,0,0" VerticalAlignment="Center" />
+                <Border x:Name="ModeChip" Style="{StaticResource Chip}" Margin="10,0,0,0" Padding="9,4" VerticalAlignment="Center" Visibility="Collapsed">
+                    <TextBlock x:Name="TopModeText" Text="Wi-Fi" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" />
+                </Border>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Style="{StaticResource Chip}" Padding="10,6">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="本机" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TopEndpointText" Text="127.0.0.1:47811" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Chip}" Padding="10,6" Margin="8,0,0,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="PIN" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TopPinText" Text="未设置" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentCyanBrush}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+                <Button x:Name="RefreshButton" Content="刷新连接" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" VerticalAlignment="Center" Click="RefreshButton_Click" ToolTip="断开当前会话并重新启动监听（手机端会自动重连）；掉线后状态不刷新时点这里" />
+            </StackPanel>
+        </Grid>
+
+        <!-- ==================== 主体 ==================== -->
+        <Grid Grid.Row="1" Margin="24,4,24,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="320" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左列：预览 + 三大模块 -->
+            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,0">
+                <StackPanel>
+                    <!-- 16:9 摄像头预览 -->
+                    <Border x:Name="PreviewCard" Style="{StaticResource Card}" Padding="0" Background="#070E1A" ClipToBounds="True" SizeChanged="PreviewCard_SizeChanged">
+                        <Grid>
+                            <Image x:Name="PreviewImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Visibility="Collapsed" />
+                            <StackPanel x:Name="PreviewPlaceholder" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Border Width="56" Height="56" CornerRadius="28" Background="#10203A" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Center">
+                                    <TextBlock Text="&#xE714;" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="#6FB6F2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBlock Text="等待手机摄像头画面…" Foreground="{StaticResource TextSecondaryBrush}" FontSize="14" Margin="0,14,0,0" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="PreviewHint" Text="连接手机后，在下方开启「摄像头」模块" Foreground="{StaticResource TextMutedBrush}" FontSize="12" Margin="0,6,0,0" HorizontalAlignment="Center" />
+                            </StackPanel>
+                            <Border x:Name="PreviewLiveChip" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Background="#CC0A1526" CornerRadius="99" Padding="10,5" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse x:Name="PreviewLiveDot" Width="7" Height="7" Fill="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="PreviewLiveText" Text="无信号" Margin="6,0,0,0" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                            <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14" Background="#CC0A1526" CornerRadius="9" Padding="12,6" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                <TextBlock x:Name="PreviewChipsText" Text="— · — FPS · — kbps" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />
+                            </Border>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="14">
+                                <Border Background="#CC0A1526" CornerRadius="9" Padding="12,6" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <TextBlock x:Name="PreviewRotationText" Text="旋转：自动" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />
+                                </Border>
+                                <Button x:Name="RotateButton" Content="旋转 90°" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="RotateButton_Click" ToolTip="点击顺时针旋转画面 90°（0→90→180→270→自动循环），同时作用于预览与虚拟摄像头输出" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- 三大模块 -->
+                    <Grid Margin="0,14,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- 摄像头 -->
+                        <Border Grid.Column="0" Style="{StaticResource Card}" Padding="16" Margin="0,0,12,0">
+                            <StackPanel>
+                                <Grid>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="28" Height="28" CornerRadius="8" Background="#10233C">
+                                            <TextBlock Text="&#xE714;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource AccentCyanBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <TextBlock Text="摄像头" Style="{StaticResource CardTitle}" Margin="9,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <ToggleButton x:Name="VideoToggle" Style="{StaticResource SwitchToggle}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="VideoToggle_Click" ToolTip="开启/关闭手机摄像头回传" />
+                                </Grid>
+                                <Grid Margin="0,14,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="接收帧率" Style="{StaticResource SectionLabel}" />
+                                        <TextBlock x:Name="VideoFpsValue" Text="0.0 fps" Style="{StaticResource MetricValue}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="视频码率" Style="{StaticResource SectionLabel}" />
+                                        <TextBlock x:Name="VideoBitrateValue" Text="0 kbps" Style="{StaticResource MetricValue}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Border Height="1" Background="{StaticResource BorderSoftBrush}" Margin="0,12,0,10" />
+                                <TextBlock x:Name="VcamStatusText" Text="虚拟摄像头：未开启" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" MinHeight="32" />
+<Button x:Name="RegisterVcamButton" Content="立即注册" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,8,0,0" Click="RegisterVcamButton_Click" ToolTip="以管理员权限注册虚拟摄像头：Windows 11 注册 PhoneBridge Camera（Windows 相机可用）；Windows 10 注册 DirectShow Softcam" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 麦克风 -->
+                        <Border Grid.Column="1" Style="{StaticResource Card}" Padding="16" Margin="0,0,12,0">
+                            <StackPanel>
+                                <Grid>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="28" Height="28" CornerRadius="8" Background="#10233C">
+                                            <TextBlock Text="&#xE720;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource AccentCyanBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <TextBlock Text="麦克风" Style="{StaticResource CardTitle}" Margin="9,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <ToggleButton x:Name="MicToggle" Style="{StaticResource SwitchToggle}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="MicToggle_Click" ToolTip="开启/关闭手机麦克风回传" />
+                                </Grid>
+                                <Grid Margin="0,14,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="采样率" Style="{StaticResource SectionLabel}" />
+                                        <TextBlock x:Name="MicRateValue" Text="44.1 kHz" Style="{StaticResource MetricValue}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="码率" Style="{StaticResource SectionLabel}" />
+                                        <TextBlock x:Name="MicBitrateValue" Text="0 kbps" Style="{StaticResource MetricValue}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="输出电平" Style="{StaticResource SectionLabel}" Margin="0,12,0,5" />
+                                <ProgressBar x:Name="MicLevelBar" Style="{StaticResource LevelBar}" Value="0" />
+                                <TextBlock x:Name="VmicStatusText" Text="虚拟麦克风：未开启" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,10,0,0" MinHeight="30" />
+                                <TextBlock x:Name="MicStatusHint" Text="手机麦克风 → 电脑虚拟麦克风（CABLE Input）" Style="{StaticResource MutedText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 扬声器 -->
+                        <Border Grid.Column="2" Style="{StaticResource Card}" Padding="16">
+                            <StackPanel>
+                                <Grid>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="28" Height="28" CornerRadius="8" Background="#10233C">
+                                            <TextBlock Text="&#xE767;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource AccentCyanBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <TextBlock Text="扬声器" Style="{StaticResource CardTitle}" Margin="9,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <ToggleButton x:Name="SpeakerToggle" Style="{StaticResource SwitchToggle}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="SpeakerToggle_Click" ToolTip="开启/关闭电脑声音回传手机" />
+                                </Grid>
+                                <Grid Margin="0,14,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="回传格式" Style="{StaticResource SectionLabel}" />
+                                        <TextBlock x:Name="SpeakerFormatValue" Text="48 kHz · 双声道" Style="{StaticResource MetricValue}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="码率" Style="{StaticResource SectionLabel}" />
+                                        <TextBlock x:Name="SpeakerBitrateValue" Text="0 kbps" Style="{StaticResource MetricValue}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="输出电平" Style="{StaticResource SectionLabel}" Margin="0,12,0,5" />
+                                <ProgressBar x:Name="SpeakerLevelBar" Style="{StaticResource LevelBar}" Value="0" />
+                                <TextBlock x:Name="SpeakerStatusText" Text="WASAPI 捕获：未开启" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,10,0,0" MinHeight="30" />
+                                <TextBlock Text="电脑声音回传手机（WASAPI 回环捕获系统默认输出）" Style="{StaticResource MutedText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 右列 -->
+            <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8,0,0,0">
+                <StackPanel>
+                    <!-- 设备与连接 -->
+                    <Border Style="{StaticResource Card}" Padding="16">
+                        <StackPanel>
+                            <TextBlock Text="设备与连接" Style="{StaticResource CardTitle}" />
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="78" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="设备名" Style="{StaticResource SectionLabel}" Margin="0,4,0,4" />
+                                <TextBlock Grid.Row="0" Grid.Column="1" x:Name="ConnDeviceValue" Text="—" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,3,0,3" />
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="会话 ID" Style="{StaticResource SectionLabel}" Margin="0,4,0,4" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" x:Name="ConnSessionValue" Text="—" FontSize="12" FontFamily="Consolas" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,3,0,3" />
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="连接方式" Style="{StaticResource SectionLabel}" Margin="0,4,0,4" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" x:Name="ConnModeValue" Text="—" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,3,0,3" />
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="RTT" Style="{StaticResource SectionLabel}" Margin="0,4,0,4" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" x:Name="ConnRttValue" Text="—" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,3,0,3" />
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="运行时长" Style="{StaticResource SectionLabel}" Margin="0,4,0,4" />
+                                <TextBlock Grid.Row="4" Grid.Column="1" x:Name="ConnUptimeValue" Text="—" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,3,0,3" />
+                                <TextBlock Grid.Row="5" Grid.Column="0" Text="远端统计" Style="{StaticResource SectionLabel}" Margin="0,4,0,0" />
+                                <TextBlock Grid.Row="5" Grid.Column="1" x:Name="ConnRemoteStatsValue" Text="未连接" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 虚拟设备状态 -->
+                    <Border Style="{StaticResource Card}" Padding="16" Margin="0,12,0,0">
+                        <StackPanel>
+                            <TextBlock Text="虚拟设备状态" Style="{StaticResource CardTitle}" />
+                            <Grid Margin="0,12,0,0">
+                                <TextBlock Text="虚拟摄像头" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12" />
+                                <TextBlock x:Name="VdevVcamState" Text="未开启" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                            </Grid>
+                            <TextBlock x:Name="VdevVcamDetail" Text="驱动：未检测" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            <Border x:Name="VbCableHint" Background="#2A2212" BorderBrush="#5A4A1E" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,10,0,0" Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock Text="未检测到 VB-CABLE（CABLE Input / VB-Audio Virtual Cable，未安装）" Foreground="{StaticResource WarningBrush}" FontSize="12" TextWrapping="Wrap" />
+                                    <TextBlock Margin="0,4,0,0" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap">
+                                        <Run Text="虚拟麦克风需要免费驱动 VB-CABLE：" />
+                                        <Hyperlink NavigateUri="https://vb-audio.com/Cable/" RequestNavigate="Hyperlink_RequestNavigate" Foreground="{StaticResource AccentCyanBrush}">https://vb-audio.com/Cable/</Hyperlink>
+                                    </TextBlock>
+                                </StackPanel>
+                            </Border>
+                            <Border Height="1" Background="{StaticResource BorderSoftBrush}" Margin="0,12,0,10" />
+                            <Grid>
+                                <TextBlock Text="虚拟麦克风" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12" />
+                                <TextBlock x:Name="VdevVmicState" Text="未开启" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                            </Grid>
+                            <TextBlock x:Name="VdevVmicDetail" Text="未启动" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 最近设备 -->
+                    <Border Style="{StaticResource Card}" Padding="16" Margin="0,12,0,0">
+                        <StackPanel>
+                            <TextBlock Text="最近设备" Style="{StaticResource CardTitle}" />
+                            <ItemsControl x:Name="RecentDevicesList" Margin="0,10,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding Detail}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding TimeText}" Foreground="{StaticResource TextMutedBrush}" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Top" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="RecentEmptyText" Text="暂无最近设备" Style="{StaticResource MutedText}" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- ==================== 底部性能条 ==================== -->
+        <Border Grid.Row="2" Background="#081120" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="0,1,0,0" Padding="24,10">
+            <UniformGrid Columns="7">
+                <StackPanel>
+                    <TextBlock Text="FPS" Style="{StaticResource SectionLabel}" />
+                    <TextBlock x:Name="PerfFps" Text="0.0" Style="{StaticResource MonoText}" FontSize="13" Margin="0,2,0,0" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="视频码率" Style="{StaticResource SectionLabel}" />
+                    <TextBlock x:Name="PerfVideoKbps" Text="0 kbps" Style="{StaticResource MonoText}" FontSize="13" Margin="0,2,0,0" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="音频码率" Style="{StaticResource SectionLabel}" />
+                    <TextBlock x:Name="PerfAudioKbps" Text="0 kbps" Style="{StaticResource MonoText}" FontSize="13" Margin="0,2,0,0" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="延迟" Style="{StaticResource SectionLabel}" />
+                    <TextBlock x:Name="PerfLatency" Text="0.0 ms" Style="{StaticResource MonoText}" FontSize="13" Margin="0,2,0,0" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="丢帧（视频/音频）" Style="{StaticResource SectionLabel}" />
+                    <TextBlock x:Name="PerfDrops" Text="0" Style="{StaticResource MonoText}" FontSize="13" Margin="0,2,0,0" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="CPU" Style="{StaticResource SectionLabel}" />
+                    <TextBlock x:Name="PerfCpu" Text="0.0 %" Style="{StaticResource MonoText}" FontSize="13" Margin="0,2,0,0" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="内存" Style="{StaticResource SectionLabel}" />
+                    <TextBlock x:Name="PerfMem" Text="0.0 MB" Style="{StaticResource MonoText}" FontSize="13" Margin="0,2,0,0" />
+                </StackPanel>
+            </UniformGrid>
+        </Border>
+    </Grid>
+</UserControl>

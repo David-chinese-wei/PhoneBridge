@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HERO 大卡：略亮于普通卡 + 荧光绿描边，作为分流页的视觉主卡 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="315" android:startColor="#22301C" android:endColor="#141C16" />
+    <stroke android:width="1dp" android:color="#49621F" />
+    <corners android:radius="22dp" />
+</shape>

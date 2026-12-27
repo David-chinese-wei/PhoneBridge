@@ -1,0 +1,24 @@
+# Build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+windows/**/bin/
+windows/**/obj/
+windows/.vs/
+dist/e2e/
+*.user
+*.suo
+.vs/
+__pycache__/
+*.pyc
+
+# Public repo curation: internal notes, test captures, signing key, local build outputs
+.workbuddy/
+.screenshots/
+HANDOFF.md
+debug.log
+pb_dump_frame.flag
+android/keystore/
+dist/
+docs/test-reports/

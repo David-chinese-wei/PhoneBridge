@@ -1,0 +1,521 @@
+package com.dianxing.phonebridge.media;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
+import android.graphics.YuvImage;
+import android.hardware.Camera;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.view.Display;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.WindowManager;
+
+import com.dianxing.phonebridge.protocol.Messages;
+import com.dianxing.phonebridge.util.Log;
+
+import java.io.ByteArrayOutputStream;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Camera1（android.hardware.Camera）采集：
+ * NV21 预览回调 → YuvImage.compressToJpeg（质量 70）→ JPEG；按目标 fps 节流；
+ * rotation/mirror 按传感器方向与前/后摄计算（JPEG 像素不旋转，由电脑端应用）。
+ */
+@SuppressWarnings("deprecation")
+public class Camera1Streamer {
+    public static final String ENGINE = "Camera1";
+    private static final String TAG = "Camera1";
+    private static final int JPEG_QUALITY = 70;
+
+    private final Object lock = new Object();
+    private HandlerThread thread;
+    private Handler handler;
+    private volatile Camera camera;
+    private Context appCtx;
+    private int cameraId = -1;
+    private boolean front;
+    private int previewWidth;
+    private int previewHeight;
+    private volatile long frameIntervalNs = 33333333L;
+    private long nextFrameNs;
+    /** 3 个回调缓冲轮换，采集不因编码阻塞；JPEG 压缩在独立编码线程执行。 */
+    private byte[] callbackBuffers;
+    private SurfaceTexture dummyTexture;
+    private Surface dummySurface;
+    private SurfaceHolder previewHolder;
+    private int displayDegrees;
+    private HandlerThread encodeThread;
+    private Handler encodeHandler;
+    private byte[][] encodeBufs;
+    private final boolean[] encodeBusy = new boolean[2];
+    private int bufIdx;
+    private volatile CameraCallback cb;
+    private volatile boolean stopped;
+    private volatile boolean torchOn;
+
+    /** 启动采集（异步，结果通过回调返回）。 */
+    public void start(Context ctx, int cameraId, final Messages.VideoConfig req, SurfaceHolder holder, CameraCallback callback) {
+        this.appCtx = ctx.getApplicationContext();
+        this.cameraId = cameraId;
+        this.previewHolder = holder;
+        this.cb = callback;
+        this.stopped = false;
+        this.torchOn = false;
+        this.displayDegrees = computeDisplayDegrees(this.appCtx);
+        int fps = req == null ? 30 : Math.max(1, req.fps);
+        this.frameIntervalNs = 1000000000L / fps;
+        this.nextFrameNs = 0;
+        final Messages.VideoConfig request = req == null ? new Messages.VideoConfig() : req;
+        final HandlerThread ht = new HandlerThread("camera1");
+        ht.start();
+        thread = ht;
+        handler = new Handler(ht.getLooper());
+        encodeThread = new HandlerThread("camera1-encode");
+        encodeThread.start();
+        encodeHandler = new Handler(encodeThread.getLooper());
+        encodeBufs = new byte[2][];
+        encodeBusy[0] = false;
+        encodeBusy[1] = false;
+        bufIdx = 0;
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                open(request);
+            }
+        });
+    }
+
+    private void log(String msg) {
+        Log.i(TAG, msg);
+        CameraCallback c = cb;
+        if (c != null) {
+            c.onLog(msg);
+        }
+    }
+
+    private static int computeDisplayDegrees(Context ctx) {
+        try {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) {
+                return 0;
+            }
+            Display d = wm.getDefaultDisplay();
+            int rot = d.getRotation();
+            if (rot == Surface.ROTATION_90) {
+                return 90;
+            }
+            if (rot == Surface.ROTATION_180) {
+                return 180;
+            }
+            if (rot == Surface.ROTATION_270) {
+                return 270;
+            }
+        } catch (Throwable ignore) {
+            // 忽略
+        }
+        return 0;
+    }
+
+    /** 相机文档推荐的前/后摄预览显示方向计算（前摄已补偿镜像）。 */
+    private static int calcDisplayOrientation(Camera.CameraInfo info, int degrees) {
+        if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+            int result = (info.orientation + degrees) % 360;
+            result = (360 - result) % 360;
+            return result;
+        }
+        return (info.orientation - degrees + 360) % 360;
+    }
+
+    /** 从支持尺寸中选最接近请求值的预览尺寸：精确匹配 → 同宽高比最近面积 → 最近面积。 */
+    static Camera.Size chooseSize(List<Camera.Size> sizes, int reqW, int reqH) {
+        if (sizes == null || sizes.isEmpty()) {
+            return null;
+        }
+        long reqArea = (long) reqW * reqH;
+        // 1. 精确匹配
+        for (int i = 0; i < sizes.size(); i++) {
+            Camera.Size s = sizes.get(i);
+            if (s.width == reqW && s.height == reqH) {
+                return s;
+            }
+        }
+        // 2. 同宽高比最近面积
+        Camera.Size bestAspect = null;
+        long bestAspectDiff = Long.MAX_VALUE;
+        for (int i = 0; i < sizes.size(); i++) {
+            Camera.Size s = sizes.get(i);
+            if ((long) s.width * reqH == (long) s.height * reqW) {
+                long diff = Math.abs((long) s.width * s.height - reqArea);
+                if (diff < bestAspectDiff) {
+                    bestAspectDiff = diff;
+                    bestAspect = s;
+                }
+            }
+        }
+        if (bestAspect != null) {
+            return bestAspect;
+        }
+        // 3. 最近面积
+        Camera.Size best = sizes.get(0);
+        long bestDiff = Long.MAX_VALUE;
+        for (int i = 0; i < sizes.size(); i++) {
+            Camera.Size s = sizes.get(i);
+            long diff = Math.abs((long) s.width * s.height - reqArea);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    private void open(Messages.VideoConfig req) {
+        if (stopped) {
+            return;
+        }
+        try {
+            int count = Camera.getNumberOfCameras();
+            if (cameraId < 0 || cameraId >= count) {
+                fail("camera_failed", "无可用摄像头 (id=" + cameraId + ", count=" + count + ")");
+                return;
+            }
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(cameraId, info);
+            front = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT;
+            Camera c;
+            try {
+                c = Camera.open(cameraId);
+            } catch (RuntimeException re) {
+                fail(mapOpenError(re), String.valueOf(re.getMessage()));
+                return;
+            }
+            if (c == null) {
+                fail("camera_failed", "Camera.open 返回 null");
+                return;
+            }
+            camera = c;
+            Camera.Parameters p = c.getParameters();
+            if (p == null) {
+                fail("camera_failed", "getParameters 返回 null");
+                return;
+            }
+            Camera.Size chosen = chooseSize(p.getSupportedPreviewSizes(), req.width, req.height);
+            if (chosen == null) {
+                fail("camera_failed", "无可用预览尺寸");
+                return;
+            }
+            previewWidth = chosen.width;
+            previewHeight = chosen.height;
+            p.setPreviewSize(previewWidth, previewHeight);
+            p.setPreviewFormat(ImageFormat.NV21);
+            try {
+                List<String> focusModes = p.getSupportedFocusModes();
+                if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
+                    p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
+                }
+            } catch (Throwable ignore) {
+                // 对焦模式设置失败不影响采集
+            }
+            c.setParameters(p);
+
+            // 预览显示：优先本地 SurfaceView，否则用离屏 SurfaceTexture 保证预览仍在出帧
+            boolean previewSet = false;
+            try {
+                if (previewHolder != null && previewHolder.getSurface() != null && previewHolder.getSurface().isValid()) {
+                    c.setPreviewDisplay(previewHolder);
+                    previewSet = true;
+                }
+            } catch (Throwable t) {
+                log("setPreviewDisplay 失败，改用离屏预览: " + t.getMessage());
+            }
+            if (!previewSet) {
+                dummyTexture = new SurfaceTexture(0);
+                dummyTexture.setDefaultBufferSize(previewWidth, previewHeight);
+                dummySurface = new Surface(dummyTexture);
+                c.setPreviewTexture(dummyTexture);
+            }
+            c.setDisplayOrientation(calcDisplayOrientation(info, displayDegrees));
+
+            int bufSize = previewWidth * previewHeight * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8;
+            callbackBuffers = new byte[bufSize];
+            c.addCallbackBuffer(callbackBuffers);
+            c.addCallbackBuffer(new byte[bufSize]);
+            c.addCallbackBuffer(new byte[bufSize]);
+            c.setPreviewCallbackWithBuffer(previewCallback);
+            c.startPreview();
+
+            int rot = front ? (360 - info.orientation) % 360 : info.orientation % 360;
+            if (rot == 360) {
+                rot = 0;
+            }
+            Messages.VideoConfig actual = new Messages.VideoConfig(previewWidth, previewHeight, req.fps, rot, front);
+            log("已开启 cameraId=" + cameraId + " " + actual);
+            CameraCallback ccb = cb;
+            if (!stopped && ccb != null) {
+                ccb.onStarted(actual, ENGINE);
+            }
+        } catch (Throwable t) {
+            fail(mapOpenError(t), String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static String mapOpenError(Throwable t) {
+        String m = t.getMessage();
+        if (m != null) {
+            String low = m.toLowerCase();
+            if (low.contains("in use") || low.contains("being used") || low.contains("disabled")) {
+                return "camera_in_use";
+            }
+        }
+        return "camera_failed";
+    }
+
+    private void fail(String code, String message) {
+        log("相机失败: " + code + " " + message);
+        releaseInternal();
+        CameraCallback c = cb;
+        if (c != null && !stopped) {
+            c.onError(code, message);
+        }
+    }
+
+    private final Camera.PreviewCallback previewCallback = new Camera.PreviewCallback() {
+        @Override
+        public void onPreviewFrame(byte[] data, Camera cam) {
+            if (cam == null || data == null) {
+                return;
+            }
+            long nowNs = System.nanoTime();
+            if (nowNs < nextFrameNs) {
+                // 节流：丢弃多余帧，立即归还缓冲区
+                safeAddBuffer(cam, data);
+                return;
+            }
+            nextFrameNs = nowNs + frameIntervalNs;
+            CameraCallback callback = cb;
+            int w = previewWidth;
+            int h = previewHeight;
+            try {
+                if (callback != null && !stopped && w > 0 && h > 0 && data.length >= w * h * 3 / 2) {
+                    // 双缓冲：无空闲编码 buffer 视为编码积压 → 丢帧并计数
+                    int idx = -1;
+                    for (int i = 0; i < 2; i++) {
+                        int cand = (bufIdx + i) % 2;
+                        if (!encodeBusy[cand]) {
+                            idx = cand;
+                            break;
+                        }
+                    }
+                    if (idx < 0) {
+                        callback.onFrameDropped();
+                        return;
+                    }
+                    bufIdx = (idx + 1) % 2;
+                    int size = w * h * 3 / 2;
+                    byte[] buf = encodeBufs[idx];
+                    if (buf == null || buf.length < size) {
+                        buf = new byte[size];
+                        encodeBufs[idx] = buf;
+                    }
+                    System.arraycopy(data, 0, buf, 0, size);
+                    final byte[] frame = buf;
+                    final int fIdx = idx;
+                    final long tsUs = System.currentTimeMillis() * 1000L;
+                    final CameraCallback fc = callback;
+                    encodeBusy[fIdx] = true;
+                    encodeHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                if (stopped) {
+                                    return;
+                                }
+                                YuvImage yuv = new YuvImage(frame, ImageFormat.NV21, w, h, null);
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream(w * h / 6);
+                                yuv.compressToJpeg(new Rect(0, 0, w, h), JPEG_QUALITY, baos);
+                                fc.onFrame(baos.toByteArray(), tsUs);
+                            } catch (Throwable t) {
+                                log("JPEG 编码失败: " + t.getMessage());
+                            } finally {
+                                encodeBusy[fIdx] = false;
+                            }
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                log("帧处理失败: " + t.getMessage());
+            } finally {
+                safeAddBuffer(cam, data);
+            }
+        }
+    };
+
+    private void safeAddBuffer(Camera cam, byte[] data) {
+        try {
+            cam.addCallbackBuffer(data);
+        } catch (Throwable ignore) {
+            // 相机已释放
+        }
+    }
+
+    /** 开关闪光灯（手电筒模式）；返回是否支持并设置成功。 */
+    public boolean setTorch(final boolean on) {
+        final Camera c = camera;
+        final Handler h = handler;
+        if (c == null || h == null) {
+            return false;
+        }
+        if (!on) {
+            // 关闭不需要设备支持闪光灯
+            torchOn = false;
+        }
+        final boolean[] ok = {false};
+        final CountDownLatch latch = new CountDownLatch(1);
+        boolean posted = h.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Camera cam = camera;
+                    if (cam == null) {
+                        return;
+                    }
+                    Camera.Parameters p = cam.getParameters();
+                    List<String> modes = p.getSupportedFlashModes();
+                    if (!on) {
+                        if (modes != null && modes.contains(Camera.Parameters.FLASH_MODE_TORCH)) {
+                            p.setFlashMode(Camera.Parameters.FLASH_MODE_OFF);
+                            cam.setParameters(p);
+                        }
+                        ok[0] = true;
+                        return;
+                    }
+                    if (modes == null || !modes.contains(Camera.Parameters.FLASH_MODE_TORCH)) {
+                        ok[0] = false;
+                        return;
+                    }
+                    p.setFlashMode(Camera.Parameters.FLASH_MODE_TORCH);
+                    cam.setParameters(p);
+                    ok[0] = true;
+                    torchOn = true;
+                } catch (Throwable t) {
+                    log("闪光灯设置失败: " + t.getMessage());
+                    ok[0] = false;
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        if (!posted) {
+            return false;
+        }
+        try {
+            latch.await(1500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignore) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    public boolean isFront() {
+        return front;
+    }
+
+    /** 停止并释放相机（阻塞直到释放完成）。 */
+    public void stop() {
+        stopped = true;
+        Handler h = handler;
+        final CountDownLatch latch = new CountDownLatch(1);
+        if (h != null) {
+            boolean posted = h.post(new Runnable() {
+                @Override
+                public void run() {
+                    releaseInternal();
+                    latch.countDown();
+                }
+            });
+            if (posted) {
+                try {
+                    latch.await(2000, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignore) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+        HandlerThread t = thread;
+        thread = null;
+        handler = null;
+        HandlerThread et = encodeThread;
+        encodeThread = null;
+        encodeHandler = null;
+        if (t != null) {
+            t.quitSafely();
+            try {
+                t.join(800);
+            } catch (InterruptedException ignore) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (et != null) {
+            et.quitSafely();
+            try {
+                et.join(800);
+            } catch (InterruptedException ignore) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (camera != null) {
+            releaseInternal();
+        }
+        cb = null;
+    }
+
+    private void releaseInternal() {
+        Camera c = camera;
+        camera = null;
+        if (c != null) {
+            try {
+                c.setPreviewCallbackWithBuffer(null);
+            } catch (Throwable ignore) {
+                // 忽略
+            }
+            try {
+                c.stopPreview();
+            } catch (Throwable ignore) {
+                // 忽略
+            }
+            try {
+                c.release();
+            } catch (Throwable ignore) {
+                // 忽略
+            }
+            log("相机已释放");
+        }
+        Surface ds = dummySurface;
+        dummySurface = null;
+        if (ds != null) {
+            try {
+                ds.release();
+            } catch (Throwable ignore) {
+                // 忽略
+            }
+        }
+        SurfaceTexture dt = dummyTexture;
+        dummyTexture = null;
+        if (dt != null) {
+            try {
+                dt.release();
+            } catch (Throwable ignore) {
+                // 忽略
+            }
+        }
+        callbackBuffers = null;
+        encodeBufs = null;
+    }
+}

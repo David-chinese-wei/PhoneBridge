@@ -1,0 +1,123 @@
+# PhoneBridge
+
+**点星科技 · 免费开源 · 本地互联 · 手机与电脑外设共享**
+
+> ## ⚠️ 项目状态：半成品（WIP / 公开测试版）
+>
+> 本仓库是**开发中的半成品**，公开用于学习、交流与测试，**不是稳定可用的成品**，请勿用于生产或关键场景。
+>
+> - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
+> - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
+> - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
+> - 安装包见本仓库 **Releases**（`v1.0.0-beta.1`），源码在 `main` 分支。
+
+PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
+
+- 📷 **摄像头**：手机摄像头 → 电脑实时预览 + 虚拟摄像头（可在 OBS / Zoom / Teams / 浏览器中选择）
+- 🎤 **麦克风**：手机麦克风 → 电脑虚拟麦克风（配合免费驱动 VB-CABLE，系统应用可直接选用）
+- 🔊 **扬声器**：电脑系统声音（WASAPI Loopback）→ 手机扬声器/耳机实时回放
+
+免费、开源、无账号、无云服务、无 Root、不依赖厂商云、不收集个人数据。双端均为原生应用（Android Java 原生 / Windows WPF .NET 8），**不是网页套壳**。
+
+---
+
+## 功能一览
+
+| 能力 | Android 端 | Windows 端 |
+|------|-----------|-----------|
+| 连接 | Wi-Fi 自动发现 / 手动 IP:端口 / USB (`adb reverse`) / 监听模式 / 扫码配对 / PIN | 设备发现应答、配对二维码、手动 IP 直连手机、USB adb 自动检测与端口转发、PIN 校验、自动重连 |
+| 视频 | Camera1（全设备兼容）+ Camera2（非 LEGACY 增强）、前后摄切换、闪光灯、480p/720p/1080p、15/24/30 fps、MJPEG | 实时预览（旋转/镜像校正）、虚拟摄像头输出（softcam DirectShow）、FPS/码率显示 |
+| 麦克风 | AudioRecord 16k/44.1k/48k 单声道 PCM16 | 接收 → 虚拟麦克风（NAudio WasapiOut → `CABLE Input`）、电平监测、真实设备状态 |
+| 扬声器 | AudioTrack 48k/44.1k 立体声播放、音量调节 | WASAPI Loopback 捕获系统输出 → 重采样 PCM16 → 回传手机、电平监测 |
+| 控制与状态 | 三通道独立开关、参数设置、运行状态、日志、权限引导 | 三模块开关、设置中心、实时性能（FPS/码率/RTT/丢帧/CPU/内存）、日志、系统托盘、开机启动、最小化到托盘 |
+
+协议：**PhoneBridge Core Protocol v1**（`protocol/protocol.md`），帧版本化、通道复用、心跳/超时/自动重连、PIN 配对、幂等状态同步。
+
+---
+
+## 仓库结构
+
+```
+PhoneBridge/
+├── android/          Android 客户端（Java 原生，minSdk 23，Gradle 8.11.1 / AGP 8.7.3）
+├── windows/          Windows 客户端（.NET 8：Core / Audio / Video / Desktop / TestHost / Tests）
+├── protocol/         protocol.md（规范）、message-schema.json（消息结构）
+├── scripts/          build-all.ps1 / build-android.ps1 / build-windows.ps1 / build-installer.ps1
+│                     installer/（Inno Setup 脚本与图标）、test/sim_phone.py（自动化联调模拟手机）
+├── docs/             ARCHITECTURE.md / BUILD.md / COMPATIBILITY.md / LICENSE_AUDIT.md / TEST_REPORT.md
+├── third-party/      LICENSES/（第三方许可证全文）
+└── dist/             本机构建产物（APK、Windows 便携版、Windows 安装包；不提交到 main，公开安装包见 Releases）
+```
+
+---
+
+## 快速开始
+
+### 1. 安装
+
+- **Android**：安装 `dist/android/PhoneBridge-1.0.0-release.apk`（支持 Android 6.0 及以上）。
+- **Windows**：运行 `dist/PhoneBridge-Setup-1.0.0.exe`，或解压 `dist/PhoneBridge-1.0.0-win-x64-portable.zip` 直接运行 `PhoneBridge.exe`（便携版，自包含 .NET 运行时）。
+
+### 2. 让电脑把手机“当外设”（可选，按需）
+
+| 目标 | 需要做的事 |
+|------|-----------|
+| 摄像头（预览） | 无需额外组件，连接后打开“摄像头”模块即可看到画面 |
+| 虚拟摄像头（给 OBS/Zoom/Teams 用） | Windows 端“设置 → 虚拟设备 → 注册虚拟摄像头”（弹出 UAC 确认）。注册后任何支持 DirectShow 摄像头的应用（OBS 的“视频捕获设备”、Zoom、Teams、浏览器等）里会出现设备 **DirectShow Softcam**，选择它即可 |
+| 虚拟麦克风（给系统/会议软件用） | 自行安装免费的 [VB-CABLE](https://vb-audio.com/Cable/)；PhoneBridge 会自动识别 VB-CABLE 的播放端点（兼容旧版 `CABLE Input` 与 Pack45 的 `CABLE Input (VB-Audio Virtual Cable)` 命名）并写入手机麦克风音频，应用中选择录音设备 `CABLE Output` |
+| 电脑声音回传手机 | 无需额外组件，连接后打开“扬声器”模块即可 |
+
+> 说明：PhoneBridge 不捆绑 VB-CABLE 驱动；未安装时界面会明确显示“未检测到 CABLE Input”，不会假装可用。OBS Virtual Camera 由 OBS 独占，本项目使用 MIT 协议的 softcam DirectShow 滤镜，两者不冲突。
+
+### 3. 连接
+
+**Wi-Fi**：手机与电脑连同一 Wi-Fi → 手机打开 PhoneBridge → “发现的电脑”里点选电脑（或输入电脑显示的 `IP:端口` 与 PIN）→ 点击连接；也可用手机“扫码配对”扫描电脑“设备”页的二维码。
+
+**USB**（推荐更稳更低延迟）：手机开启“开发者选项 → USB 调试”并允许调试 → USB 连接电脑 → 手机连接方式选“USB”。Windows 端检测到 adb 设备后会自动执行 `adb reverse tcp:47811 tcp:47811`，手机连接 `127.0.0.1:47811`。
+
+**PIN**：Windows 端首次运行自动生成 4 位随机 PIN（可在“设备”页查看/修改）。手机连接时需填写正确 PIN，连续 5 次错误断开。
+
+### 4. 使用
+
+连接成功后，在任一端独立打开 **摄像头 / 麦克风 / 扬声器** 三个开关即可，两端状态实时同步。
+
+---
+
+## 构建
+
+见 [`docs/BUILD.md`](docs/BUILD.md)。一键构建：
+
+```powershell
+.\scripts\build-all.ps1 -Proxy http://127.0.0.1:7890
+```
+
+---
+
+## 文档
+
+| 文档 | 内容 |
+|------|------|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 双端架构、端口与数据流、线程模型、虚拟设备真实边界、安全设计 |
+| [docs/BUILD.md](docs/BUILD.md) | 工具链要求、脚本用法、手动构建、联调测试命令、常见问题 |
+| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Android 6.0 (API 23) 兼容性报告（约束、静态检查、实机验证项） |
+| [docs/LICENSE_AUDIT.md](docs/LICENSE_AUDIT.md) | 四个参考项目许可证与代码审计、第三方依赖清单、模块复用表 |
+| [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | 单元测试、自动化端到端联调实测数据、未验证项 |
+| [protocol/protocol.md](protocol/protocol.md) | PhoneBridge Core Protocol v1 规范 |
+| [protocol/message-schema.json](protocol/message-schema.json) | 协议消息 JSON Schema |
+
+---
+
+## 许可证
+
+本项目以 **MIT License** 开源（见 [`LICENSE`](LICENSE)）。第三方组件与许可证见 [`docs/LICENSE_AUDIT.md`](docs/LICENSE_AUDIT.md) 与 [`third-party/LICENSES/`](third-party/LICENSES)。
+
+---
+
+## 2026-12-27 更新摘要
+
+- **多链路并行**：Wi-Fi、USB（adb reverse）、蓝牙 RFCOMM 可同时在线；`HELLO.link`、`link_plan`、`link_status` 见 [protocol/protocol.md](protocol/protocol.md) §13。Android 端本机已配对电脑蓝牙可在「分流」页点击 MAC 框选择（显示名称+地址）。
+- **通道 × 链路调度**：video / microphone / speaker 可各自选择允许链路，相机可分配更高额度；`audio_priority` 过载时优先音频。默认视频只走 Wi-Fi+USB，不把 720p 视频塞进 1.2Mbps 的蓝牙。
+- **双向音量同步**：手机/电脑任一端调音量都会同步另一端；手机物理音量键与 Windows 键盘音量键（以及 Ctrl+Shift+↑/↓/M）均可映射。
+- **性能指标**：优先使用 Windows PDH 计数器（与任务管理器同源）：CPU、内存、GPU、磁盘、网络；失败时回退 Win32。`pc_stats` 新字段见 protocol.md §13.3。
+- **Windows 11 虚拟摄像头**：Media Foundation 虚拟摄像头 `PhoneBridge Camera`，可在 Windows 相机里选择（Win10 仍用 DirectShow softcam）；需在设置页点击注册。
+- **手机端**：分流页重做为三通道激活中心（选通道 → 一键激活 → 显示真实状态）、链路卡片可横滑；六页布局压缩为一屏不裁切。

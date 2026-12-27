@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- Windows SDK 投影：用于 GSMTC（Windows 媒体会话）读取曲目/进度 -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>PhoneBridge.Desktop</RootNamespace>
+    <AssemblyName>PhoneBridge</AssemblyName>
+    <Version>1.0.0</Version>
+    <Company>点星科技</Company>
+    <Product>PhoneBridge</Product>
+    <AssemblyTitle>PhoneBridge</AssemblyTitle>
+    <Description>PhoneBridge Windows Client（点星科技）</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 避免 WPF 与 WinForms 的同名类型（Application/UserControl/MessageBox 等）产生歧义；托盘代码自行 using System.Windows.Forms -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PhoneBridge.Core\PhoneBridge.Core.csproj" />
+    <ProjectReference Include="..\PhoneBridge.Audio\PhoneBridge.Audio.csproj" />
+    <ProjectReference Include="..\PhoneBridge.Video\PhoneBridge.Video.csproj" />
+  </ItemGroup>
+
+  <!-- 确保 softcam 预编译文件与 LICENSE 一并进入输出与自包含发布目录 -->
+  <ItemGroup>
+    <None Include="..\third-party\softcam\softcam.dll" Link="softcam.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\third-party\softcam\softcam_installer.exe" Link="softcam_installer.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\third-party\softcam\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Windows 11 Media Foundation 虚拟摄像头媒体源（PhoneBridge.VCam 的 Release 构建产物，由 build-windows.ps1 先编译） -->
+  <ItemGroup>
+    <None Include="..\PhoneBridge.VCam\bin\Release\PhoneBridgeVCamSource.dll" Link="PhoneBridgeVCamSource.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('..\PhoneBridge.VCam\bin\Release\PhoneBridgeVCamSource.dll')" />
+  </ItemGroup>
+
+</Project>

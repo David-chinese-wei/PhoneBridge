@@ -1,0 +1,851 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://phonebridge.local/protocol/message-schema.json",
+  "title": "PhoneBridge Core Protocol v1 Message Schema",
+  "description": "JSON payload definitions for PhoneBridge Core Protocol v1 (see protocol.md for frame layout).",
+  "definitions": {
+    "audioConfig": {
+      "type": "object",
+      "required": [
+        "sampleRate",
+        "channels",
+        "format"
+      ],
+      "properties": {
+        "sampleRate": {
+          "type": "integer",
+          "enum": [
+            16000,
+            44100,
+            48000
+          ]
+        },
+        "channels": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "format": {
+          "type": "string",
+          "const": "pcm_s16le"
+        }
+      }
+    },
+    "videoConfig": {
+      "type": "object",
+      "required": [
+        "width",
+        "height",
+        "fps",
+        "format"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 160,
+          "maximum": 3840
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 120,
+          "maximum": 2160
+        },
+        "fps": {
+          "type": "integer",
+          "enum": [
+            15,
+            24,
+            25,
+            30
+          ]
+        },
+        "format": {
+          "type": "string",
+          "const": "mjpeg"
+        },
+        "rotation": {
+          "type": "integer",
+          "enum": [
+            0,
+            90,
+            180,
+            270
+          ]
+        },
+        "mirror": {
+          "type": "boolean"
+        }
+      }
+    },
+    "streamConfigSet": {
+      "type": "object",
+      "properties": {
+        "video": {
+          "$ref": "#/definitions/videoConfig"
+        },
+        "mic": {
+          "$ref": "#/definitions/audioConfig"
+        },
+        "speaker": {
+          "$ref": "#/definitions/audioConfig"
+        }
+      }
+    },
+    "channelName": {
+      "type": "string",
+      "enum": [
+        "video",
+        "microphone",
+        "speaker"
+      ]
+    },
+    "hello": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "role",
+        "deviceId",
+        "name",
+        "appVersion",
+        "capabilities",
+        "config"
+      ],
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "android",
+            "windows"
+          ]
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "osVersion": {
+          "type": "string"
+        },
+        "sdk": {
+          "type": "integer"
+        },
+        "appVersion": {
+          "type": "string"
+        },
+        "pin": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "video": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mic": {
+              "type": "boolean"
+            },
+            "speaker": {
+              "type": "boolean"
+            }
+          }
+        },
+        "config": {
+          "$ref": "#/definitions/streamConfigSet"
+        },
+        "link": {
+          "$ref": "#/definitions/linkName",
+          "description": "拨号方声明的链路类型（可选，旧端忽略）"
+        }
+      }
+    },
+    "helloAck": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "ok"
+      ],
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "code": {
+          "type": "string",
+          "enum": [
+            "pin_required",
+            "pin_invalid",
+            "version_unsupported",
+            "busy",
+            "rejected"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "pinRequired": {
+          "type": "boolean"
+        },
+        "serverTimeMs": {
+          "type": "integer"
+        },
+        "config": {
+          "$ref": "#/definitions/streamConfigSet"
+        },
+        "link": {
+          "$ref": "#/definitions/linkName",
+          "description": "监听方回显本次会话链路（可选）"
+        }
+      }
+    },
+    "streamState": {
+      "type": "object",
+      "required": [
+        "channel",
+        "state"
+      ],
+      "properties": {
+        "channel": {
+          "$ref": "#/definitions/channelName"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        "config": {
+          "type": "object"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "properties": {
+        "fps": {
+          "type": "number"
+        },
+        "videoKbps": {
+          "type": "number"
+        },
+        "audioKbps": {
+          "type": "number"
+        },
+        "droppedVideo": {
+          "type": "integer"
+        },
+        "droppedAudio": {
+          "type": "integer"
+        },
+        "rttMs": {
+          "type": "number"
+        },
+        "mediaQueueMs": {
+          "type": "number"
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "enum": [
+            "link_plan",
+            "link_status",
+            "media_key",
+            "media_seek",
+            "media_state",
+            "pc_action",
+            "pc_stats",
+            "request_keyframe",
+            "set_camera",
+            "set_mic_config",
+            "set_pc_volume",
+            "set_speaker_config",
+            "set_speaker_volume",
+            "set_torch",
+            "set_video_config",
+            "switch_camera",
+            "volume_key"
+          ]
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "fps": {
+          "type": "integer"
+        },
+        "facing": {
+          "type": "string",
+          "enum": [
+            "front",
+            "back"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "sampleRate": {
+          "type": "integer"
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/channelSnapshot"
+          }
+        },
+        "volume": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "key": {
+          "type": "string",
+          "description": "media_key: play_pause/next/prev/stop/mute；volume_key: up/down/mute/set:<0..1>"
+        },
+        "positionMs": {
+          "type": "integer"
+        },
+        "action": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "artist": {
+          "type": "string"
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "level": {
+          "type": "number"
+        },
+        "hasSession": {
+          "type": "boolean"
+        },
+        "durationMs": {
+          "type": "integer"
+        },
+        "pcStats": {
+          "$ref": "#/definitions/pcStats"
+        },
+        "linkPlan": {
+          "$ref": "#/definitions/linkPlan"
+        },
+        "linkStatus": {
+          "$ref": "#/definitions/linkStatus"
+        },
+        "mediaState": {
+          "$ref": "#/definitions/mediaState"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/linkSnapshot"
+          }
+        },
+        "audio_priority": {
+          "type": "boolean"
+        },
+        "routes": {
+          "type": "object",
+          "properties": {
+            "video": {
+              "$ref": "#/definitions/channelRoute"
+            },
+            "microphone": {
+              "$ref": "#/definitions/channelRoute"
+            },
+            "speaker": {
+              "$ref": "#/definitions/channelRoute"
+            }
+          }
+        },
+        "link_mbps": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "cpuPercent": {
+          "$ref": "#/definitions/pcStats/properties/cpuPercent"
+        },
+        "memUsedMb": {
+          "$ref": "#/definitions/pcStats/properties/memUsedMb"
+        },
+        "memTotalMb": {
+          "$ref": "#/definitions/pcStats/properties/memTotalMb"
+        },
+        "uptimeSec": {
+          "$ref": "#/definitions/pcStats/properties/uptimeSec"
+        },
+        "netDownKbps": {
+          "$ref": "#/definitions/pcStats/properties/netDownKbps"
+        },
+        "netUpKbps": {
+          "$ref": "#/definitions/pcStats/properties/netUpKbps"
+        },
+        "diskFreeGb": {
+          "$ref": "#/definitions/pcStats/properties/diskFreeGb"
+        },
+        "diskTotalGb": {
+          "$ref": "#/definitions/pcStats/properties/diskTotalGb"
+        },
+        "cpuFreqMhz": {
+          "$ref": "#/definitions/pcStats/properties/cpuFreqMhz"
+        },
+        "cpuLogical": {
+          "$ref": "#/definitions/pcStats/properties/cpuLogical"
+        },
+        "pcName": {
+          "$ref": "#/definitions/pcStats/properties/pcName"
+        },
+        "osCaption": {
+          "$ref": "#/definitions/pcStats/properties/osCaption"
+        },
+        "gpuPercent": {
+          "$ref": "#/definitions/pcStats/properties/gpuPercent"
+        },
+        "diskActivePercent": {
+          "$ref": "#/definitions/pcStats/properties/diskActivePercent"
+        },
+        "diskReadKbps": {
+          "$ref": "#/definitions/pcStats/properties/diskReadKbps"
+        },
+        "diskWriteKbps": {
+          "$ref": "#/definitions/pcStats/properties/diskWriteKbps"
+        },
+        "activeNicName": {
+          "$ref": "#/definitions/pcStats/properties/activeNicName"
+        },
+        "memCommitMb": {
+          "$ref": "#/definitions/pcStats/properties/memCommitMb"
+        },
+        "memCommitLimitMb": {
+          "$ref": "#/definitions/pcStats/properties/memCommitLimitMb"
+        },
+        "statsSource": {
+          "$ref": "#/definitions/pcStats/properties/statsSource"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "bye": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "discoveryProbe": {
+      "type": "object",
+      "required": [
+        "pb",
+        "protocol",
+        "kind"
+      ],
+      "properties": {
+        "pb": {
+          "type": "string",
+          "const": "discover"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "probe"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "android",
+            "windows"
+          ]
+        },
+        "deviceId": {
+          "type": "string"
+        }
+      }
+    },
+    "discoveryAnnounce": {
+      "type": "object",
+      "required": [
+        "pb",
+        "protocol",
+        "kind",
+        "listenerRole",
+        "serverId",
+        "name",
+        "ip",
+        "tcpPort",
+        "pinRequired"
+      ],
+      "properties": {
+        "pb": {
+          "type": "string",
+          "const": "discover"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "announce"
+        },
+        "listenerRole": {
+          "type": "string",
+          "enum": [
+            "android",
+            "windows"
+          ]
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ip": {
+          "type": "string"
+        },
+        "tcpPort": {
+          "type": "integer"
+        },
+        "pinRequired": {
+          "type": "boolean"
+        },
+        "appVersion": {
+          "type": "string"
+        }
+      }
+    },
+    "linkName": {
+      "type": "string",
+      "enum": [
+        "wifi",
+        "usb",
+        "bt"
+      ]
+    },
+    "channelRoute": {
+      "type": "object",
+      "properties": {
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/linkName"
+          }
+        },
+        "quota": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "linkPlan": {
+      "type": "object",
+      "properties": {
+        "audio_priority": {
+          "type": "boolean"
+        },
+        "routes": {
+          "type": "object",
+          "properties": {
+            "video": {
+              "$ref": "#/definitions/channelRoute"
+            },
+            "microphone": {
+              "$ref": "#/definitions/channelRoute"
+            },
+            "speaker": {
+              "$ref": "#/definitions/channelRoute"
+            }
+          }
+        },
+        "link_mbps": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "linkSnapshot": {
+      "type": "object",
+      "properties": {
+        "Link": {
+          "type": "string"
+        },
+        "DisplayName": {
+          "type": "string"
+        },
+        "RemoteEndPoint": {
+          "type": "string"
+        },
+        "Active": {
+          "type": "boolean"
+        },
+        "TxKbps": {
+          "type": "number"
+        },
+        "MaxMbps": {
+          "type": "number"
+        },
+        "TotalBytes": {
+          "type": "integer"
+        },
+        "PendingControl": {
+          "type": "integer"
+        },
+        "PendingAudio": {
+          "type": "integer"
+        },
+        "PendingVideo": {
+          "type": "integer"
+        },
+        "DroppedVideo": {
+          "type": "integer"
+        },
+        "DroppedAudio": {
+          "type": "integer"
+        },
+        "RttMs": {
+          "type": "number"
+        }
+      }
+    },
+    "channelSnapshot": {
+      "type": "object",
+      "properties": {
+        "Channel": {
+          "type": "string"
+        },
+        "AllowedLinks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "Quota": {
+          "type": "integer"
+        },
+        "SentFrames": {
+          "type": "integer"
+        },
+        "SentBytes": {
+          "type": "integer"
+        },
+        "Dropped": {
+          "type": "integer"
+        },
+        "UsedLinks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "linkStatus": {
+      "type": "object",
+      "properties": {
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/linkSnapshot"
+          }
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/channelSnapshot"
+          }
+        },
+        "audio_priority": {
+          "type": "boolean"
+        }
+      }
+    },
+    "mediaState": {
+      "type": "object",
+      "properties": {
+        "volume": {
+          "type": "number"
+        },
+        "level": {
+          "type": "number"
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "artist": {
+          "type": "string"
+        },
+        "positionMs": {
+          "type": "integer"
+        },
+        "durationMs": {
+          "type": "integer"
+        },
+        "hasSession": {
+          "type": "boolean"
+        }
+      }
+    },
+    "pcStats": {
+      "type": "object",
+      "properties": {
+        "cpuPercent": {
+          "type": "number"
+        },
+        "memUsedMb": {
+          "type": "number"
+        },
+        "memTotalMb": {
+          "type": "number"
+        },
+        "uptimeSec": {
+          "type": "number"
+        },
+        "netDownKbps": {
+          "type": "number"
+        },
+        "netUpKbps": {
+          "type": "number"
+        },
+        "diskFreeGb": {
+          "type": "number"
+        },
+        "diskTotalGb": {
+          "type": "number"
+        },
+        "cpuFreqMhz": {
+          "type": "number"
+        },
+        "cpuLogical": {
+          "type": "integer"
+        },
+        "pcName": {
+          "type": "string"
+        },
+        "osCaption": {
+          "type": "string"
+        },
+        "gpuPercent": {
+          "type": "number"
+        },
+        "diskActivePercent": {
+          "type": "number"
+        },
+        "diskReadKbps": {
+          "type": "number"
+        },
+        "diskWriteKbps": {
+          "type": "number"
+        },
+        "activeNicName": {
+          "type": "string"
+        },
+        "memCommitMb": {
+          "type": "number"
+        },
+        "memCommitLimitMb": {
+          "type": "number"
+        },
+        "statsSource": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "properties": {
+    "hello": {
+      "$ref": "#/definitions/hello"
+    },
+    "helloAck": {
+      "$ref": "#/definitions/helloAck"
+    },
+    "streamState": {
+      "$ref": "#/definitions/streamState"
+    },
+    "stats": {
+      "$ref": "#/definitions/stats"
+    },
+    "control": {
+      "$ref": "#/definitions/control"
+    },
+    "error": {
+      "$ref": "#/definitions/error"
+    },
+    "bye": {
+      "$ref": "#/definitions/bye"
+    },
+    "discoveryProbe": {
+      "$ref": "#/definitions/discoveryProbe"
+    },
+    "discoveryAnnounce": {
+      "$ref": "#/definitions/discoveryAnnounce"
+    }
+  }
+}

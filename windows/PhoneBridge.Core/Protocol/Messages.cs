@@ -1,0 +1,312 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace PhoneBridge.Core.Protocol;
+
+/// <summary>视频流配置（协议 §5.1）。rotation 为顺时针角度，mirror 为水平镜像。</summary>
+public sealed class VideoConfig : IEquatable<VideoConfig>
+{
+    public int Width { get; set; } = 1280;
+    public int Height { get; set; } = 720;
+    public int Fps { get; set; } = 30;
+    public string Format { get; set; } = "mjpeg";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Rotation { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Mirror { get; set; }
+
+    public VideoConfig Clone() => new()
+    {
+        Width = Width,
+        Height = Height,
+        Fps = Fps,
+        Format = string.IsNullOrEmpty(Format) ? "mjpeg" : Format,
+        Rotation = Rotation,
+        Mirror = Mirror,
+    };
+
+    public VideoConfig Normalized()
+    {
+        var c = Clone();
+        if (c.Width <= 0) c.Width = 1280;
+        if (c.Height <= 0) c.Height = 720;
+        if (c.Fps <= 0) c.Fps = 30;
+        c.Rotation = ((c.Rotation % 360) + 360) % 360;
+        if (c.Rotation != 0 && c.Rotation != 90 && c.Rotation != 180 && c.Rotation != 270) c.Rotation = 0;
+        return c;
+    }
+
+    public bool Equals(VideoConfig? other)
+    {
+        if (other is null) return false;
+        return Width == other.Width
+               && Height == other.Height
+               && Fps == other.Fps
+               && string.Equals(Format ?? "mjpeg", other.Format ?? "mjpeg", StringComparison.OrdinalIgnoreCase)
+               && Rotation == other.Rotation
+               && Mirror == other.Mirror;
+    }
+
+    public override bool Equals(object? obj) => obj is VideoConfig other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(Width, Height, Fps, Rotation, Mirror, Format?.ToLowerInvariant());
+
+    public override string ToString() => $"{Width}x{Height}@{Fps} rot={Rotation} mirror={Mirror}";
+}
+
+/// <summary>音频流配置（协议 §5.2 / §5.3）。PCM16LE。</summary>
+public sealed class AudioConfig : IEquatable<AudioConfig>
+{
+    public int SampleRate { get; set; } = 48000;
+    public int Channels { get; set; } = 2;
+    public string Format { get; set; } = "pcm_s16le";
+
+    public AudioConfig Clone() => new()
+    {
+        SampleRate = SampleRate,
+        Channels = Channels,
+        Format = string.IsNullOrEmpty(Format) ? "pcm_s16le" : Format,
+    };
+
+    public AudioConfig Normalized()
+    {
+        var c = Clone();
+        if (c.SampleRate <= 0) c.SampleRate = 48000;
+        if (c.Channels <= 0) c.Channels = 1;
+        return c;
+    }
+
+    public bool Equals(AudioConfig? other)
+    {
+        if (other is null) return false;
+        return SampleRate == other.SampleRate
+               && Channels == other.Channels
+               && string.Equals(Format ?? "pcm_s16le", other.Format ?? "pcm_s16le", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public override bool Equals(object? obj) => obj is AudioConfig other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(SampleRate, Channels, (Format ?? "pcm_s16le").ToLowerInvariant());
+
+    public override string ToString() => $"{SampleRate}Hz/{Channels}ch/{Format}";
+}
+
+/// <summary>HELLO.capabilities。</summary>
+public sealed class ClientCapabilities
+{
+    public List<string> Video { get; set; } = new() { "mjpeg" };
+    public bool Mic { get; set; } = true;
+    public bool Speaker { get; set; } = true;
+}
+
+/// <summary>HELLO / HELLO_ACK 中的三通道初始配置集合（video / mic / speaker）。</summary>
+public sealed class StreamConfigSet
+{
+    public VideoConfig? Video { get; set; }
+    public AudioConfig? Mic { get; set; }
+    public AudioConfig? Speaker { get; set; }
+
+    public StreamConfigSet Clone() => new()
+    {
+        Video = Video?.Clone(),
+        Mic = Mic?.Clone(),
+        Speaker = Speaker?.Clone(),
+    };
+}
+
+/// <summary>HELLO（type=0x01）。</summary>
+public sealed class HelloMessage
+{
+    public int Protocol { get; set; } = ProtocolConstants.ProtocolVersion;
+    public string Role { get; set; } = "windows";
+    public string DeviceId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string? Model { get; set; }
+    public string? OsVersion { get; set; }
+    public int? Sdk { get; set; }
+    public string AppVersion { get; set; } = ProtocolConstants.AppVersion;
+    public string Pin { get; set; } = string.Empty;
+    /// <summary>本连接使用的物理链路：wifi / usb / bt；旧客户端省略时按远端地址推断。</summary>
+    public string? Link { get; set; }
+    public ClientCapabilities Capabilities { get; set; } = new();
+    public StreamConfigSet Config { get; set; } = new();
+}
+
+/// <summary>HELLO_ACK（type=0x02）。失败时只填 protocol / ok / code / message。</summary>
+public sealed class HelloAckMessage
+{
+    public int Protocol { get; set; } = ProtocolConstants.ProtocolVersion;
+    public bool Ok { get; set; }
+    public string? Code { get; set; }
+    public string? Message { get; set; }
+    public string? ServerId { get; set; }
+    public string? Name { get; set; }
+    public string? SessionId { get; set; }
+    public bool? PinRequired { get; set; }
+    public long? ServerTimeMs { get; set; }
+    public StreamConfigSet? Config { get; set; }
+    /// <summary>服务端识别到的本会话链路类型：wifi / usb / bt。</summary>
+    public string? Link { get; set; }
+}
+
+/// <summary>STREAM_STATE（type=0x12）。config 为通道相关的 JSON 对象。</summary>
+public sealed class StreamStateMessage
+{
+    public string Channel { get; set; } = string.Empty;
+    public string State { get; set; } = "off";
+    public JsonElement? Config { get; set; }
+    public string? Reason { get; set; }
+
+    public static StreamStateMessage Off(string channel, string? reason = null) => new()
+    {
+        Channel = channel,
+        State = "off",
+        Reason = reason,
+    };
+
+    public static StreamStateMessage VideoOn(VideoConfig config, string? reason = null) => new()
+    {
+        Channel = StreamChannelNames.Video,
+        State = "on",
+        Config = JsonSerializer.SerializeToElement(config, ProtocolJson.Options),
+        Reason = reason,
+    };
+
+    public static StreamStateMessage AudioOn(string channel, AudioConfig config, string? reason = null) => new()
+    {
+        Channel = channel,
+        State = "on",
+        Config = JsonSerializer.SerializeToElement(config, ProtocolJson.Options),
+        Reason = reason,
+    };
+
+    public bool TryGetVideoConfig(out VideoConfig config)
+    {
+        config = new VideoConfig();
+        if (Config is not { } element || element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        try
+        {
+            var parsed = element.Deserialize<VideoConfig>(ProtocolJson.Options);
+            if (parsed == null) return false;
+            config = parsed.Normalized();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    public bool TryGetAudioConfig(out AudioConfig config)
+    {
+        config = new AudioConfig();
+        if (Config is not { } element || element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        try
+        {
+            var parsed = element.Deserialize<AudioConfig>(ProtocolJson.Options);
+            if (parsed == null) return false;
+            config = parsed.Normalized();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+}
+
+/// <summary>STATS（type=0x30），每秒一次。</summary>
+public sealed class StatsMessage
+{
+    public double Fps { get; set; }
+    public double VideoKbps { get; set; }
+    public double AudioKbps { get; set; }
+    public long DroppedVideo { get; set; }
+    public long DroppedAudio { get; set; }
+    public double RttMs { get; set; }
+    public double MediaQueueMs { get; set; }
+}
+
+/// <summary>CONTROL（type=0x40）控制命令。</summary>
+public sealed class ControlMessage
+{
+    public string Command { get; set; } = string.Empty;
+    public int? Width { get; set; }
+    public int? Height { get; set; }
+    public int? Fps { get; set; }
+    public string? Facing { get; set; }
+    public bool? On { get; set; }
+    public int? SampleRate { get; set; }
+    public int? Channels { get; set; }
+    public double? Volume { get; set; }
+    /// <summary>media_state 命令：电脑是否正在输出声音（供手机播放器显示）。</summary>
+    public bool? Playing { get; set; }
+    /// <summary>media_state 命令：系统输出电平 RMS 0..1（可视化）。</summary>
+    public double? Level { get; set; }
+    /// <summary>media_state：当前曲名 / 艺术家（来自 Windows 媒体会话，可能为空）。</summary>
+    public string? Title { get; set; }
+    public string? Artist { get; set; }
+    /// <summary>media_state：播放位置/总时长（毫秒）。media_seek 命令：目标位置（毫秒）。</summary>
+    public long? PositionMs { get; set; }
+    public long? DurationMs { get; set; }
+    /// <summary>media_state：是否存在系统媒体会话。</summary>
+    public bool? HasSession { get; set; }
+    /// <summary>pc_stats：CPU 使用率（0..100）、内存已用/总量（MB）、系统运行秒数。</summary>
+    public double? CpuPercent { get; set; }
+    public int? MemUsedMb { get; set; }
+    public int? MemTotalMb { get; set; }
+    public long? UptimeSec { get; set; }
+    /// <summary>pc_stats：网络下行/上行（kbps，全部物理网卡汇总）。</summary>
+    public double? NetDownKbps { get; set; }
+    public double? NetUpKbps { get; set; }
+    /// <summary>pc_stats：系统盘可用/总容量（GB）。</summary>
+    public double? DiskFreeGb { get; set; }
+    public double? DiskTotalGb { get; set; }
+    /// <summary>pc_stats：CPU 标称频率（MHz）、逻辑处理器数。</summary>
+    public int? CpuFreqMhz { get; set; }
+    public int? CpuLogical { get; set; }
+    /// <summary>pc_stats：电脑主机名、系统版本描述。</summary>
+    public string? PcName { get; set; }
+    public string? OsCaption { get; set; }
+    /// <summary>pc_stats：任务管理器同源 GPU / 磁盘 / 活动网卡指标。</summary>
+    public double? GpuPercent { get; set; }
+    public double? DiskActivePercent { get; set; }
+    public double? DiskReadKbps { get; set; }
+    public double? DiskWriteKbps { get; set; }
+    public string? ActiveNicName { get; set; }
+    public double? MemCommitMb { get; set; }
+    public double? MemCommitLimitMb { get; set; }
+    public string? StatsSource { get; set; }
+    /// <summary>media_key 命令：play_pause / next / prev / stop / mute。</summary>
+    public string? Key { get; set; }
+    /// <summary>pc_action 命令：action ∈ lock/show_desktop/task_manager/sleep/shutdown/restart/screenshot/explorer/settings/alt_tab/run/launch。</summary>
+    public string? Action { get; set; }
+    /// <summary>pc_action（action=launch）时目标应用：browser/vscode/blender/terminal/explorer/settings。</summary>
+    public string? Target { get; set; }
+    /// <summary>扩展字段（如 link_plan 的 routes / link_mbps / audio_priority）。</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+/// <summary>ERROR（type=0x60）。</summary>
+public sealed class ErrorMessage
+{
+    public string Code { get; set; } = string.Empty;
+    public string? Message { get; set; }
+}
+
+/// <summary>BYE（type=0x7F）。</summary>
+public sealed class ByeMessage
+{
+    public string? Reason { get; set; }
+}

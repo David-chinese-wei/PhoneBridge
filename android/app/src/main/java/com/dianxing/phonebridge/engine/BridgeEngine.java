@@ -1,0 +1,1814 @@
+package com.dianxing.phonebridge.engine;
+
+import android.Manifest;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.SurfaceHolder;
+
+import com.dianxing.phonebridge.media.CameraController;
+import com.dianxing.phonebridge.media.CameraCallback;
+import com.dianxing.phonebridge.media.MicStreamer;
+import com.dianxing.phonebridge.media.SpeakerPlayer;
+import com.dianxing.phonebridge.net.BridgeConnection;
+import com.dianxing.phonebridge.net.ChannelScheduler;
+import com.dianxing.phonebridge.net.Discovery;
+import com.dianxing.phonebridge.protocol.Messages;
+import com.dianxing.phonebridge.protocol.Protocol;
+import com.dianxing.phonebridge.util.Log;
+import com.dianxing.phonebridge.util.NetworkUtils;
+import com.dianxing.phonebridge.util.Prefs;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * PhoneBridge 业务编排引擎（由前台服务持有）：
+ * - 连接方式：Wi-Fi（发现/手输的电脑）、USB（adb reverse → 127.0.0.1:47811）、监听模式（本机监听 47811）；
+ * - 握手成功后立即发送三通道 STREAM_STATE，并按 protocol.md §5 幂等规则处理收发；
+ * - 本地开关 / 对端 STREAM_STATE 联动 CameraController / MicStreamer / SpeakerPlayer；
+ * - 处理 CONTROL 命令；断线时停止全部采集播放、通道复位、按开关自动重连；
+ * - 统计（fps、码率、丢弃数、rtt、运行时长、收发字节）每秒供 UI 展示。
+ *
+ * 线程模型：连接回调统一投递到主线程处理；媒体帧回调在采集线程直接入发送队列。
+ */
+public class BridgeEngine {
+    private static final String TAG = "Engine";
+    public static final String APP_VERSION = "1.0.0";
+
+    public static final int MODE_WIFI = 0;
+    public static final int MODE_USB = 1;
+    public static final int MODE_LISTEN = 2;
+
+    public static final int STATE_IDLE = 0;
+    public static final int STATE_CONNECTING = 1;
+    public static final int STATE_CONNECTED = 2;
+    public static final int STATE_LISTENING = 3;
+    public static final int STATE_RECONNECT_WAIT = 4;
+
+    public interface Listener {
+        /** 连接/通道/统计/发现列表等任何引擎状态变化（主线程回调）。 */
+        void onEngineChanged();
+
+        /** 日志行（可能来自任意线程）。 */
+        void onLog(String line);
+
+        /** 错误/提示事件（主线程回调）。 */
+        void onErrorEvent(String code, String message);
+
+        /** 拨号方需要用户输入/重输 PIN（主线程回调）。 */
+        void onPinRequired(String code, String message);
+    }
+
+    private final Context appCtx;
+    private final Prefs prefs;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final CameraController cameraController;
+    private final MicStreamer micStreamer = new MicStreamer();
+    private final SpeakerPlayer speakerPlayer = new SpeakerPlayer();
+    private final Discovery discovery;
+    private volatile Listener listener;
+
+    private volatile BridgeConnection conn;
+    /** 多链路并行：key = wifi / usb / bt，每条链路一条独立 PBCP 会话。 */
+    private final ChannelScheduler linkScheduler = new ChannelScheduler();
+    /** 采集端（节流/编码积压）丢弃的视频帧计数，跨会话累计。 */
+    private final java.util.concurrent.atomic.AtomicLong videoCaptureDrops =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.Map<String, BridgeConnection> connections =
+            new java.util.HashMap<String, BridgeConnection>();
+    private final java.util.Set<String> enabledLinks = new java.util.HashSet<String>();
+    private volatile String btDeviceAddress = "";
+    private volatile JSONObject lastLinkStatus = null;
+    private volatile float lastLocalVolumeSent = -1f;
+    private volatile int state = STATE_IDLE;
+    private volatile int mode = MODE_WIFI;
+    private volatile boolean destroyed = false;
+
+    // 会话信息
+    private volatile String peerName = "";
+    private volatile String peerId = "";
+    private volatile long connectedAtMs = 0;
+    private volatile long reconnectDelayMs = 0;
+    private volatile String statusDetail = "";
+    private volatile BridgeConnection.StatsSnapshot stats = new BridgeConnection.StatsSnapshot();
+
+    // 通道状态（实际生效值）
+    private volatile boolean videoOn = false;
+    private volatile boolean videoStarting = false;
+    private volatile Messages.VideoConfig videoActual = null;
+    private volatile String cameraEngineName = "";
+    private volatile boolean torchOn = false;
+
+    private volatile boolean micOn = false;
+    private volatile Messages.AudioConfig micActual = null;
+
+    private volatile boolean speakerOn = false;
+    private volatile Messages.AudioConfig speakerActual = null;
+    /** 电脑端播放状态（media_state），供音乐播放器模块显示。 */
+    private volatile Messages.MediaState mediaState = new Messages.MediaState();
+    /** 电脑运行状态（pc_stats），供仪表盘 PC 监控显示。 */
+    private volatile Messages.PcStats pcStats = new Messages.PcStats();
+
+    private volatile List<Discovery.Peer> peers = new ArrayList<Discovery.Peer>();
+
+    public BridgeEngine(Context ctx) {
+        this.appCtx = ctx.getApplicationContext();
+        this.prefs = new Prefs(appCtx);
+        int m = prefs.getMode();
+        if (m < 0 || m > 2) {
+            m = MODE_WIFI;
+        }
+        this.mode = m;
+        this.cameraController = new CameraController(appCtx);
+        this.cameraController.setEnginePreference(prefs.getEnginePref());
+        this.cameraController.setFacing(prefs.getFacing());
+        this.cameraController.setListener(cameraListener);
+        this.speakerPlayer.setVolume(prefs.getSpeakerVolume());
+        this.enabledLinks.addAll(prefs.getEnabledLinks());
+        this.btDeviceAddress = prefs.getBtDeviceAddress();
+        this.discovery = new Discovery(appCtx, discoveryCallback);
+        Log.addListener(logListener);
+        Log.i(TAG, "引擎初始化: deviceId=" + prefs.getDeviceId() + " mode=" + modeName(mode));
+        if (mode == MODE_WIFI) {
+            startProbe();
+        }
+        Thread tickThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!destroyed) {
+                    linkScheduler.tick();
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException ignore) {
+                        break;
+                    }
+                }
+            }
+        }, "link-scheduler-tick");
+        tickThread.setDaemon(true);
+        tickThread.start();
+    }
+
+    // ---------------------------------------------------------------------
+    // 回调
+    // ---------------------------------------------------------------------
+
+    private final Log.Listener logListener = new Log.Listener() {
+        @Override
+        public void onLog(String line) {
+            Listener l = listener;
+            if (l != null) {
+                l.onLog(line);
+            }
+        }
+    };
+
+    private final Discovery.Callback discoveryCallback = new Discovery.Callback() {
+        @Override
+        public void onPeersChanged(final List<Discovery.Peer> list) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    peers = list;
+                    notifyChanged();
+                }
+            });
+        }
+
+        @Override
+        public void onLog(String msg) {
+            Log.i("Discover", msg);
+        }
+    };
+
+    private final CameraController.Listener cameraListener = new CameraController.Listener() {
+        @Override
+        public void onFrame(byte[] jpeg, long timestampUs) {
+            if (!videoOn) {
+                return;
+            }
+            linkScheduler.sendVideoFrame(jpeg, timestampUs);
+        }
+
+        @Override
+        public void onFrameDropped() {
+            videoCaptureDrops.incrementAndGet();
+        }
+
+        @Override
+        public void onStarted(final Messages.VideoConfig actual, final String engineName) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    if (destroyed || !videoOn) {
+                        return;
+                    }
+                    videoStarting = false;
+                    videoActual = actual == null ? null : actual.copy();
+                    cameraEngineName = engineName == null ? "" : engineName;
+                    if (torchOn) {
+                        // 相机重启后硬件闪光灯已关闭，按期望状态恢复
+                        boolean ok = cameraController.setTorch(true);
+                        if (!ok) {
+                            torchOn = false;
+                            Log.w(TAG, "相机重启后恢复闪光灯失败");
+                        }
+                    }
+                    Log.i(TAG, "摄像头已开启: " + videoActual + "，引擎=" + cameraEngineName);
+                    BridgeConnection c = conn;
+                    if (c != null) {
+                        broadcastStreamState(Messages.StreamState.video(videoActual));
+                    }
+                    notifyChanged();
+                }
+            });
+        }
+
+        @Override
+        public void onError(final String code, final String message) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    if (destroyed) {
+                        return;
+                    }
+                    videoStarting = false;
+                    boolean wasOn = videoOn;
+                    videoOn = false;
+                    videoActual = null;
+                    torchOn = false;
+                    if (wasOn) {
+                        BridgeConnection c = conn;
+                        if (c != null) {
+                            c.sendError(code, message);
+                            broadcastStreamState(Messages.StreamState.videoOff(code));
+                        }
+                    }
+                    errorEvent(code, "摄像头错误：" + (message == null || message.length() == 0 ? code : message));
+                }
+            });
+        }
+
+        @Override
+        public void onLog(String msg) {
+            // 已在 Log.i 中记录
+        }
+    };
+
+    private final MicStreamer.Callback micCallback = new MicStreamer.Callback() {
+        @Override
+        public void onFrame(byte[] pcm, long timestampUs) {
+            if (!micOn) {
+                return;
+            }
+            linkScheduler.sendMicAudio(pcm, timestampUs);
+        }
+
+        @Override
+        public void onError(final String code, final String message) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    if (!micOn) {
+                        return;
+                    }
+                    micOn = false;
+                    micActual = null;
+                    micStreamer.stop();
+                    BridgeConnection c = conn;
+                    if (c != null) {
+                        c.sendError(code, message);
+                        broadcastStreamState(Messages.StreamState.micOff(code));
+                    }
+                    errorEvent(code, "麦克风错误：" + (message == null || message.length() == 0 ? code : message));
+                }
+            });
+        }
+    };
+
+    private final BridgeConnection.Callback connCallback = new BridgeConnection.Callback() {
+        @Override
+        public void onLog(String msg) {
+            Log.i("Conn", msg);
+        }
+
+        @Override
+        public void onStateChanged(final int st, final String detail) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    handleConnState(st, detail);
+                }
+            });
+        }
+
+        @Override
+        public void onHandshake(final BridgeConnection.HandshakeInfo info) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    handleHandshake(info);
+                }
+            });
+        }
+
+        @Override
+        public void onPinRequired(final String code, final String message) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    handlePinRequired(code, message);
+                }
+            });
+        }
+
+        @Override
+        public void onHandshakeFailed(final String code, final String message) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    handleHandshakeFailed(code, message);
+                }
+            });
+        }
+
+        @Override
+        public void onStreamState(final Messages.StreamState s) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    handleRemoteStreamState(s);
+                }
+            });
+        }
+
+        @Override
+        public void onControl(final JSONObject c) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    handleControl(c);
+                }
+            });
+        }
+
+        @Override
+        public void onError(final JSONObject e) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    Log.w("Peer", "收到对端 ERROR: " + e);
+                    notifyChanged();
+                }
+            });
+        }
+
+        @Override
+        public void onBye(final String reason) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    Log.i("Conn", "对端发送 BYE: " + reason);
+                }
+            });
+        }
+
+        @Override
+        public void onDisconnected(final String reason, final boolean willReconnect, final long delayMs) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    handleDisconnected(reason, willReconnect, delayMs);
+                }
+            });
+        }
+
+        @Override
+        public void onSpeakerAudio(byte[] pcm, long timestampUs) {
+            // 读线程直接入播放队列
+            if (speakerOn) {
+                speakerPlayer.offer(pcm, timestampUs);
+            }
+        }
+
+        @Override
+        public void onStats(final BridgeConnection.StatsSnapshot s) {
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    stats = s;
+                    notifyChanged();
+                }
+            });
+        }
+    };
+
+    private void runOnMain(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            r.run();
+        } else {
+            main.post(r);
+        }
+    }
+
+    private void notifyChanged() {
+        if (destroyed) {
+            return;
+        }
+        Listener l = listener;
+        if (l != null) {
+            l.onEngineChanged();
+        }
+    }
+
+    private void errorEvent(String code, String message) {
+        Log.e(TAG, "[" + code + "] " + message);
+        Listener l = listener;
+        if (l != null) {
+            l.onErrorEvent(code, message);
+        }
+        notifyChanged();
+    }
+
+    // ---------------------------------------------------------------------
+    // 生命周期 / UI 绑定
+    // ---------------------------------------------------------------------
+
+    public void setListener(Listener l) {
+        listener = l;
+    }
+
+    public void setPreviewSurface(SurfaceHolder holder) {
+        cameraController.setPreviewSurface(holder);
+    }
+
+    public void destroy() {
+        destroyed = true;
+        Log.removeListener(logListener);
+        discovery.stop();
+        BridgeConnection c = conn;
+        conn = null;
+        if (c != null) {
+            c.shutdown();
+        }
+        stopAllChannelsLocal();
+        Log.i(TAG, "引擎已销毁");
+    }
+
+    // ---------------------------------------------------------------------
+    // 状态读取（UI 使用）
+    // ---------------------------------------------------------------------
+
+    public int getState() {
+        return state;
+    }
+
+    public int getMode() {
+        return mode;
+    }
+
+    public String getStateText() {
+        switch (state) {
+            case STATE_CONNECTING:
+                return "连接中";
+            case STATE_CONNECTED:
+                return "已连接";
+            case STATE_LISTENING:
+                return "监听中";
+            case STATE_RECONNECT_WAIT:
+                return "重连中";
+            default:
+                return "未连接";
+        }
+    }
+
+    public static String modeName(int m) {
+        if (m == MODE_USB) {
+            return "USB";
+        }
+        if (m == MODE_LISTEN) {
+            return "监听模式";
+        }
+        return "Wi-Fi";
+    }
+
+    public String getModeText() {
+        return modeName(mode);
+    }
+
+    public String getPeerName() {
+        return peerName;
+    }
+
+    public String getPeerId() {
+        return peerId;
+    }
+
+    public long getUptimeMs() {
+        if (state != STATE_CONNECTED || connectedAtMs <= 0) {
+            return 0;
+        }
+        return System.currentTimeMillis() - connectedAtMs;
+    }
+
+    public double getRttMs() {
+        BridgeConnection.StatsSnapshot s = stats;
+        return s == null ? 0 : s.rttMs;
+    }
+
+    public BridgeConnection.StatsSnapshot getStats() {
+        return stats;
+    }
+
+    /** 采集端丢弃的视频帧数（跨会话累计）。 */
+    public long getVideoCaptureDrops() {
+        return videoCaptureDrops.get();
+    }
+
+    /** 全部链路会话内部（发送队列丢最旧）丢弃的视频帧总数。 */
+    public long getSessionDroppedVideo() {
+        long n = 0;
+        synchronized (connections) {
+            for (BridgeConnection c : connections.values()) {
+                n += c.getStats().droppedVideo;
+            }
+        }
+        return n;
+    }
+
+    public long getReconnectDelayMs() {
+        return reconnectDelayMs;
+    }
+
+    public String getStatusDetail() {
+        return statusDetail;
+    }
+
+    public boolean isVideoOn() {
+        return videoOn;
+    }
+
+    public boolean isVideoStarting() {
+        return videoStarting;
+    }
+
+    public Messages.VideoConfig getVideoActual() {
+        return videoActual == null ? null : videoActual.copy();
+    }
+
+    public String getCameraEngineName() {
+        return cameraEngineName;
+    }
+
+    public boolean isTorchOn() {
+        return torchOn;
+    }
+
+    public boolean isMicOn() {
+        return micOn;
+    }
+
+    public Messages.AudioConfig getMicActual() {
+        return micActual == null ? null : micActual.copy();
+    }
+
+    public boolean isSpeakerOn() {
+        return speakerOn;
+    }
+
+    public Messages.AudioConfig getSpeakerActual() {
+        return speakerActual == null ? null : speakerActual.copy();
+    }
+
+    public Messages.MediaState getMediaState() {
+        return mediaState;
+    }
+
+    public Messages.PcStats getPcStats() {
+        return pcStats;
+    }
+
+    /** 反控电脑：拖动媒体播放进度（毫秒）。 */
+    public boolean sendMediaSeek(long positionMs) {
+        return sendControlInternal(Messages.controlMediaSeek(positionMs), "媒体进度 " + positionMs + " ms");
+    }
+
+    // ---------------------------------------------------------------------
+    // 反控电脑（手机 → 电脑 CONTROL）
+    // ---------------------------------------------------------------------
+
+    private boolean sendControlInternal(JSONObject control, String what) {
+        BridgeConnection c = conn;
+        if (c == null || state != STATE_CONNECTED) {
+            errorEvent("not_connected", "未连接电脑，无法" + what);
+            return false;
+        }
+        boolean ok = linkScheduler.sendControl(control);
+        Log.i(TAG, "反控电脑 → " + what + ": " + (ok ? "已发送" : "发送失败"));
+        return ok;
+    }
+
+    /** 媒体键：play_pause / next / prev / stop / mute。 */
+    public boolean sendMediaKey(String key) {
+        if (key == null || key.length() == 0) {
+            return false;
+        }
+        return sendControlInternal(Messages.controlMediaKey(key), "媒体键 " + key);
+    }
+
+    /** 设置电脑系统音量（0.0~1.0）。 */
+    public boolean setPcVolume(float v) {
+        if (v < 0f) {
+            v = 0f;
+        }
+        if (v > 1f) {
+            v = 1f;
+        }
+        return sendControlInternal(Messages.controlSetPcVolume(v), "电脑音量 " + Math.round(v * 100) + "%");
+    }
+
+    /** 快捷操作：lock / show_desktop / task_manager / sleep / shutdown / restart / screenshot / explorer / settings / alt_tab / run。 */
+    public boolean sendPcAction(String action) {
+        return sendPcAction(action, null);
+    }
+
+    /** 快捷操作（带目标，如 action=launch 时 target=browser/vscode/blender/terminal/explorer/settings）。 */
+    public boolean sendPcAction(String action, String target) {
+        if (action == null || action.length() == 0) {
+            return false;
+        }
+        String what = "launch".equals(action)
+                ? "启动应用 " + target
+                : "快捷操作 " + action;
+        return sendControlInternal(Messages.controlPcAction(action, target), what);
+    }
+
+    /** 在电脑上启动应用（browser / vscode / blender / terminal / explorer / settings）。 */
+    public boolean sendLaunchApp(String target) {
+        return sendPcAction("launch", target);
+    }
+
+    public long getSpeakerReceivedBlocks() {
+        return speakerPlayer.getReceivedBlocks();
+    }
+
+    public long getSpeakerDroppedBlocks() {
+        return speakerPlayer.getDroppedBlocks();
+    }
+
+    public long getSpeakerQueuedMs() {
+        return speakerPlayer.getQueuedMs();
+    }
+
+    public List<Discovery.Peer> getPeers() {
+        List<Discovery.Peer> l = peers;
+        return l == null ? new ArrayList<Discovery.Peer>() : new ArrayList<Discovery.Peer>(l);
+    }
+
+    public boolean isProbing() {
+        return discovery.isProbing();
+    }
+
+    public boolean isBusy() {
+        return state != STATE_IDLE;
+    }
+
+    public boolean isConnected() {
+        return state == STATE_CONNECTED;
+    }
+
+    public String getLocalIp() {
+        return NetworkUtils.getPrimaryIpv4();
+    }
+
+    // ---------------------------------------------------------------------
+    // 模式与连接控制
+    // ---------------------------------------------------------------------
+
+    public void setMode(int m) {
+        if (state != STATE_IDLE) {
+            Log.w(TAG, "请先断开当前连接再切换连接方式");
+            notifyChanged();
+            return;
+        }
+        if (m < 0 || m > 2) {
+            m = MODE_WIFI;
+        }
+        if (mode == m) {
+            notifyChanged();
+            return;
+        }
+        mode = m;
+        prefs.setMode(m);
+        Log.i(TAG, "连接方式切换为: " + modeName(m));
+        if (m == MODE_WIFI) {
+            startProbe();
+        } else {
+            stopProbe();
+        }
+        notifyChanged();
+    }
+
+    private void startProbe() {
+        if (destroyed || mode != MODE_WIFI || state != STATE_IDLE) {
+            return;
+        }
+        discovery.startProbing(prefs.getDeviceId());
+    }
+
+    private void stopProbe() {
+        discovery.stop();
+        peers = new ArrayList<Discovery.Peer>();
+    }
+
+    /** 发起连接（Wi-Fi / USB 拨号，或监听模式开始监听）。 */
+    public void connect() {
+        if (state != STATE_IDLE) {
+            Log.w(TAG, "当前状态不允许重复连接: " + getStateText());
+            notifyChanged();
+            return;
+        }
+        String pin = prefs.getPin();
+        BridgeConnection.LocalInfo info = buildLocalInfo();
+        BridgeConnection c = new BridgeConnection(connCallback);
+        c.setLocalInfo(info);
+        c.setAutoReconnect(prefs.isAutoReconnect());
+        conn = c;
+        if (mode == MODE_LISTEN) {
+            discovery.stop();
+            peers = new ArrayList<Discovery.Peer>();
+            try {
+                c.startListener(Protocol.TCP_PORT, pin, info);
+            } catch (Throwable t) {
+                Log.e(TAG, "监听端口 " + Protocol.TCP_PORT + " 失败: " + t.getMessage());
+                conn = null;
+                state = STATE_IDLE;
+                errorEvent("listen_failed", "无法监听端口 " + Protocol.TCP_PORT + "：" + t.getMessage());
+                return;
+            }
+            state = STATE_LISTENING;
+            // 广播本机监听服务
+            discovery.startAnnouncing(info.deviceId, info.name, APP_VERSION, pin != null && pin.length() > 0,
+                    Protocol.ROLE_ANDROID);
+            String ip = NetworkUtils.getPrimaryIpv4();
+            Log.i(TAG, "进入监听模式: " + (ip.length() > 0 ? ip : "0.0.0.0") + ":" + Protocol.TCP_PORT
+                    + (pin != null && pin.length() > 0 ? "（需要 PIN）" : "（不校验 PIN）"));
+            notifyChanged();
+        } else {
+            String primary = (mode == MODE_USB) ? ChannelScheduler.LINK_USB : ChannelScheduler.LINK_WIFI;
+            String wifiHost = prefs.getHost();
+            int wifiPort = prefs.getPort();
+            if (ChannelScheduler.LINK_WIFI.equals(primary)
+                    && (wifiHost == null || wifiHost.trim().length() == 0)
+                    && !enabledLinks.contains(ChannelScheduler.LINK_USB)) {
+                conn = null;
+                errorEvent("bad_host", "请填写电脑 IP 地址，或从“发现的电脑”中选择设备");
+                return;
+            }
+            discovery.stop();
+            peers = new ArrayList<Discovery.Peer>();
+            state = STATE_CONNECTING;
+            statusDetail = ChannelScheduler.displayName(primary)
+                    + (ChannelScheduler.LINK_USB.equals(primary) ? " 127.0.0.1:" + Protocol.TCP_PORT
+                        : " " + wifiHost + ":" + wifiPort);
+            Log.i(TAG, "开始多链路连接（主链路 " + statusDetail + "）");
+
+            // 主链路
+            String mainHost = ChannelScheduler.LINK_USB.equals(primary) ? "127.0.0.1" : wifiHost.trim();
+            int mainPort = ChannelScheduler.LINK_USB.equals(primary) ? Protocol.TCP_PORT : wifiPort;
+            BridgeConnection main = createLink(primary, connCallback, mainHost, mainPort, pin, info);
+            conn = main;
+            if (ChannelScheduler.LINK_BT.equals(primary)) {
+                main.startBluetooth(btDeviceAddress, pin);
+            } else {
+                main.startDialer(mainHost, mainPort, pin);
+            }
+
+            // 附加链路（可任意组合：局域网 + 有线 + 蓝牙）
+            for (String extra : new String[] { ChannelScheduler.LINK_WIFI, ChannelScheduler.LINK_USB, ChannelScheduler.LINK_BT }) {
+                if (extra.equals(primary) || !enabledLinks.contains(extra)) continue;
+                if (ChannelScheduler.LINK_WIFI.equals(extra)
+                        && (wifiHost == null || wifiHost.trim().length() == 0)) continue;
+                if (ChannelScheduler.LINK_BT.equals(extra)
+                        && (btDeviceAddress == null || btDeviceAddress.trim().length() == 0)) continue;
+                String extraHost = ChannelScheduler.LINK_USB.equals(extra) ? "127.0.0.1" : wifiHost.trim();
+                int extraPort = ChannelScheduler.LINK_USB.equals(extra) ? Protocol.TCP_PORT : wifiPort;
+                BridgeConnection ec = createLink(extra, linkCallback(extra), extraHost, extraPort, pin, info);
+                if (ChannelScheduler.LINK_BT.equals(extra)) {
+                    ec.startBluetooth(btDeviceAddress.trim(), pin);
+                } else {
+                    ec.startDialer(extraHost, extraPort, pin);
+                }
+            }
+            linkScheduler.applyPlan(linkScheduler.planJson());
+            notifyChanged();
+        }
+    }
+
+    private BridgeConnection createLink(String link, BridgeConnection.Callback callback,
+                                        String host, int port, String pin, BridgeConnection.LocalInfo info) {
+        final BridgeConnection c = new BridgeConnection(callback);
+        c.setLink(link);
+        c.setLocalInfo(info);
+        c.setAutoReconnect(prefs.isAutoReconnect());
+        c.setOnFrameSentListener(new BridgeConnection.OnFrameSentListener() {
+            @Override
+            public void onFrameSent(String linkKind, int bytes) {
+                linkScheduler.recordSent(linkKind, bytes);
+            }
+        });
+        synchronized (connections) {
+            connections.put(link, c);
+        }
+        linkScheduler.register(link, c);
+        Log.i(TAG, "已配置链路 " + ChannelScheduler.displayName(link)
+                + (ChannelScheduler.LINK_BT.equals(link) ? " 蓝牙" : " " + host + ":" + port));
+        return c;
+    }
+
+    /** 附加链路的轻量回调：只记录日志，断开时从调度表移除，不干扰主连接状态机。 */
+    private BridgeConnection.Callback linkCallback(final String link) {
+        return new BridgeConnection.Callback() {
+            @Override public void onLog(String msg) { Log.i(TAG, "[" + link + "] " + msg); }
+            @Override public void onStateChanged(int st, String detail) { notifyChanged(); }
+            @Override public void onHandshake(BridgeConnection.HandshakeInfo info) {
+                Log.i(TAG, "[" + link + "] 握手成功: " + info.name);
+                notifyChanged();
+            }
+            @Override public void onPinRequired(String code, String message) { }
+            @Override public void onHandshakeFailed(String code, String message) {
+                Log.w(TAG, "[" + link + "] 握手失败: " + code + " " + message);
+            }
+            @Override public void onStreamState(Messages.StreamState s) { connCallback.onStreamState(s); }
+            @Override public void onControl(JSONObject c) { connCallback.onControl(c); }
+            @Override public void onError(JSONObject e) { connCallback.onError(e); }
+            @Override public void onBye(String reason) { }
+            @Override public void onDisconnected(String reason, boolean willReconnect, long retryDelayMs) {
+                synchronized (connections) {
+                    connections.remove(link);
+                }
+                linkScheduler.unregister(link);
+                Log.w(TAG, "[" + link + "] 链路断开: " + reason);
+                notifyChanged();
+            }
+            @Override public void onSpeakerAudio(byte[] pcm, long timestampUs) {
+                connCallback.onSpeakerAudio(pcm, timestampUs);
+            }
+            @Override public void onStats(BridgeConnection.StatsSnapshot s) { }
+        };
+    }
+
+    /** 用户主动断开（不自动重连；监听模式下停止监听）。 */
+    public void disconnect() {
+        if (state == STATE_IDLE && conn == null) {
+            return;
+        }
+        Log.i(TAG, "用户主动断开连接");
+        if (mode == MODE_LISTEN) {
+            discovery.stop();
+        }
+        java.util.List<BridgeConnection> all;
+        synchronized (connections) {
+            all = new java.util.ArrayList<BridgeConnection>(connections.values());
+            connections.clear();
+        }
+        linkScheduler.clear();
+        for (BridgeConnection c : all) {
+            c.disconnect("user_disconnect");
+        }
+        conn = null;
+        state = STATE_IDLE;
+        notifyChanged();
+    }
+
+    /** 拨号方收到 pin_required / pin_invalid 后，使用新 PIN 在同一连接重发 HELLO。 */
+    public void retryPin(String pin) {
+        prefs.setPin(pin);
+        BridgeConnection c = conn;
+        if (c != null) {
+            Log.i(TAG, "使用新 PIN 重试握手");
+            c.retryHello(pin);
+        }
+    }
+
+    private BridgeConnection.LocalInfo buildLocalInfo() {
+        BridgeConnection.LocalInfo li = new BridgeConnection.LocalInfo();
+        li.deviceId = prefs.getDeviceId();
+        li.name = Prefs.deviceName();
+        li.model = Build.MODEL;
+        li.osVersion = Build.VERSION.RELEASE;
+        li.sdk = Build.VERSION.SDK_INT;
+        li.appVersion = APP_VERSION;
+        Messages.StreamConfigSet cfg = new Messages.StreamConfigSet();
+        cfg.video = new Messages.VideoConfig(prefs.getVideoWidth(), prefs.getVideoHeight(), prefs.getVideoFps(), 0, false);
+        cfg.mic = new Messages.AudioConfig(prefs.getMicRate(), 1);
+        cfg.speaker = new Messages.AudioConfig(48000, 2);
+        li.config = cfg;
+        return li;
+    }
+
+    // ---------------------------------------------------------------------
+    // 连接事件处理（主线程）
+    // ---------------------------------------------------------------------
+
+    private void handleConnState(int st, String detail) {
+        statusDetail = detail == null ? "" : detail;
+        if (st == BridgeConnection.STATE_CONNECTING || st == BridgeConnection.STATE_HANDSHAKING) {
+            if (state != STATE_CONNECTED && state != STATE_LISTENING) {
+                state = STATE_CONNECTING;
+            }
+        } else if (st == BridgeConnection.STATE_RECONNECT_WAIT) {
+            state = STATE_RECONNECT_WAIT;
+        } else if (st == BridgeConnection.STATE_LISTENING) {
+            if (mode == MODE_LISTEN) {
+                state = STATE_LISTENING;
+            }
+        }
+        notifyChanged();
+    }
+
+    private void handleHandshake(BridgeConnection.HandshakeInfo info) {
+        state = STATE_CONNECTED;
+        peerName = info.name == null ? "" : info.name;
+        peerId = info.serverId == null ? "" : info.serverId;
+        connectedAtMs = System.currentTimeMillis();
+        Log.i(TAG, "握手成功: 对端=" + peerName + (info.sessionId != null && info.sessionId.length() > 0 ? " session=" + info.sessionId : "")
+                + (info.pinRequired ? "（PIN 已校验）" : ""));
+        // 进入 ACTIVE 后立即发送三条 STREAM_STATE（默认 off，本地已开启则带实际 config）
+        sendAllStreamStates();
+        notifyChanged();
+    }
+
+    private void sendAllStreamStates() {
+        // 每条链路都要同步通道状态，保证分流到任意链路的媒体帧都被对端会话接受
+        java.util.List<BridgeConnection> all;
+        synchronized (connections) {
+            all = new java.util.ArrayList<BridgeConnection>(connections.values());
+        }
+        if (all.isEmpty()) {
+            BridgeConnection c = conn;
+            if (c != null) all.add(c);
+        }
+        for (BridgeConnection lc : all) {
+            lc.sendStreamState(videoOn && videoActual != null ? Messages.StreamState.video(videoActual) : Messages.StreamState.videoOff(null));
+            lc.sendStreamState(micOn && micActual != null ? Messages.StreamState.mic(micActual) : Messages.StreamState.micOff(null));
+            lc.sendStreamState(speakerOn && speakerActual != null ? Messages.StreamState.speaker(speakerActual) : Messages.StreamState.speakerOff(null));
+        }
+    }
+
+    /** 向所有在线链路广播通道状态（开关/配置变化时调用）。 */
+    private void broadcastStreamState(Messages.StreamState st) {
+        java.util.List<BridgeConnection> all;
+        synchronized (connections) {
+            all = new java.util.ArrayList<BridgeConnection>(connections.values());
+        }
+        if (all.isEmpty()) {
+            BridgeConnection c = conn;
+            if (c != null) all.add(c);
+        }
+        for (BridgeConnection lc : all) {
+            lc.sendStreamState(st);
+        }
+    }
+
+    private void handlePinRequired(String code, String message) {
+        Log.w(TAG, "对端要求 PIN: " + code + (message != null && message.length() > 0 ? " (" + message + ")" : ""));
+        state = STATE_CONNECTING;
+        Listener l = listener;
+        if (l != null) {
+            l.onPinRequired(code, message == null ? "" : message);
+        }
+        notifyChanged();
+    }
+
+    private void handleHandshakeFailed(String code, String message) {
+        String msg;
+        if ("version_unsupported".equals(code)) {
+            msg = "协议版本不兼容，请升级电脑端";
+        } else if ("busy".equals(code)) {
+            msg = "电脑端已有活动会话，稍后自动重试";
+        } else if ("rejected".equals(code)) {
+            msg = "电脑端拒绝了本次连接";
+        } else if ("pin_required".equals(code) || "pin_invalid".equals(code) || "pin_failed".equals(code)) {
+            msg = "PIN 校验失败" + (message != null && message.length() > 0 ? "：" + message : "");
+        } else {
+            msg = message != null && message.length() > 0 ? message : code;
+        }
+        errorEvent(code, msg);
+    }
+
+    private void handleDisconnected(String reason, boolean willReconnect, long delayMs) {
+        reconnectDelayMs = delayMs;
+        boolean listening = (mode == MODE_LISTEN && conn != null && conn.isListening());
+        // 断线：停止全部采集/播放，通道复位为 OFF
+        stopAllChannelsLocal();
+        peerName = "";
+        peerId = "";
+        connectedAtMs = 0;
+        stats = new BridgeConnection.StatsSnapshot();
+        mediaState = new Messages.MediaState();
+        pcStats = new Messages.PcStats();
+        if (listening) {
+            state = STATE_LISTENING;
+            Log.i(TAG, "会话结束(" + reason + ")，继续监听等待新连接");
+        } else if (willReconnect) {
+            state = STATE_RECONNECT_WAIT;
+            Log.i(TAG, "连接断开(" + reason + ")，" + delayMs + "ms 后自动重连");
+        } else {
+            state = STATE_IDLE;
+            conn = null;
+            synchronized (connections) {
+                connections.clear();
+            }
+            linkScheduler.clear();
+            Log.i(TAG, "连接已断开: " + reason);
+            if (mode == MODE_WIFI) {
+                startProbe();
+            }
+            if (!"user_disconnect".equals(reason) && !"pin_failed".equals(reason) && !"pin_timeout".equals(reason)) {
+                errorEvent(reason, disconnectReasonText(reason));
+            }
+        }
+        notifyChanged();
+    }
+
+    private static String disconnectReasonText(String reason) {
+        if ("connect_failed".equals(reason)) {
+            return "无法连接到电脑，请检查 IP、端口与网络";
+        }
+        if ("heartbeat_timeout".equals(reason)) {
+            return "心跳超时，连接已断开";
+        }
+        if ("handshake_timeout".equals(reason)) {
+            return "握手超时，已断开";
+        }
+        if ("protocol_error".equals(reason)) {
+            return "协议错误，连接已断开";
+        }
+        if ("version_unsupported".equals(reason)) {
+            return "协议版本不兼容，请升级";
+        }
+        if ("remote_bye".equals(reason)) {
+            return "电脑端已断开连接";
+        }
+        if ("write_failed".equals(reason)) {
+            return "网络发送失败，连接已断开";
+        }
+        if ("connection_closed".equals(reason)) {
+            return "连接已被对端关闭";
+        }
+        if ("busy".equals(reason)) {
+            return "电脑端忙";
+        }
+        return "连接已断开：" + reason;
+    }
+
+    // ---------------------------------------------------------------------
+    // STREAM_STATE：来自对端
+    // ---------------------------------------------------------------------
+
+    private void handleRemoteStreamState(Messages.StreamState rs) {
+        if (rs == null) {
+            return;
+        }
+        if (Messages.STREAM_VIDEO.equals(rs.channel)) {
+            if (!rs.on) {
+                if (!videoOn && !videoStarting) {
+                    return; // 本地已经是 off → 幂等忽略，不回复
+                }
+                Log.i(TAG, "对端请求关闭摄像头");
+                stopVideoLocal();
+                sendVideoOffState(null);
+                notifyChanged();
+            } else {
+                Messages.VideoConfig req = rs.videoConfig;
+                if (req == null) {
+                    req = desiredVideoConfig();
+                }
+                if (videoOn && !videoStarting && remoteVideoMatches(videoActual, rs)) {
+                    return; // 完全一致 → 不回复
+                }
+                Log.i(TAG, "对端请求开启摄像头: " + req);
+                prefs.setVideoConfig(req.width, req.height, req.fps);
+                startVideo(req);
+            }
+        } else if (Messages.STREAM_MIC.equals(rs.channel)) {
+            if (!rs.on) {
+                if (!micOn) {
+                    return;
+                }
+                Log.i(TAG, "对端请求关闭麦克风");
+                stopMicLocal();
+                sendMicOffState(null);
+                notifyChanged();
+            } else {
+                int rate = normalizeRate(rs.audioConfig == null ? prefs.getMicRate() : rs.audioConfig.sampleRate);
+                if (micOn && micActual != null && micActual.sampleRate == rate) {
+                    return; // 完全一致 → 不回复
+                }
+                Log.i(TAG, "对端请求开启麦克风: " + rate + "Hz");
+                prefs.setMicRate(rate);
+                startMic(rate);
+            }
+        } else if (Messages.STREAM_SPEAKER.equals(rs.channel)) {
+            if (!rs.on) {
+                if (!speakerOn) {
+                    return;
+                }
+                Log.i(TAG, "对端请求关闭扬声器");
+                stopSpeakerLocal();
+                sendSpeakerOffState(null);
+                notifyChanged();
+            } else {
+                Messages.AudioConfig req = rs.audioConfig == null ? new Messages.AudioConfig(48000, 2) : rs.audioConfig;
+                int rate = normalizeRate(req.sampleRate);
+                int ch = req.channels == 1 ? 1 : 2;
+                if (speakerOn && speakerActual != null && speakerActual.sampleRate == rate && speakerActual.channels == ch) {
+                    return; // 完全一致 → 不回复
+                }
+                Log.i(TAG, "对端请求开启扬声器: " + rate + "Hz/" + ch + "ch");
+                startSpeaker(rate, ch);
+            }
+        } else {
+            Log.w(TAG, "忽略未知通道的 STREAM_STATE: " + rs.channel);
+        }
+    }
+
+    /** 远端视频请求与本地实际状态比较（rotation/mirror 仅在请求显式携带时比较）。 */
+    private static boolean remoteVideoMatches(Messages.VideoConfig actual, Messages.StreamState rs) {
+        if (actual == null || rs == null) {
+            return false;
+        }
+        Messages.VideoConfig req = rs.videoConfig;
+        if (req == null) {
+            return false;
+        }
+        if (!actual.sameStream(req)) {
+            return false;
+        }
+        if (rs.configJson != null) {
+            if (rs.configJson.has("rotation") && actual.rotation != req.rotation) {
+                return false;
+            }
+            if (rs.configJson.has("mirror") && actual.mirror != req.mirror) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------------
+    // 通道本地操作（仅主线程调用）
+    // ---------------------------------------------------------------------
+
+    private Messages.VideoConfig desiredVideoConfig() {
+        return new Messages.VideoConfig(prefs.getVideoWidth(), prefs.getVideoHeight(), prefs.getVideoFps(), 0, false);
+    }
+
+    private static int normalizeRate(int rate) {
+        if (rate == 16000 || rate == 44100 || rate == 48000) {
+            return rate;
+        }
+        if (rate <= 16000) {
+            return 16000;
+        }
+        if (rate < 42000) {
+            return 44100;
+        }
+        return 48000;
+    }
+
+    private boolean hasCameraPermission() {
+        try {
+            return appCtx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean hasMicPermission() {
+        try {
+            return appCtx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void startVideo(Messages.VideoConfig req) {
+        if (state != STATE_CONNECTED) {
+            notifyChanged();
+            return;
+        }
+        if (!hasCameraPermission()) {
+            videoOn = false;
+            videoStarting = false;
+            videoActual = null;
+            errorEvent("camera_permission_denied", "未授予相机权限，请在系统设置中开启后重试");
+            return;
+        }
+        videoOn = true;
+        videoStarting = true;
+        videoActual = null;
+        torchOn = false;
+        cameraController.setEnginePreference(prefs.getEnginePref());
+        cameraController.setFacing(prefs.getFacing());
+        cameraController.start(req);
+        notifyChanged();
+    }
+
+    private void stopVideoLocal() {
+        videoOn = false;
+        videoStarting = false;
+        videoActual = null;
+        torchOn = false;
+        cameraController.stop();
+    }
+
+    private void sendVideoOffState(String reason) {
+        BridgeConnection c = conn;
+        if (c != null) {
+            broadcastStreamState(Messages.StreamState.videoOff(reason));
+        }
+    }
+
+    private void sendVideoState() {
+        BridgeConnection c = conn;
+        if (c == null) {
+            return;
+        }
+        if (videoOn && videoActual != null) {
+            broadcastStreamState(Messages.StreamState.video(videoActual));
+        } else {
+            broadcastStreamState(Messages.StreamState.videoOff(null));
+        }
+    }
+
+    private void startMic(int rate) {
+        if (state != STATE_CONNECTED) {
+            notifyChanged();
+            return;
+        }
+        if (!hasMicPermission()) {
+            micOn = false;
+            micActual = null;
+            errorEvent("mic_permission_denied", "未授予麦克风权限，请在系统设置中开启后重试");
+            return;
+        }
+        int r = normalizeRate(rate);
+        micStreamer.stop();
+        micOn = false;
+        micActual = null;
+        boolean ok = micStreamer.start(r, micCallback);
+        if (!ok) {
+            micOn = false;
+            micActual = null;
+            BridgeConnection c = conn;
+            if (c != null) {
+                c.sendError("mic_failed", "麦克风启动失败（" + r + "Hz）");
+                broadcastStreamState(Messages.StreamState.micOff("mic_failed"));
+            }
+            errorEvent("mic_failed", "麦克风启动失败（" + r + "Hz）");
+            return;
+        }
+        micOn = true;
+        micActual = new Messages.AudioConfig(r, 1);
+        Log.i(TAG, "麦克风已开启: " + micActual);
+        sendMicState();
+        notifyChanged();
+    }
+
+    private void stopMicLocal() {
+        micOn = false;
+        micActual = null;
+        micStreamer.stop();
+    }
+
+    private void sendMicState() {
+        BridgeConnection c = conn;
+        if (c == null) {
+            return;
+        }
+        if (micOn && micActual != null) {
+            broadcastStreamState(Messages.StreamState.mic(micActual));
+        } else {
+            broadcastStreamState(Messages.StreamState.micOff(null));
+        }
+    }
+
+    private void sendMicOffState(String reason) {
+        BridgeConnection c = conn;
+        if (c != null) {
+            broadcastStreamState(Messages.StreamState.micOff(reason));
+        }
+    }
+
+    private void startSpeaker(int rate, int channels) {
+        if (state != STATE_CONNECTED) {
+            notifyChanged();
+            return;
+        }
+        speakerPlayer.stop();
+        speakerOn = false;
+        speakerActual = null;
+        boolean ok = speakerPlayer.start(rate, channels);
+        if (!ok) {
+            speakerOn = false;
+            speakerActual = null;
+            BridgeConnection c = conn;
+            if (c != null) {
+                c.sendError("speaker_failed", "AudioTrack 初始化失败");
+                broadcastStreamState(Messages.StreamState.speakerOff("speaker_failed"));
+            }
+            errorEvent("speaker_failed", "扬声器初始化失败");
+            return;
+        }
+        speakerOn = true;
+        speakerActual = new Messages.AudioConfig(speakerPlayer.getSampleRate(), speakerPlayer.getChannels());
+        speakerPlayer.setVolume(prefs.getSpeakerVolume());
+        boolean fallback = (rate != speakerActual.sampleRate || channels != speakerActual.channels);
+        Log.i(TAG, "扬声器已开启: " + speakerActual + (fallback ? "（请求 " + rate + "/" + channels + " 不可用，已回退）" : ""));
+        BridgeConnection c = conn;
+        if (c != null) {
+            if (fallback) {
+                // 请求电脑改用实际可用的格式
+                c.sendControl(Messages.controlSetSpeakerConfig(speakerActual.sampleRate, speakerActual.channels));
+            }
+        }
+        sendSpeakerState();
+        notifyChanged();
+    }
+
+    private void stopSpeakerLocal() {
+        speakerOn = false;
+        speakerActual = null;
+        speakerPlayer.stop();
+    }
+
+    private void sendSpeakerState() {
+        BridgeConnection c = conn;
+        if (c == null) {
+            return;
+        }
+        if (speakerOn && speakerActual != null) {
+            broadcastStreamState(Messages.StreamState.speaker(speakerActual));
+        } else {
+            broadcastStreamState(Messages.StreamState.speakerOff(null));
+        }
+    }
+
+    private void sendSpeakerOffState(String reason) {
+        BridgeConnection c = conn;
+        if (c != null) {
+            broadcastStreamState(Messages.StreamState.speakerOff(reason));
+        }
+    }
+
+    private void stopAllChannelsLocal() {
+        videoOn = false;
+        videoStarting = false;
+        videoActual = null;
+        torchOn = false;
+        cameraEngineName = "";
+        try {
+            cameraController.stop();
+        } catch (Throwable t) {
+            Log.w(TAG, "停止相机异常: " + t);
+        }
+        micOn = false;
+        micActual = null;
+        try {
+            micStreamer.stop();
+        } catch (Throwable t) {
+            Log.w(TAG, "停止麦克风异常: " + t);
+        }
+        speakerOn = false;
+        speakerActual = null;
+        try {
+            speakerPlayer.stop();
+        } catch (Throwable t) {
+            Log.w(TAG, "停止扬声器异常: " + t);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 本地 UI 操作
+    // ---------------------------------------------------------------------
+
+    public void setVideoEnabled(boolean on) {
+        if (on == videoOn) {
+            notifyChanged();
+            return;
+        }
+        if (state != STATE_CONNECTED) {
+            Log.w(TAG, "未连接，无法切换摄像头");
+            notifyChanged();
+            return;
+        }
+        Log.i(TAG, "本地" + (on ? "开启" : "关闭") + "摄像头");
+        if (on) {
+            startVideo(desiredVideoConfig());
+        } else {
+            stopVideoLocal();
+            sendVideoOffState(null);
+            notifyChanged();
+        }
+    }
+
+    public void setMicEnabled(boolean on) {
+        if (on == micOn) {
+            notifyChanged();
+            return;
+        }
+        if (state != STATE_CONNECTED) {
+            Log.w(TAG, "未连接，无法切换麦克风");
+            notifyChanged();
+            return;
+        }
+        Log.i(TAG, "本地" + (on ? "开启" : "关闭") + "麦克风");
+        if (on) {
+            startMic(prefs.getMicRate());
+        } else {
+            stopMicLocal();
+            sendMicOffState(null);
+            notifyChanged();
+        }
+    }
+
+    public void setSpeakerEnabled(boolean on) {
+        if (on == speakerOn) {
+            notifyChanged();
+            return;
+        }
+        if (state != STATE_CONNECTED) {
+            Log.w(TAG, "未连接，无法切换扬声器");
+            notifyChanged();
+            return;
+        }
+        Log.i(TAG, "本地" + (on ? "开启" : "关闭") + "扬声器");
+        if (on) {
+            startSpeaker(48000, 2);
+        } else {
+            stopSpeakerLocal();
+            sendSpeakerOffState(null);
+            notifyChanged();
+        }
+    }
+
+    public void setVideoConfig(int width, int height, int fps) {
+        prefs.setVideoConfig(width, height, fps);
+        Log.i(TAG, "视频配置修改为 " + width + "x" + height + "@" + fps);
+        if (state == STATE_CONNECTED && videoOn) {
+            startVideo(desiredVideoConfig());
+        } else {
+            notifyChanged();
+        }
+    }
+
+    public void setMicSampleRate(int rate) {
+        int r = normalizeRate(rate);
+        prefs.setMicRate(r);
+        Log.i(TAG, "麦克风采样率修改为 " + r + "Hz");
+        if (state == STATE_CONNECTED && micOn) {
+            startMic(r);
+        } else {
+            notifyChanged();
+        }
+    }
+
+    public void setEnginePreference(int pref) {
+        prefs.setEnginePref(pref);
+        cameraController.setEnginePreference(pref);
+        Log.i(TAG, "相机引擎偏好修改为 " + enginePrefName(pref));
+        if (state == STATE_CONNECTED && videoOn) {
+            startVideo(desiredVideoConfig());
+        } else {
+            notifyChanged();
+        }
+    }
+
+    public static String enginePrefName(int pref) {
+        if (pref == CameraController.ENGINE_CAMERA1) {
+            return "Camera1";
+        }
+        if (pref == CameraController.ENGINE_CAMERA2) {
+            return "Camera2";
+        }
+        return "自动";
+    }
+
+    public void setCameraFacing(String facing) {
+        String f = "front".equals(facing) ? "front" : "back";
+        prefs.setFacing(f);
+        cameraController.setFacing(f);
+        Log.i(TAG, "相机朝向修改为 " + ("front".equals(f) ? "前置" : "后置"));
+        if (state == STATE_CONNECTED && videoOn) {
+            startVideo(desiredVideoConfig());
+        } else {
+            notifyChanged();
+        }
+    }
+
+    public void switchCamera() {
+        String f = "front".equals(prefs.getFacing()) ? "back" : "front";
+        setCameraFacing(f);
+    }
+
+    public void setSpeakerVolume(float v) {
+        if (v < 0f) {
+            v = 0f;
+        }
+        if (v > 1f) {
+            v = 1f;
+        }
+        prefs.setSpeakerVolume(v);
+        speakerPlayer.setVolume(v);
+        lastLocalVolumeSent = v;
+        // 双向音量同步：手机调音量 → 电脑系统音量同步变化
+        if (state == STATE_CONNECTED) {
+            setPcVolume(v);
+        }
+        notifyChanged();
+    }
+
+    // ---------------------------------------------------------------------
+    // 多链路 / 音量同步 / 键盘映射 API（供 UI 调用）
+    // ---------------------------------------------------------------------
+
+    public ChannelScheduler getLinkScheduler() {
+        return linkScheduler;
+    }
+
+    public JSONObject getLinkStatus() {
+        return lastLinkStatus;
+    }
+
+    public java.util.Set<String> getEnabledLinks() {
+        synchronized (connections) {
+            return new java.util.HashSet<String>(enabledLinks);
+        }
+    }
+
+    /** 设置允许并行启用的链路组合（wifi / usb / bt 任意其一、其二或全部）。需断开后重连生效。 */
+    public void setEnabledLinks(java.util.Set<String> links) {
+        synchronized (connections) {
+            enabledLinks.clear();
+            if (links != null) {
+                for (String l : links) enabledLinks.add(ChannelScheduler.normalize(l));
+            }
+        }
+        prefs.setEnabledLinks(enabledLinks);
+        Log.i(TAG, "已启用链路组合: " + enabledLinks);
+        notifyChanged();
+    }
+
+    public void setBtDeviceAddress(String address) {
+        btDeviceAddress = address == null ? "" : address.trim();
+        prefs.setBtDeviceAddress(btDeviceAddress);
+        notifyChanged();
+    }
+
+    public String getBtDeviceAddress() {
+        return btDeviceAddress;
+    }
+
+    /** 手机下发分流计划到电脑（routes / quota / audio_priority）。 */
+    public boolean sendLinkPlan(JSONObject plan) {
+        JSONObject p;
+        try {
+            p = plan == null ? linkScheduler.planJson() : new JSONObject(plan.toString());
+            p.put("command", Messages.CMD_LINK_PLAN);
+        } catch (Exception e) {
+            Log.e(TAG, "构造 link_plan 失败: " + e);
+            return false;
+        }
+        linkScheduler.applyPlan(p);
+        return sendControlInternal(p, "多链路分流计划");
+    }
+
+    /** 键盘音量键映射事件（up / down / mute）。 */
+    public boolean sendVolumeKey(String key) {
+        JSONObject c = new JSONObject();
+        try {
+            c.put("command", Messages.CMD_VOLUME_KEY);
+            c.put("key", key);
+        } catch (Exception ignore) {
+            // ignore
+        }
+        return sendControlInternal(c, "键盘音量键 " + key);
+    }
+
+    /** 手机物理音量键 / UI 音量加减：调本地并同步到电脑，保持两侧一致。 */
+    public void adjustVolume(float delta) {
+        setSpeakerVolume(prefs.getSpeakerVolume() + delta);
+    }
+
+    public void setAutoReconnect(boolean on) {
+        prefs.setAutoReconnect(on);
+        BridgeConnection c = conn;
+        if (c != null) {
+            c.setAutoReconnect(on);
+        }
+        Log.i(TAG, "自动重连 " + (on ? "已开启" : "已关闭"));
+        notifyChanged();
+    }
+
+    /** 设置连接 PIN（拨号时作为 hello.pin；监听模式下作为本机校验 PIN）。仅持久化，不打断当前会话。 */
+    public void setPin(String pin) {
+        prefs.setPin(pin);
+        notifyChanged();
+    }
+
+    public boolean setTorch(boolean on) {
+        if (!videoOn || videoActual == null) {
+            Log.w(TAG, "摄像头未开启，无法控制闪光灯");
+            errorEvent("unsupported", "请先开启摄像头后再使用闪光灯");
+            return false;
+        }
+        boolean ok = cameraController.setTorch(on);
+        if (!ok) {
+            if (on) {
+                Log.w(TAG, "设备不支持闪光灯或设置失败");
+                BridgeConnection c = conn;
+                if (c != null) {
+                    c.sendError("unsupported", "设备不支持闪光灯");
+                }
+                errorEvent("unsupported", "设备不支持闪光灯");
+                notifyChanged();
+                return false;
+            }
+            ok = true; // 关闭失败视为已关闭
+        }
+        torchOn = on;
+        notifyChanged();
+        return ok;
+    }
+
+    public void toggleTorch() {
+        setTorch(!torchOn);
+    }
+
+    // ---------------------------------------------------------------------
+    // CONTROL 命令（来自电脑）
+    // ---------------------------------------------------------------------
+
+    private void badCommand(String msg) {
+        Log.w(TAG, "非法命令: " + msg);
+        BridgeConnection c = conn;
+        if (c != null) {
+            c.sendError("bad_command", msg);
+        }
+    }
+
+    private void applyFacing(String facing, boolean fromRemote) {
+        if (!fromRemote && facing.equals(prefs.getFacing())) {
+            return;
+        }
+        prefs.setFacing(facing);
+        cameraController.setFacing(facing);
+        Log.i(TAG, "相机朝向 → " + ("front".equals(facing) ? "前置" : "后置") + (fromRemote ? "（对端命令）" : ""));
+        if (videoOn && state == STATE_CONNECTED) {
+            startVideo(desiredVideoConfig()); // 重启相机后 onStarted 会回发带新 rotation/mirror 的 STREAM_STATE
+        } else {
+            notifyChanged();
+        }
+    }
+
+    private void handleControl(JSONObject c) {
+        if (c == null) {
+            return;
+        }
+        String cmd = c.optString("command", "");
+        Log.i(TAG, "收到 CONTROL: " + c.toString());
+        if (Messages.CMD_LINK_STATUS.equals(cmd)) {
+            lastLinkStatus = c;
+            notifyChanged();
+        } else if (Messages.CMD_LINK_PLAN.equals(cmd)) {
+            linkScheduler.applyPlan(c);
+            Log.i(TAG, "多链路分流计划已同步");
+            notifyChanged();
+        } else if (Messages.CMD_SET_VIDEO_CONFIG.equals(cmd)) {
+            if (!c.has("width") || !c.has("height") || !c.has("fps")) {
+                badCommand("set_video_config 缺少 width/height/fps");
+                return;
+            }
+            int w = c.optInt("width", -1);
+            int h = c.optInt("height", -1);
+            int fps = c.optInt("fps", -1);
+            boolean fpsOk = (fps == 15 || fps == 24 || fps == 25 || fps == 30);
+            if (w < 160 || w > 3840 || h < 120 || h > 2160 || !fpsOk) {
+                badCommand("set_video_config 参数非法: " + w + "x" + h + "@" + fps);
+                return;
+            }
+            prefs.setVideoConfig(w, h, fps);
+            if (videoOn) {
+                startVideo(new Messages.VideoConfig(w, h, fps, 0, false));
+            } else {
+                Log.i(TAG, "视频当前为 off，已记录期望配置 " + w + "x" + h + "@" + fps);
+                notifyChanged();
+            }
+        } else if (Messages.CMD_SWITCH_CAMERA.equals(cmd)) {
+            String f = "front".equals(prefs.getFacing()) ? "back" : "front";
+            applyFacing(f, true);
+        } else if (Messages.CMD_SET_CAMERA.equals(cmd)) {
+            String f = c.optString("facing", "");
+            if (!"front".equals(f) && !"back".equals(f)) {
+                badCommand("set_camera facing 非法: " + f);
+                return;
+            }
+            applyFacing(f, true);
+        } else if (Messages.CMD_SET_TORCH.equals(cmd)) {
+            if (!c.has("on")) {
+                badCommand("set_torch 缺少 on");
+                return;
+            }
+            boolean on = c.optBoolean("on", false);
+            if (!videoOn || videoActual == null) {
+                BridgeConnection cc = conn;
+                if (cc != null) {
+                    cc.sendError("unsupported", "摄像头未开启，无法控制闪光灯");
+                }
+                return;
+            }
+            boolean ok = cameraController.setTorch(on);
+            if (!ok) {
+                if (on) {
+                    BridgeConnection cc = conn;
+                    if (cc != null) {
+                        cc.sendError("unsupported", "设备不支持闪光灯");
+                    }
+                    errorEvent("unsupported", "设备不支持闪光灯");
+                } else {
+                    ok = true;
+                }
+            } else {
+                torchOn = on;
+            }
+            notifyChanged();
+        } else if (Messages.CMD_SET_MIC_CONFIG.equals(cmd)) {
+            if (!c.has("sampleRate")) {
+                badCommand("set_mic_config 缺少 sampleRate");
+                return;
+            }
+            int rate = c.optInt("sampleRate", -1);
+            if (rate != 16000 && rate != 44100 && rate != 48000) {
+                badCommand("set_mic_config sampleRate 非法: " + rate);
+                return;
+            }
+            prefs.setMicRate(rate);
+            if (micOn) {
+                startMic(rate);
+            } else {
+                Log.i(TAG, "麦克风当前为 off，已记录期望采样率 " + rate);
+                notifyChanged();
+            }
+        } else if (Messages.CMD_SET_SPEAKER_VOLUME.equals(cmd)) {
+            if (!c.has("volume")) {
+                badCommand("set_speaker_volume 缺少 volume");
+                return;
+            }
+            double v = c.optDouble("volume", -1);
+            if (Double.isNaN(v) || v < 0 || v > 1) {
+                badCommand("set_speaker_volume volume 非法: " + v);
+                return;
+            }
+            float fv = (float) v;
+            prefs.setSpeakerVolume(fv);
+            speakerPlayer.setVolume(fv);
+            Log.i(TAG, "扬声器音量 → " + Math.round(fv * 100) + "%");
+            // 双向音量同步：若与本机最近主动下发的音量不同，说明是电脑侧调节，回写到电脑（防回环）
+            if (Math.abs(fv - lastLocalVolumeSent) > 0.02f) {
+                lastLocalVolumeSent = fv;
+                setPcVolume(fv);
+            }
+            notifyChanged();
+        } else if (Messages.CMD_MEDIA_STATE.equals(cmd)) {
+            Messages.MediaState ms = Messages.MediaState.fromJson(c);
+            ms.updatedAtMs = android.os.SystemClock.elapsedRealtime();
+            mediaState = ms;
+            notifyChanged();
+        } else if (Messages.CMD_PC_STATS.equals(cmd)) {
+            Messages.PcStats ps = Messages.PcStats.fromJson(c);
+            ps.updatedAtMs = android.os.SystemClock.elapsedRealtime();
+            pcStats = ps;
+            notifyChanged();
+        } else if (Messages.CMD_REQUEST_KEYFRAME.equals(cmd)) {
+            Log.i(TAG, "收到 request_keyframe（MJPEG 每帧均为关键帧，无特殊处理）");
+        } else if (Messages.CMD_SET_SPEAKER_CONFIG.equals(cmd)) {
+            // 协议中 set_speaker_config 为手机→电脑方向；若电脑发来则按请求重启播放并回发实际状态
+            int rate = normalizeRate(c.optInt("sampleRate", 48000));
+            int ch = c.optInt("channels", 2) == 1 ? 1 : 2;
+            if (speakerOn) {
+                startSpeaker(rate, ch);
+            } else {
+                Log.i(TAG, "扬声器当前为 off，忽略 set_speaker_config");
+            }
+        } else {
+            Log.i(TAG, "忽略未知命令: " + cmd);
+        }
+    }
+}

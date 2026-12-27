@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PhoneBridge" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pb_bg</item>
+        <item name="android:colorPrimary">#C9F36A</item>
+        <item name="android:colorPrimaryDark">#101411</item>
+        <item name="android:colorAccent">#C9F36A</item>
+        <item name="android:statusBarColor">#101411</item>
+        <item name="android:navigationBarColor">#0C110D</item>
+        <item name="android:textColorPrimary">#EDF3E9</item>
+        <item name="android:textColorSecondary">#98A69A</item>
+        <item name="android:textColorHint">#6F7D71</item>
+        <item name="android:editTextColor">#EDF3E9</item>
+        <item name="android:colorControlActivated">#C9F36A</item>
+    </style>
+
+    <!-- 反控页/播放页的圆形按钮 -->
+    <style name="PbRoundGhost">
+        <item name="android:background">@drawable/bg_circle_ghost</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textColor">@color/pb_text</item>
+        <item name="android:textSize">20sp</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="PbRoundLime">
+        <item name="android:background">@drawable/bg_circle_lime</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textColor">@color/pb_dark_text</item>
+        <item name="android:textSize">22sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="PbBtnGhost">
+        <item name="android:background">@drawable/bg_btn_ghost</item>
+        <item name="android:textColor">@color/pb_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingLeft">14dp</item>
+        <item name="android:paddingRight">14dp</item>
+        <item name="android:paddingTop">11dp</item>
+        <item name="android:paddingBottom">11dp</item>
+    </style>
+
+    <style name="PbOption">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingTop">9dp</item>
+        <item name="android:paddingBottom">9dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/pb_muted</item>
+        <item name="android:background">@drawable/bg_option</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <!-- 横屏紧凑选项（设置页/连接模式） -->
+    <style name="PbOpt">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingBottom">3dp</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/pb_muted</item>
+        <item name="android:background">@drawable/bg_option</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <!-- 横屏小按钮（快捷操作 / 应用启动） -->
+    <style name="PbShortcut">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:background">@drawable/bg_tile</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingTop">9dp</item>
+        <item name="android:paddingBottom">9dp</item>
+        <item name="android:textColor">@color/pb_text</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="PbBtnMini">
+        <item name="android:background">@drawable/bg_btn_ghost</item>
+        <item name="android:textColor">@color/pb_text</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingLeft">10dp</item>
+        <item name="android:paddingRight">10dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+</resources>

@@ -1,0 +1,118 @@
+<#
+.SYNOPSIS
+    构建 PhoneBridge Windows Client（.NET 8 WPF）：编译、单元测试、发布自包含便携版并打包 zip。
+
+.DESCRIPTION
+    - 自动定位 .NET 8 SDK（优先 E:\phonebridge-tools\dotnet\dotnet.exe）
+    - 发布自包含 win-x64 到 dist\PhoneBridge-win-x64
+    - 生成 dist\PhoneBridge-1.0.0-win-x64-portable.zip
+
+.PARAMETER Proxy
+    可选 HTTP 代理（如 http://127.0.0.1:7890），用于 NuGet 还原。
+
+.PARAMETER SkipTests
+    跳过 xunit 单元测试。
+
+.EXAMPLE
+    .\scripts\build-windows.ps1 -Proxy http://127.0.0.1:7890
+#>
+param(
+    [string]$Proxy = "",
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$winDir = Join-Path $root "windows"
+$sln = Join-Path $winDir "PhoneBridge.sln"
+$distRoot = Join-Path $root "dist"
+$publishDir = Join-Path $distRoot "PhoneBridge-win-x64"
+
+$dotnetCandidates = @("E:\phonebridge-tools\dotnet\dotnet.exe", "C:\Program Files\dotnet\dotnet.exe")
+$dotnet = $null
+foreach ($c in $dotnetCandidates) {
+    if (Test-Path $c) {
+        $sdks = & $c --list-sdks 2>$null
+        if ($sdks -match "8\.0\.") { $dotnet = $c; break }
+    }
+}
+if (-not $dotnet) { throw "未找到 .NET 8 SDK。请安装 .NET SDK 8 到 E:\phonebridge-tools\dotnet 或系统目录。" }
+
+if ($Proxy) {
+    $env:HTTP_PROXY = $Proxy
+    $env:HTTPS_PROXY = $Proxy
+}
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
+$env:DOTNET_NOLOGO = "1"
+
+if (-not (Test-Path $sln)) { throw "未找到解决方案：$sln" }
+
+Write-Host "=============================================================="
+Write-Host " PhoneBridge Windows Build"
+Write-Host " dotnet : $dotnet"
+Write-Host " solution : $sln"
+Write-Host "=============================================================="
+
+# Windows 11 Media Foundation 虚拟摄像头媒体源（C++/WinRT x64 Release）
+# 先编译原生 DLL，Desktop.csproj 会把它复制到输出目录与发布目录。
+$vcamProj = Join-Path $winDir "PhoneBridge.VCam\PhoneBridge.VCam.vcxproj"
+if (Test-Path $vcamProj) {
+    $msbuild = $null
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $found = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" 2>$null | Select-Object -First 1
+        if ($found) { $msbuild = $found }
+    }
+    foreach ($candidate in @("D:\BuildTools\MSBuild\Current\Bin\MSBuild.exe", "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe")) {
+        if (-not $msbuild -and (Test-Path $candidate)) { $msbuild = $candidate }
+    }
+
+    if ($msbuild) {
+        Write-Host "PhoneBridge.VCam: building native media source (x64 Release)..."
+        & $msbuild $vcamProj /p:Configuration=Release /p:Platform=x64 /v:m /nologo
+        if ($LASTEXITCODE -ne 0) { throw "PhoneBridge.VCam 编译失败（exit $LASTEXITCODE）" }
+        $vcamDll = Join-Path $winDir "PhoneBridge.VCam\bin\Release\PhoneBridgeVCamSource.dll"
+        if (-not (Test-Path $vcamDll)) { throw "未找到虚拟摄像头媒体源 DLL：$vcamDll" }
+        Write-Host "PhoneBridge.VCam: $vcamDll"
+    } else {
+        Write-Warning "未找到 MSBuild，跳过 PhoneBridge.VCam 原生编译；将使用已有 Release DLL（若存在）。"
+    }
+}
+
+& $dotnet build $sln -c Release --nologo
+if ($LASTEXITCODE -ne 0) { throw "Windows 编译失败（exit $LASTEXITCODE）" }
+
+if (-not $SkipTests) {
+    $testProj = Join-Path $winDir "PhoneBridge.Tests\PhoneBridge.Tests.csproj"
+    if (Test-Path $testProj) {
+        & $dotnet test $testProj -c Release --no-build --nologo
+        if ($LASTEXITCODE -ne 0) { throw "Windows 单元测试失败（exit $LASTEXITCODE）" }
+    } else {
+        Write-Warning "未找到 PhoneBridge.Tests，跳过测试。"
+    }
+}
+
+if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
+$desktopProj = Join-Path $winDir "PhoneBridge.Desktop\PhoneBridge.Desktop.csproj"
+& $dotnet publish $desktopProj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false --nologo -o $publishDir
+if ($LASTEXITCODE -ne 0) { throw "Windows 发布失败（exit $LASTEXITCODE）" }
+
+# 附带协议与许可证文档
+foreach ($doc in @("README.md", "LICENSE", "protocol\protocol.md", "protocol\message-schema.json")) {
+    $src = Join-Path $root $doc
+    if (Test-Path $src) { Copy-Item $src $publishDir -Force }
+}
+$licDir = Join-Path $root "third-party\LICENSES"
+if (Test-Path $licDir) { Copy-Item $licDir (Join-Path $publishDir "third-party-licenses") -Recurse -Force }
+$docsDir = Join-Path $root "docs"
+if (Test-Path $docsDir) { Copy-Item $docsDir (Join-Path $publishDir "docs") -Recurse -Force }
+
+$zip = Join-Path $distRoot "PhoneBridge-1.0.0-win-x64-portable.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zip -CompressionLevel Optimal
+
+$exe = Join-Path $publishDir "PhoneBridge.exe"
+Write-Host ("便携版目录: {0}" -f $publishDir)
+if (Test-Path $exe) { Write-Host ("主程序: {0}  ({1:N1} MB)" -f $exe, ((Get-Item $exe).Length / 1MB)) }
+Write-Host ("便携版压缩包: {0}  ({1:N1} MB)" -f $zip, ((Get-Item $zip).Length / 1MB))
+Write-Host "Windows 构建完成。"

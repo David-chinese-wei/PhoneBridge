@@ -1,0 +1,2089 @@
+using System.Diagnostics;
+using System.Net;
+using System.Threading.Channels;
+using NAudio.CoreAudioApi;
+using PhoneBridge.Audio;
+using PhoneBridge.Core.Diagnostics;
+using PhoneBridge.Core.Discovery;
+using PhoneBridge.Core.Net;
+using PhoneBridge.Core.Protocol;
+using PhoneBridge.Core.Session;
+using PhoneBridge.Core.Settings;
+using PhoneBridge.Video;
+
+namespace PhoneBridge.Desktop.Services;
+
+/// <summary>供预览显示的 BGRA32 帧（不可变，可跨线程传递引用）。</summary>
+public sealed class PreviewFrame
+{
+    public byte[] Bgra32 { get; init; } = Array.Empty<byte>();
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public long Version { get; init; }
+}
+
+/// <summary>
+/// 桌面端桥接引擎：持有 TCP 服务端、UDP 发现响应器、当前会话（监听或手动拨号）、
+/// 三通道真实设备（softcam 虚拟摄像头 / VB-CABLE 虚拟麦克风输出 / WASAPI 系统声音回环）与统计。
+/// 所有状态均来自真实会话/设备；无连接或设备缺失时如实返回空态，不模拟数据。
+/// </summary>
+public sealed class BridgeEngine : IDisposable
+{
+    private readonly SettingsStore _settingsStore;
+    private readonly DeviceHistoryStore _history;
+    private readonly ServerOptions _serverOptions = new();
+    private readonly string _serverId;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Channel<Action> _workChannel = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
+
+    private PhoneBridgeServer? _server;
+    private DiscoveryResponder? _responder;
+    private VirtualMicOutput? _vmic;
+    private SystemAudioLoopback? _loopback;
+    private readonly EchoCancelFilter _echoCanceller = new EchoCancelFilter();
+    private SoftcamVirtualCamera? _vcam;
+    private Nv12FrameServer? _nv12Server;
+    private MfVirtualCameraSession? _mfVcam;
+    private long _lastNv12PublishTick;
+    private Session? _session;
+    private readonly ChannelScheduler _scheduler = new();
+    private string _connectionMode = string.Empty;
+    private Task? _workTask;
+    private Task? _videoTask;
+    private Timer? _volumeTimer;
+    private double _lastSyncedVolume = -1;
+    private long _lastVolumeErrLogTick;
+    private readonly WindowsMediaSession _mediaSession = new();
+    private readonly PcStatsProvider _pcStats = new();
+    private readonly KeyboardVolumeHook _keyboardVolume = new();
+    private BluetoothRfcommServer? _btServer;
+    private long _lastPcStatsTick;
+    private long _lastMediaQueryTick;
+    private long _lastMediaAtTick;
+    private WindowsMediaSession.MediaSessionInfo _lastMedia = new();
+    private int _started;
+
+    // ---- 视频管线 ----
+    private readonly SemaphoreSlim _videoSignal = new(0, 1);
+    private readonly object _pendingLock = new();
+    private byte[]? _pendingJpeg;
+    private readonly object _previewLock = new();
+    private byte[]? _previewBgra;
+    private int _previewWidth;
+    private int _previewHeight;
+    private long _previewVersion;
+    private long _lastDecodeErrLogTick;
+    private long _lastVcamErrLogTick;
+
+    // ---- 电平 ----
+    private readonly object _levelLock = new();
+    private double _micLevel;
+    private long _micLevelTick;
+
+    // ---- 虚拟摄像头状态 ----
+    private readonly object _vcamSync = new();
+    private long _vcamFramesSent;
+    private string _vcamError = string.Empty;
+
+    // ---- Windows 11 Media Foundation 虚拟摄像头 ----
+    private bool _mfVcamRegistered;
+    private string _mfVcamRegistrationDetail = "未检测";
+    private string _mfVcamError = string.Empty;
+
+    // ---- 音频设备探测 ----
+    private readonly object _renderDevicesLock = new();
+    private readonly List<AudioDeviceInfo> _renderDevices = new();
+    private bool _vmicDeviceDetected;
+    private string _vmicDetectedName = string.Empty;
+
+    // ---- 网络信息 ----
+    private string _primaryIp = "127.0.0.1";
+    private IReadOnlyList<string> _localIps = Array.Empty<string>();
+
+    // ---- 进程性能采样 ----
+    private Process? _selfProcess;
+    private TimeSpan _lastProcCpu;
+    private long _lastProcTick;
+    private double _lastCpuPercent;
+
+    // ---- 设置页待应用的网络参数（重启服务端时保留） ----
+
+    public BridgeEngine(SettingsStore settingsStore, AppSettings settings, DeviceHistoryStore history)
+    {
+        _settingsStore = settingsStore;
+        _history = history;
+        Settings = settings;
+        _serverId = IdentityStore.GetOrCreateServerId();
+        RefreshNetworkInfo();
+    }
+
+    public AppSettings Settings { get; }
+    public SettingsStore SettingsStore => _settingsStore;
+    public DeviceHistoryStore History => _history;
+    public string ServerId => _serverId;
+    public string AppVersion => ProtocolConstants.AppVersion;
+    public string CompanyName => ProtocolConstants.CompanyName;
+    public PhoneBridgeServer? Server => _server;
+    public DiscoveryResponder? Responder => _responder;
+    public Session? CurrentSession => _session;
+
+    public bool IsConnected => _session is { IsClosed: false };
+    public ChannelScheduler Scheduler => _scheduler;
+    public bool ServerListening => _server?.IsRunning == true;
+    public string ServerErrorText { get; private set; } = string.Empty;
+    public string ConnectionMode => IsConnected ? _connectionMode : string.Empty;
+    public string RemoteDeviceName => _session?.RemoteName ?? string.Empty;
+    public string SessionShortId => _session?.SessionShortId ?? string.Empty;
+    public DateTimeOffset? ConnectedAt => _session?.ConnectedAt;
+    public int Port => Settings.Port;
+    public string PrimaryIp => _primaryIp;
+    public IReadOnlyList<string> LocalIPv4Addresses => _localIps;
+    public string LocalEndpointText => $"{_primaryIp}:{Settings.Port}";
+
+    /// <summary>二维码配对 URI。</summary>
+    public string PairingUri => LocalNetwork.BuildPairingUri(_primaryIp, Settings.Port, Settings.Pin, _serverId, Settings.ServerName);
+
+    public bool VideoOn => IsConnected && _session!.GetChannelState(StreamChannel.Video).IsOn;
+    public bool MicrophoneOn => IsConnected && _session!.GetChannelState(StreamChannel.Microphone).IsOn;
+    public bool SpeakerOn => IsConnected && _session!.GetChannelState(StreamChannel.Speaker).IsOn;
+
+    public ChannelState? GetChannelState(StreamChannel channel) => IsConnected ? _session!.GetChannelState(channel) : null;
+
+    public SessionMetrics? GetMetrics() => IsConnected ? _session!.GetMetrics() : null;
+
+    // ---- 虚拟摄像头状态 ----
+    public bool VcamLibLoaded { get; private set; }
+    public string VcamLibError { get; private set; } = string.Empty;
+    public string VcamDriverStatusText { get; private set; } = "未检测";
+    public bool VcamOpen => _vcam?.IsOpen == true;
+    public bool VcamConnected => _vcam is { IsOpen: true } && _vcam.IsConnected;
+    public long VcamFramesSent => Interlocked.Read(ref _vcamFramesSent);
+
+    // ---- Windows 11 Media Foundation 虚拟摄像头（Windows 相机 / Teams / OBS 的 Media Foundation 输入） ----
+    public bool MfVcamSupported => MfVirtualCameraRegistration.IsSupported;
+    public bool MfVcamRegistered => _mfVcamRegistered;
+    public string MfVcamRegistrationDetail => _mfVcamRegistrationDetail;
+    public bool MfVcamRunning => _mfVcam?.IsRunning == true;
+    public string MfVcamLastError => _mfVcam?.LastError ?? _mfVcamError;
+    public int FrameServerClients => _nv12Server?.ClientCount ?? 0;
+    public long MfFramesPublished => _nv12Server?.FramesPublished ?? 0;
+    public long MfFramesSent => _nv12Server?.FramesSent ?? 0;
+
+    /// <summary>Windows 11 MF 虚拟摄像头的真实状态（未注册/已停止/等待相机连接/运行中/失败）。</summary>
+    public string MfVcamStatusText
+    {
+        get
+        {
+            if (!MfVcamSupported) return "当前系统不支持（需要 Windows 11 build 22000+，请使用 DirectShow softcam）";
+            if (!MfVcamRegistered) return $"未注册（{_mfVcamRegistrationDetail}）";
+            if (!Settings.VirtualCameraEnabled) return "输出已关闭";
+            if (_mfVcam is { IsRunning: true })
+            {
+                return FrameServerClients > 0
+                    ? $"运行中 · 相机已连接 · 已发送 {MfFramesSent} 帧"
+                    : "运行中 · 等待 Windows 相机连接";
+            }
+
+            string err = _mfVcam?.LastError ?? string.Empty;
+            if (string.IsNullOrEmpty(err)) err = _mfVcamError;
+            return string.IsNullOrEmpty(err) ? "待启动" : $"启动失败：{err}";
+        }
+    }
+
+    public string VcamOutputStatusText
+    {
+        get
+        {
+            if (!VcamLibLoaded) return "驱动未加载";
+            if (!Settings.VirtualCameraEnabled) return "输出已关闭";
+            if (!VideoOn) return "未开启（摄像头通道关闭）";
+            if (_vcam == null) return "未初始化";
+            if (_vcam.IsOpen) return _vcam.OutputDescription;
+            string err;
+            lock (_vcamSync)
+            {
+                err = _vcamError;
+            }
+
+            if (string.IsNullOrEmpty(err))
+            {
+                err = _vcam.LastError;
+            }
+
+            if (!string.IsNullOrEmpty(err)) return $"失败：{err}";
+            return "等待视频帧…";
+        }
+    }
+
+    // ---- 虚拟麦克风状态 ----
+    public bool VmicActive => _vmic?.IsActive == true;
+    public bool VmicDeviceAvailable => _vmic?.DeviceAvailable == true;
+    public string VmicDeviceName => _vmic?.DeviceName ?? string.Empty;
+    public string VmicStatusText => _vmic?.StatusText ?? "未启动";
+    public bool VmicDeviceDetected => _vmicDeviceDetected;
+    public string VmicDetectedDeviceName => _vmicDetectedName;
+    public long VmicBytesWritten => _vmic?.BytesWritten ?? 0;
+    public long VmicUnderrunCount => _vmic?.UnderrunCount ?? 0;
+
+    public double MicLevel
+    {
+        get
+        {
+            lock (_levelLock)
+            {
+                double elapsed = (Stopwatch.GetTimestamp() - _micLevelTick) / (double)Stopwatch.Frequency;
+                return Math.Clamp(_micLevel * Math.Exp(-elapsed / 0.35), 0, 1);
+            }
+        }
+    }
+
+    // ---- 系统声音回环状态 ----
+    public bool LoopbackActive => _loopback?.IsActive == true;
+    public string LoopbackStatusText => _loopback?.StatusText ?? "未启动";
+    public string LoopbackSourceFormat => _loopback?.SourceFormatText ?? "-";
+    public int LoopbackTargetRate => _loopback?.TargetSampleRate ?? Settings.SpeakerSampleRate;
+    public int LoopbackTargetChannels => _loopback?.TargetChannels ?? 2;
+    public long LoopbackChunks => _loopback?.ChunksEmitted ?? 0;
+    public double LoopbackLevel => _loopback?.Level ?? 0;
+
+    /// <summary>会话/通道/虚拟设备状态变化（可能来自后台线程，UI 需自行切回 Dispatcher）。</summary>
+    public event Action? StateChanged;
+
+    /// <summary>最近设备/历史设备变化（可能来自后台线程）。</summary>
+    public event Action? DevicesChanged;
+
+    // ------------------------------------------------------------------
+    // 生命周期
+    // ------------------------------------------------------------------
+
+    public async Task StartAsync()
+    {
+        if (Interlocked.Exchange(ref _started, 1) != 0)
+        {
+            return;
+        }
+
+        AppLog.Info($"PhoneBridge {AppVersion}（{CompanyName}）启动，数据目录: {AppPaths.DataDirectory}");
+        RefreshNetworkInfo();
+
+        _vcam = new SoftcamVirtualCamera();
+        RefreshVcamLibStatus(log: true);
+        Nv12FrameServer frameServer = new();
+        frameServer.ClientsChanged += () => AppLog.Info($"虚拟摄像头帧客户端变更: {frameServer.ClientCount} 个连接");
+        _nv12Server = frameServer;
+        if (frameServer.Start())
+        {
+            AppLog.Info($"虚拟摄像头帧服务已启动: 127.0.0.1:{Nv12FrameProtocol.Port}（PBF1 / NV12 1280x720）");
+        }
+        else
+        {
+            AppLog.Warn($"虚拟摄像头帧服务启动失败: {frameServer.LastError}");
+        }
+
+        RefreshMfVcamRegistration(log: true);
+        if (MfVcamSupported && Settings.VirtualCameraEnabled && MfVcamRegistered)
+        {
+            TryStartMfVcam(log: true);
+        }
+
+        _vmic = new VirtualMicOutput();
+        _vmic.EchoReference = _echoCanceller;
+        RefreshAudioDevices(log: true);
+
+        _serverOptions.ServerId = _serverId;
+        _serverOptions.Port = Settings.Port;
+        _serverOptions.Pin = Settings.Pin;
+        _serverOptions.ServerName = Settings.ServerName;
+        _serverOptions.AppVersion = ProtocolConstants.AppVersion;
+        _serverOptions.VideoConfig = Settings.ToVideoConfig();
+        _serverOptions.MicConfig = Settings.ToMicConfig();
+        _serverOptions.SpeakerConfig = Settings.ToSpeakerConfig();
+
+        _server = new PhoneBridgeServer(_serverOptions);
+        _server.SessionStarted += OnServerSessionStarted;
+        _server.SessionEnded += (s, reason) => AppLog.Info($"服务端会话结束: {s.RemoteName}，原因={reason}");
+        try
+        {
+            await _server.StartAsync();
+            ServerErrorText = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            ServerErrorText = $"TCP 服务端启动失败（端口 {Settings.Port}）: {ex.Message}";
+            AppLog.Error(ServerErrorText);
+        }
+
+        _responder = new DiscoveryResponder(BuildAnnounce);
+        _responder.DevicesChanged += RaiseDevicesChanged;
+        if (_server.IsRunning)
+        {
+            try
+            {
+                await _responder.StartAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"UDP 发现响应器启动失败: {ex.Message}");
+            }
+        }
+
+        _workTask = Task.Run(() => WorkLoopAsync(_cts.Token));
+        _videoTask = Task.Run(() => VideoWorkerAsync(_cts.Token));
+        _selfProcess = Process.GetCurrentProcess();
+        _volumeTimer = new Timer(_ => PollVolumeSync(), null, 600, 400);
+        _keyboardVolume.VolumeKeyPressed += OnKeyboardVolumeKey;
+        _keyboardVolume.Start();
+
+        _btServer = new BluetoothRfcommServer();
+        _btServer.OnConnection = async (stream, remote, forcedLink) =>
+        {
+            PhoneBridgeServer? server = _server;
+            if (server != null && server.IsRunning)
+            {
+                await server.HandleStreamAsync(stream, remote, _cts.Token, forcedLink).ConfigureAwait(false);
+            }
+            else
+            {
+                stream.Dispose();
+            }
+        };
+        _ = _btServer.StartAsync();
+        RaiseStateChanged();
+    }
+
+    public async Task StopAsync()
+    {
+        AppLog.Info("PhoneBridge 正在退出...");
+        try
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            _volumeTimer?.Dispose();
+            _volumeTimer = null;
+            _keyboardVolume.VolumeKeyPressed -= OnKeyboardVolumeKey;
+            _keyboardVolume.Dispose();
+            _btServer?.Dispose();
+            _btServer = null;
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            _cts.Cancel();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        _workChannel.Writer.TryComplete();
+        try
+        {
+            if (_videoSignal.CurrentCount == 0)
+            {
+                _videoSignal.Release();
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            if (_server != null)
+            {
+                await _server.StopAsync().ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            _responder?.Dispose();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            await Task.WhenAny(Task.WhenAll(new[] { _workTask ?? Task.CompletedTask, _videoTask ?? Task.CompletedTask }), Task.Delay(1500)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            if (_loopback != null)
+            {
+                _loopback.ChunkReady -= OnLoopbackChunkReady;
+                _loopback.Dispose();
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            _vmic?.Dispose();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            try
+            {
+                _mfVcam?.Dispose();
+                _mfVcam = null;
+            }
+            catch
+            {
+                // ignore
+            }
+
+            try
+            {
+                _nv12Server?.Dispose();
+                _nv12Server = null;
+            }
+            catch
+            {
+                // ignore
+            }
+
+            _vcam?.Dispose();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            _server?.Dispose();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            _selfProcess?.Dispose();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        AppLog.Info("PhoneBridge 已退出");
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            StopAsync().Wait(TimeSpan.FromSeconds(4));
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 服务端事件 / 会话挂接
+    // ------------------------------------------------------------------
+
+    private DiscoveryAnnounce BuildAnnounce()
+    {
+        int port = _server is { BoundPort: > 0 } ? _server.BoundPort : Settings.Port;
+        return new DiscoveryAnnounce
+        {
+            Pb = "discover",
+            Protocol = ProtocolConstants.ProtocolVersion,
+            Kind = "announce",
+            ListenerRole = "windows",
+            ServerId = _serverId,
+            Name = Settings.ServerName,
+            Ip = _primaryIp,
+            TcpPort = port,
+            PinRequired = !string.IsNullOrEmpty(Settings.Pin),
+            AppVersion = ProtocolConstants.AppVersion,
+        };
+    }
+
+    private void OnServerSessionStarted(Session session)
+    {
+        string endpoint = session.RemoteEndPoint;
+        string ip = endpoint;
+        int port = 0;
+        int idx = endpoint.LastIndexOf(':');
+        if (idx > 0)
+        {
+            ip = endpoint[..idx];
+            int.TryParse(endpoint[(idx + 1)..], out port);
+        }
+
+        string mode = LinkKinds.Normalize(session.Link) switch
+        {
+            LinkKinds.Usb => "USB",
+            LinkKinds.Bt => "蓝牙",
+            _ => "Wi-Fi",
+        };
+
+        AppLog.Info($"手机已连接: {session.RemoteName}（{session.RemoteDeviceId}）来自 {endpoint}，链路 {session.Link} / {mode}，会话 {session.SessionShortId}");
+        AttachSession(session, mode, ip, port);
+        _scheduler.Register(session);
+    }
+
+    private void AttachSession(Session session, string mode, string ip, int port)
+    {
+        // 多链路时，界面/统计应使用“最好”的会话（USB > Wi-Fi > 蓝牙）作为主会话。
+        // 以前每来一条新链路就覆盖 _session，最后连上的蓝牙成了主会话 → 手机只在 USB 上发 STATS，
+        // 于是 PC 上接收帧率/码率显示 0、连接方式显示蓝牙、RTT 也看的是蓝牙的 24ms。
+        int newRank = LinkRank(session.Link);
+        int curRank = _session == null || _session.IsClosed ? -1 : LinkRank(_session.Link);
+        if (_session == null || _session.IsClosed || newRank > curRank)
+        {
+            _session = session;
+            _connectionMode = mode;
+        }
+        _lastSyncedVolume = -1;
+        session.VideoFrameReceived += OnVideoFrameReceived;
+        session.MicrophoneFrameReceived += OnMicrophoneFrameReceived;
+        session.ChannelChanged += OnChannelChanged;
+        session.ControlReceived += OnSessionControlReceived;
+        session.ErrorReceived += (_, err) => AppLog.Warn($"手机端 ERROR: {err.Code} {err.Message}");
+        session.Closed += OnSessionClosed;
+
+        try
+        {
+            _history.Record(new DeviceRecord
+            {
+                DeviceId = session.RemoteDeviceId,
+                Name = session.RemoteName,
+                Model = session.RemoteHello?.Model,
+                Role = session.RemoteRole,
+                LastIp = string.IsNullOrEmpty(ip) ? "127.0.0.1" : ip,
+                LastPort = port > 0 ? port : Settings.Port,
+                LastConnectedAt = DateTimeOffset.Now,
+                ConnectionMode = mode,
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"记录设备历史失败: {ex.Message}");
+        }
+
+        RaiseStateChanged();
+        RaiseDevicesChanged();
+    }
+
+    private void OnSessionControlReceived(Session session, ControlMessage control)
+    {
+        switch (control.Command)
+        {
+            case "set_speaker_config":
+                // 由会话层处理（回传音频格式协商）
+                break;
+            case "set_pc_volume":
+                if (control.Volume is double v)
+                {
+                    bool ok = WindowsMediaController.SetMasterVolume(v);
+                    AppLog.Info($"手机反控: 电脑系统音量 → {v * 100:0}%（{(ok ? "成功" : "失败")}）");
+                    _lastSyncedVolume = -1; // 让媒体状态/音量同步立即回传最新值
+                }
+                else
+                {
+                    AppLog.Warn("set_pc_volume 缺少 volume 参数");
+                }
+
+                break;
+            case "media_key":
+                if (!string.IsNullOrEmpty(control.Key))
+                {
+                    bool ok = WindowsMediaController.SendMediaKey(control.Key);
+                    AppLog.Info($"手机反控: 媒体键 {control.Key}（{(ok ? "已执行" : "失败")}）");
+                }
+
+                break;
+            case "media_seek":
+                if (control.PositionMs is long seekMs)
+                {
+                    bool ok = _mediaSession.Seek(seekMs);
+                    AppLog.Info($"手机反控: 媒体进度 → {seekMs} ms（{(ok ? "已执行" : "失败或当前会话不支持")}）");
+                }
+
+                break;
+            case "pc_action":
+                if (!string.IsNullOrEmpty(control.Action))
+                {
+                    bool ok = WindowsMediaController.RunAction(control.Action, control.Target);
+                    string what = string.Equals(control.Action, "launch", StringComparison.OrdinalIgnoreCase)
+                        ? $"启动应用 {control.Target}"
+                        : $"快捷操作 {control.Action}";
+                    AppLog.Info($"手机反控: {what}（{(ok ? "已执行" : "失败")}）");
+                }
+
+                break;
+            case "link_plan":
+                _scheduler.ApplyPlan(control);
+                AppLog.Info($"多链路分流计划已应用: {_scheduler.Plan.ToJson()}");
+                break;
+            case "volume_key":
+                if (!string.IsNullOrEmpty(control.Key))
+                {
+                    double cur = ReadDefaultRenderVolume();
+                    if (cur < 0) cur = 0;
+                    double next = cur;
+                    if (control.Key == "up") next = Math.Clamp(cur + 0.05, 0, 1);
+                    else if (control.Key == "down") next = Math.Clamp(cur - 0.05, 0, 1);
+                    else if (control.Key == "mute") next = 0;
+                    else if (control.Key.StartsWith("set:", StringComparison.OrdinalIgnoreCase)
+                             && double.TryParse(control.Key.Substring(4), System.Globalization.NumberStyles.Float,
+                                 System.Globalization.CultureInfo.InvariantCulture, out double abs))
+                    {
+                        next = Math.Clamp(abs, 0, 1);
+                    }
+
+                    bool ok = WindowsMediaController.SetMasterVolume(next);
+                    _lastSyncedVolume = -1; // 立即同步到手机
+                    AppLog.Info($"键盘音量键映射 {control.Key} → 电脑音量 {next * 100:0}%（{(ok ? "成功" : "失败")}）");
+                }
+
+                break;
+            default:
+                AppLog.Info($"收到控制命令: {control.Command}（PC 端已忽略）");
+                break;
+        }
+    }
+
+    private void OnSessionClosed(Session session, string reason)
+    {
+        AppLog.Info($"链路 {session.Link} 已断开: {session.RemoteName}，原因={reason}");
+        _scheduler.Unregister(session);
+        session.VideoFrameReceived -= OnVideoFrameReceived;
+        session.MicrophoneFrameReceived -= OnMicrophoneFrameReceived;
+        session.ChannelChanged -= OnChannelChanged;
+        session.ControlReceived -= OnSessionControlReceived;
+        session.Closed -= OnSessionClosed;
+        PostWork(() =>
+        {
+            if (ReferenceEquals(_session, session))
+            {
+                _session = null;
+                Session? remaining = null;
+                if (_server != null)
+                {
+                    foreach (Session s in _server.Sessions)
+                    {
+                        if (ReferenceEquals(s, session) || s.IsClosed) continue;
+                        if (remaining == null || LinkRank(s.Link) > LinkRank(remaining.Link)) remaining = s;
+                    }
+                }
+                if (remaining != null)
+                {
+                    _session = remaining;
+                    _connectionMode = LinkKinds.Normalize(remaining.Link) switch
+                    {
+                        LinkKinds.Usb => "USB",
+                        LinkKinds.Bt => "蓝牙",
+                        _ => "Wi-Fi",
+                    };
+                    AppLog.Info($"仍有其他链路在线，切换到主会话 {remaining.Link}");
+                }
+                else
+                {
+                    StopAllDevices();
+                }
+            }
+        });
+        RaiseStateChanged();
+    }
+
+    /// <summary>主会话优先级：USB（adb reverse 实际带宽最高最稳）> Wi-Fi > 蓝牙。</summary>
+    private static int LinkRank(string? link) => LinkKinds.Normalize(link) switch
+    {
+        LinkKinds.Usb => 3,
+        LinkKinds.Wifi => 2,
+        LinkKinds.Bt => 1,
+        _ => 0,
+    };
+
+    private void StopAllDevices()
+    {
+        lock (_pendingLock)
+        {
+            _pendingJpeg = null;
+        }
+
+        ClearPreview();
+        try
+        {
+            _loopback?.Stop();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"停止系统声音回环异常: {ex.Message}");
+        }
+
+        try
+        {
+            _vmic?.Stop();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"停止虚拟麦克风异常: {ex.Message}");
+        }
+
+        try
+        {
+            _vcam?.Close();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"关闭虚拟摄像头异常: {ex.Message}");
+        }
+
+        lock (_vcamSync)
+        {
+            _vcamFramesSent = 0;
+            _vcamError = string.Empty;
+        }
+
+        lock (_levelLock)
+        {
+            _micLevel = 0;
+            _micLevelTick = Stopwatch.GetTimestamp();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 拨号 / 断开 / 本地通道切换
+    // ------------------------------------------------------------------
+
+    public async Task<Session> DialAsync(string host, int port, string? pin)
+    {
+        if (IsConnected)
+        {
+            throw new InvalidOperationException("已有活动连接，请先断开");
+        }
+
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            throw new HandshakeException("connect_failed", "请输入手机 IP 地址");
+        }
+
+        if (port < 1 || port > 65535)
+        {
+            throw new HandshakeException("connect_failed", "端口需在 1-65535 之间");
+        }
+
+        var options = new ServerOptions
+        {
+            Port = Settings.Port,
+            Pin = pin ?? string.Empty,
+            ServerName = Settings.ServerName,
+            ServerId = _serverId,
+            AppVersion = ProtocolConstants.AppVersion,
+            VideoConfig = Settings.ToVideoConfig(),
+            MicConfig = Settings.ToMicConfig(),
+            SpeakerConfig = Settings.ToSpeakerConfig(),
+        };
+
+        AppLog.Info($"手动配对：正在连接 {host}:{port} ...");
+        Session session = await Session.DialAsync(host, port, pin, options).ConfigureAwait(false);
+        if (IsConnected)
+        {
+            await session.CloseAsync("busy", sendBye: true).ConfigureAwait(false);
+            throw new InvalidOperationException("已有活动连接，请先断开");
+        }
+
+        AppLog.Info($"手动配对成功: {session.RemoteName}（{session.RemoteDeviceId}），会话 {session.SessionShortId}");
+        AttachSession(session, "手动", host, port);
+        _scheduler.Register(session);
+        return session;
+    }
+
+    public async Task DisconnectAsync()
+    {
+        Session? session = _session;
+        if (session != null && !session.IsClosed)
+        {
+            try
+            {
+                await session.CloseAsync("user_disconnect", sendBye: true, byeReason: "user_disconnect").ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"断开连接异常: {ex.Message}");
+            }
+        }
+
+        try
+        {
+            if (_server != null)
+            {
+                await _server.DisconnectAsync("user_disconnect").ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    public bool ToggleVideo(bool on)
+    {
+        Session? session = _session;
+        if (session == null || session.IsClosed)
+        {
+            return false;
+        }
+
+        return session.SetLocalChannelState(StreamChannel.Video, on, Settings.ToVideoConfig());
+    }
+
+    public bool ToggleMicrophone(bool on)
+    {
+        Session? session = _session;
+        if (session == null || session.IsClosed)
+        {
+            return false;
+        }
+
+        return session.SetLocalChannelState(StreamChannel.Microphone, on, audio: Settings.ToMicConfig());
+    }
+
+    public bool ToggleSpeaker(bool on)
+    {
+        Session? session = _session;
+        if (session == null || session.IsClosed)
+        {
+            return false;
+        }
+
+        return session.SetLocalChannelState(StreamChannel.Speaker, on, audio: Settings.ToSpeakerConfig());
+    }
+
+    // ------------------------------------------------------------------
+    // 设置应用
+    // ------------------------------------------------------------------
+
+    public void SaveSettings()
+    {
+        try
+        {
+            _settingsStore.Save(Settings);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"保存设置失败: {ex.Message}");
+        }
+    }
+
+    public void ApplyVideoSettings()
+    {
+        SaveSettings();
+        _serverOptions.VideoConfig = Settings.ToVideoConfig();
+        Session? session = _session;
+        if (session != null && !session.IsClosed)
+        {
+            bool sent = session.SendSetVideoConfig(Settings.VideoWidth, Settings.VideoHeight, Settings.VideoFps);
+            AppLog.Info($"视频设置已保存: {Settings.VideoWidth}x{Settings.VideoHeight}@{Settings.VideoFps}，set_video_config {(sent ? "已发送到手机" : "发送失败")}");
+        }
+        else
+        {
+            AppLog.Info($"视频设置已保存: {Settings.VideoWidth}x{Settings.VideoHeight}@{Settings.VideoFps}（未连接，连接后生效）");
+        }
+
+        RaiseStateChanged();
+    }
+
+    public void ApplyMicSettings()
+    {
+        SaveSettings();
+        _serverOptions.MicConfig = Settings.ToMicConfig();
+        Session? session = _session;
+        if (session != null && !session.IsClosed)
+        {
+            bool sent = session.SendSetMicConfig(Settings.MicSampleRate);
+            AppLog.Info($"麦克风设置已保存: {Settings.MicSampleRate}Hz，set_mic_config {(sent ? "已发送到手机" : "发送失败")}");
+        }
+        else
+        {
+            AppLog.Info($"麦克风设置已保存: {Settings.MicSampleRate}Hz（未连接，连接后生效）");
+        }
+
+        RaiseStateChanged();
+    }
+
+    public void ApplySpeakerSettings()
+    {
+        SaveSettings();
+        _serverOptions.SpeakerConfig = Settings.ToSpeakerConfig();
+        Session? session = _session;
+        if (session != null && !session.IsClosed)
+        {
+            session.UpdateSpeakerConfigLocal(Settings.ToSpeakerConfig(), notifyPeer: true);
+            AppLog.Info($"扬声器回传设置已保存并应用: {Settings.SpeakerSampleRate}Hz/2ch");
+        }
+        else
+        {
+            AppLog.Info($"扬声器回传设置已保存: {Settings.SpeakerSampleRate}Hz/2ch（未连接，连接后生效）");
+        }
+
+        RaiseStateChanged();
+    }
+
+    /// <summary>应用网络设置（端口/PIN/名称）。端口变化时重启监听；失败恢复原端口。</summary>
+    public async Task<(bool Ok, string Message)> ApplyNetworkSettingsAsync(int port, string? pin, string? serverName)
+    {
+        if (port < 1 || port > 65535)
+        {
+            return (false, "端口需在 1-65535 之间");
+        }
+
+        string newPin = (pin ?? string.Empty).Trim();
+        string newName = string.IsNullOrWhiteSpace(serverName) ? Environment.MachineName : serverName.Trim();
+        int oldPort = Settings.Port;
+        bool portChanged = port != oldPort;
+
+        Settings.Port = port;
+        Settings.Pin = newPin;
+        Settings.ServerName = newName;
+        SaveSettings();
+        _serverOptions.Pin = newPin;
+        _serverOptions.ServerName = newName;
+
+        if (portChanged && _server != null)
+        {
+            try
+            {
+                await _server.StopAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"停止旧端口监听异常: {ex.Message}");
+            }
+
+            _serverOptions.Port = port;
+            try
+            {
+                await _server.StartAsync().ConfigureAwait(false);
+                ServerErrorText = string.Empty;
+                AppLog.Info($"网络设置已应用: 监听端口 {oldPort} → {port}，PIN {(newPin.Length > 0 ? "已启用" : "已停用")}，本机名称 {newName}");
+            }
+            catch (Exception ex)
+            {
+                Settings.Port = oldPort;
+                SaveSettings();
+                _serverOptions.Port = oldPort;
+                try
+                {
+                    await _server.StartAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // ignore
+                }
+
+                ServerErrorText = $"端口 {port} 启动失败: {ex.Message}";
+                AppLog.Error(ServerErrorText);
+                RaiseStateChanged();
+                return (false, $"端口 {port} 启动失败，已恢复 {oldPort}：{ex.Message}");
+            }
+        }
+        else
+        {
+            AppLog.Info($"网络设置已应用: PIN {(newPin.Length > 0 ? "已启用" : "已停用")}，本机名称 {newName}");
+        }
+
+        RefreshNetworkInfo();
+        RaiseStateChanged();
+        RaiseDevicesChanged();
+        return (true, "网络设置已保存并生效");
+    }
+
+    // ------------------------------------------------------------------
+    // 虚拟设备
+    // ------------------------------------------------------------------
+
+    public void RefreshVcamLibStatus(bool log = false)
+    {
+        bool loaded = SoftcamRegistration.TryLoad(out string? error);
+        VcamLibLoaded = loaded;
+        VcamLibError = error ?? string.Empty;
+        VcamDriverStatusText = loaded ? "已加载（softcam.dll 可用）" : $"未加载（{error}）";
+        if (log)
+        {
+            AppLog.Info($"虚拟摄像头驱动（softcam）: {VcamDriverStatusText}");
+        }
+    }
+
+    /// <summary>重新读取 Windows 11 MF 虚拟摄像头媒体源 DLL 的 COM 注册状态。</summary>
+    public void RefreshMfVcamRegistration(bool log = false)
+    {
+        if (!MfVirtualCameraRegistration.IsSupported)
+        {
+            _mfVcamRegistered = false;
+            _mfVcamRegistrationDetail = "当前系统不是 Windows 11（build 22000+）";
+        }
+        else
+        {
+            MfVirtualCameraRegistration.TryGetState(out bool registered, out string detail);
+            _mfVcamRegistered = registered;
+            _mfVcamRegistrationDetail = detail;
+        }
+
+        if (log)
+        {
+            AppLog.Info($"Windows 11 虚拟摄像头注册状态: {_mfVcamRegistrationDetail}");
+        }
+    }
+
+    private bool TryStartMfVcam(bool log)
+    {
+        if (!MfVirtualCameraRegistration.IsSupported)
+        {
+            return false;
+        }
+
+        if (!_mfVcamRegistered)
+        {
+            _mfVcamError = "媒体源 DLL 尚未注册";
+            return false;
+        }
+
+        try
+        {
+            _mfVcam ??= new MfVirtualCameraSession();
+            bool ok = _mfVcam.Start();
+            if (ok)
+            {
+                _mfVcamError = string.Empty;
+                if (log)
+                {
+                    AppLog.Info($"Windows 11 虚拟摄像头已启动: {MfVirtualCameraRegistration.FriendlyName}（会话级；等待 Windows 相机连接 127.0.0.1:{Nv12FrameProtocol.Port}）");
+                }
+            }
+            else
+            {
+                _mfVcamError = _mfVcam.LastError;
+                if (log)
+                {
+                    AppLog.Warn($"Windows 11 虚拟摄像头启动失败: {_mfVcam.LastError}");
+                }
+            }
+
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            _mfVcamError = ex.Message;
+            if (log)
+            {
+                AppLog.Warn($"Windows 11 虚拟摄像头启动异常: {ex.Message}");
+            }
+
+            return false;
+        }
+    }
+
+    private void StopMfVcam()
+    {
+        MfVirtualCameraSession? session = _mfVcam;
+        if (session == null)
+        {
+            return;
+        }
+
+        try
+        {
+            bool wasRunning = session.IsRunning;
+            session.Stop();
+            if (wasRunning)
+            {
+                AppLog.Info("Windows 11 虚拟摄像头已停止");
+            }
+
+            if (!string.IsNullOrEmpty(session.LastError))
+            {
+                _mfVcamError = session.LastError;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"停止 Windows 11 虚拟摄像头异常: {ex.Message}");
+        }
+    }
+
+    /// <summary>注册 Windows 11 Media Foundation 虚拟摄像头媒体源（UAC），成功后若输出开启则立即启动。</summary>
+    public async Task<SoftcamOperationResult> RegisterMfVcamAsync()
+    {
+        AppLog.Info("正在请求管理员权限注册 Windows 11 虚拟摄像头媒体源...");
+        SoftcamOperationResult result = await Task.Run(() => MfVirtualCameraRegistration.Register()).ConfigureAwait(false);
+        if (result.Success)
+        {
+            AppLog.Info($"Windows 11 虚拟摄像头注册: {result.Message}");
+        }
+        else
+        {
+            AppLog.Warn($"Windows 11 虚拟摄像头注册未完成: {result.Message}");
+        }
+
+        RefreshMfVcamRegistration();
+        if (result.Success)
+        {
+            if (!Settings.VirtualCameraEnabled)
+            {
+                SetVirtualCameraEnabled(true);
+            }
+            else
+            {
+                PostWork(() =>
+                {
+                    TryStartMfVcam(log: true);
+                    RaiseStateChanged();
+                });
+            }
+        }
+
+        RaiseStateChanged();
+        return result;
+    }
+
+    /// <summary>停止并移除 Windows 11 虚拟摄像头注册（UAC）。</summary>
+    public async Task<SoftcamOperationResult> UnregisterMfVcamAsync()
+    {
+        StopMfVcam();
+        RaiseStateChanged();
+        AppLog.Info("正在请求管理员权限移除 Windows 11 虚拟摄像头注册...");
+        SoftcamOperationResult result = await Task.Run(() => MfVirtualCameraRegistration.Unregister()).ConfigureAwait(false);
+        if (result.Success)
+        {
+            AppLog.Info($"Windows 11 虚拟摄像头注销: {result.Message}");
+        }
+        else
+        {
+            AppLog.Warn($"Windows 11 虚拟摄像头注销未完成: {result.Message}");
+        }
+
+        RefreshMfVcamRegistration();
+        RaiseStateChanged();
+        return result;
+    }
+
+    public async Task<SoftcamOperationResult> RegisterSoftcamAsync()
+    {
+        AppLog.Info("正在请求管理员权限注册 softcam 虚拟摄像头驱动...");
+        SoftcamOperationResult result = await Task.Run(() => SoftcamRegistration.Register()).ConfigureAwait(false);
+        if (result.Success)
+        {
+            AppLog.Info($"softcam 注册: {result.Message}");
+        }
+        else
+        {
+            AppLog.Warn($"softcam 注册未完成: {result.Message}");
+        }
+
+        RefreshVcamLibStatus();
+        if (result.Success && !Settings.VirtualCameraEnabled)
+        {
+            // 注册成功后默认开启虚拟摄像头输出，避免“注册了但没喂帧”的困惑
+            SetVirtualCameraEnabled(true);
+        }
+
+        RaiseStateChanged();
+        return result;
+    }
+
+    /// <summary>画面手动旋转附加角度（叠加在手机上报的 rotation 元数据上）。</summary>
+    public int VideoRotationOffset => Settings.VideoRotationOffset;
+
+    /// <summary>点击旋转：顺时针附加 90°（0→90→180→270→0），同时作用于预览与虚拟摄像头输出。</summary>
+    public void RotateVideoClockwise()
+    {
+        Settings.VideoRotationOffset = ((Settings.VideoRotationOffset + 90) % 360 + 360) % 360;
+        SaveSettings();
+        AppLog.Info($"画面手动旋转: 附加 {Settings.VideoRotationOffset}°（叠加手机上报角度）");
+        RaiseStateChanged();
+    }
+
+    public async Task<SoftcamOperationResult> UnregisterSoftcamAsync()
+    {
+        AppLog.Info("正在请求管理员权限注销 softcam 虚拟摄像头驱动...");
+        SoftcamOperationResult result = await Task.Run(() => SoftcamRegistration.Unregister()).ConfigureAwait(false);
+        if (result.Success)
+        {
+            AppLog.Info($"softcam 注销: {result.Message}");
+        }
+        else
+        {
+            AppLog.Warn($"softcam 注销未完成: {result.Message}");
+        }
+
+        RefreshVcamLibStatus();
+        RaiseStateChanged();
+        return result;
+    }
+
+    public void SetVirtualCameraEnabled(bool enabled)
+    {
+        Settings.VirtualCameraEnabled = enabled;
+        SaveSettings();
+        if (!enabled)
+        {
+            PostWork(() =>
+            {
+                try
+                {
+                    _vcam?.Close();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"关闭虚拟摄像头异常: {ex.Message}");
+                }
+
+                StopMfVcam();
+
+                lock (_vcamSync)
+                {
+                    _vcamFramesSent = 0;
+                    _vcamError = string.Empty;
+                }
+
+                RaiseStateChanged();
+            });
+        }
+        else if (MfVcamSupported && MfVcamRegistered)
+        {
+            PostWork(() =>
+            {
+                TryStartMfVcam(log: true);
+                RaiseStateChanged();
+            });
+        }
+
+        AppLog.Info($"虚拟摄像头输出: {(enabled ? "已开启" : "已关闭")}");
+        RaiseStateChanged();
+    }
+
+    /// <summary>每 ~400ms 检查 Windows 系统音量，变化时通过 CONTROL set_speaker_volume 同步到手机。</summary>
+    private void PollVolumeSync()
+    {
+        try
+        {
+            Session? session = _session;
+            if (session == null || session.IsClosed)
+            {
+                _lastSyncedVolume = -1;
+                return;
+            }
+
+            long nowTick = Environment.TickCount64;
+
+            // 电脑状态（CPU / 内存 / 运行时长）每秒上报一次，供手机仪表盘“PC 监控”与趋势图显示
+            if (nowTick - _lastPcStatsTick >= 1000)
+            {
+                _lastPcStatsTick = nowTick;
+                PcStatsSnapshot pc = _pcStats.Sample();
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "pc_stats",
+                    CpuPercent = pc.CpuPercent,
+                    MemUsedMb = pc.MemUsedMb,
+                    MemTotalMb = pc.MemTotalMb,
+                    UptimeSec = pc.UptimeSec,
+                    NetDownKbps = pc.NetDownKbps,
+                    NetUpKbps = pc.NetUpKbps,
+                    DiskFreeGb = pc.DiskFreeGb,
+                    DiskTotalGb = pc.DiskTotalGb,
+                    CpuFreqMhz = pc.CpuFreqMhz,
+                    CpuLogical = pc.CpuLogical,
+                    PcName = pc.PcName,
+                    OsCaption = pc.OsCaption,
+                    GpuPercent = pc.GpuPercent,
+                    DiskActivePercent = pc.DiskActivePercent,
+                    DiskReadKbps = pc.DiskReadKbps,
+                    DiskWriteKbps = pc.DiskWriteKbps,
+                    ActiveNicName = pc.ActiveNicName,
+                    MemCommitMb = pc.MemCommitMb,
+                    MemCommitLimitMb = pc.MemCommitLimitMb,
+                    StatsSource = pc.StatsSource,
+                });
+
+                // 多链路实时分流状态（真实速率、排队、丢帧）→ 手机端 UI
+                _scheduler.SendControlJson(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    command = "link_status",
+                    links = _scheduler.GetLinkSnapshots(),
+                    channels = _scheduler.GetChannelSnapshots(),
+                    audio_priority = _scheduler.Plan.AudioPriority,
+                }));
+            }
+
+            if (!session.GetChannelState(StreamChannel.Speaker).IsOn)
+            {
+                _lastSyncedVolume = -1;
+                return;
+            }
+
+            double volume = ReadDefaultRenderVolume();
+            if (volume < 0)
+            {
+                return;
+            }
+
+            if (_lastSyncedVolume < 0 || Math.Abs(volume - _lastSyncedVolume) >= 0.02)
+            {
+                _lastSyncedVolume = volume;
+                bool sent = _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "set_speaker_volume",
+                    Volume = Math.Round(Math.Clamp(volume, 0.0, 1.0), 3),
+                });
+                if (sent)
+                {
+                    AppLog.Info($"音量同步: 电脑系统音量 {volume * 100:0}% → 手机扬声器");
+                }
+            }
+
+            // 系统媒体会话（曲名/艺术家/进度/时长），每 ~800ms 查询一次
+            if (nowTick - _lastMediaQueryTick >= 800)
+            {
+                _lastMediaQueryTick = nowTick;
+                _lastMedia = _mediaSession.Query();
+                _lastMediaAtTick = nowTick;
+            }
+
+            // 两份副本：WinRT 返回的是不可变对象，交给另一个线程序列化前先取出字段
+            WindowsMediaSession.MediaSessionInfo mi = _lastMedia;
+            long posMs = mi.PositionMs;
+            if (mi.HasSession && mi.IsPlaying)
+            {
+                posMs += Math.Max(0, nowTick - _lastMediaAtTick);
+                if (mi.DurationMs > 0 && posMs > mi.DurationMs)
+                {
+                    posMs = mi.DurationMs;
+                }
+            }
+
+            // 供手机“音乐播放器”模块显示电脑播放状态、曲目、进度、音量与实时电平（每 ~400ms 一次）
+            SystemAudioLoopback? loopback = _loopback;
+            double level = loopback != null ? Math.Clamp(loopback.Level, 0.0, 1.0) : 0;
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "media_state",
+                Volume = Math.Round(Math.Clamp(volume, 0.0, 1.0), 3),
+                Level = Math.Round(level, 4),
+                Playing = mi.IsPlaying || level > 0.01,
+                Title = mi.Title,
+                Artist = mi.Artist,
+                PositionMs = posMs,
+                DurationMs = mi.DurationMs,
+                HasSession = mi.HasSession,
+            });
+        }
+        catch (Exception ex)
+        {
+            LogThrottled(ref _lastVolumeErrLogTick, $"音量同步异常: {ex.Message}");
+        }
+    }
+
+    /// <summary>键盘音量键映射事件：系统音量键立即同步手机；自定义组合键直接调整电脑音量。</summary>
+    private void OnKeyboardVolumeKey(string key, bool swallow)
+    {
+        if (swallow)
+        {
+            double cur = ReadDefaultRenderVolume();
+            if (cur < 0) cur = 0;
+            double next = key switch
+            {
+                "up" => Math.Clamp(cur + 0.05, 0, 1),
+                "down" => Math.Clamp(cur - 0.05, 0, 1),
+                "mute" => 0,
+                _ => cur,
+            };
+            if (WindowsMediaController.SetMasterVolume(next))
+            {
+                AppLog.Info($"键盘映射 {key} → 电脑音量 {next * 100:0}%");
+            }
+        }
+
+        _lastSyncedVolume = -1;
+        PollVolumeSync();
+    }
+
+    /// <summary>读取 Windows 默认播放设备的系统音量（0..1）；失败返回 -1。</summary>
+    private static double ReadDefaultRenderVolume()
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using MMDevice device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            return Math.Clamp(device.AudioEndpointVolume.MasterVolumeLevelScalar, 0.0, 1.0);
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    /// <summary>刷新连接：断开当前会话、重启 TCP 监听与 UDP 发现（掉线/监听失败后一键恢复，手机端会自动重连）。</summary>
+    public async Task<bool> RestartServerAsync()
+    {
+        AppLog.Info("刷新连接：断开当前会话并重新启动监听...");
+        try
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"刷新时断开旧会话异常: {ex.Message}");
+        }
+
+        try
+        {
+            if (_responder != null)
+            {
+                await _responder.StopAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"刷新时停止发现响应器异常: {ex.Message}");
+        }
+
+        try
+        {
+            if (_server != null)
+            {
+                await _server.StopAsync().ConfigureAwait(false);
+                await _server.StartAsync().ConfigureAwait(false);
+            }
+
+            ServerErrorText = string.Empty;
+            if (_responder != null && _server != null && _server.IsRunning)
+            {
+                await _responder.StartAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            ServerErrorText = $"重新监听失败（端口 {Settings.Port}）: {ex.Message}";
+            AppLog.Error(ServerErrorText);
+            RaiseStateChanged();
+            return false;
+        }
+
+        AppLog.Info($"监听已恢复: 0.0.0.0:{(_server?.BoundPort ?? Settings.Port)}，等待手机重新连接");
+        RaiseStateChanged();
+        return true;
+    }
+
+    /// <summary>重新枚举 Render 设备，并判断是否存在 CABLE Input / 指定设备。</summary>
+    public void RefreshAudioDevices(bool log = false)
+    {
+        IReadOnlyList<AudioDeviceInfo> devices = VirtualMicOutput.EnumerateRenderDevices();
+        lock (_renderDevicesLock)
+        {
+            _renderDevices.Clear();
+            _renderDevices.AddRange(devices);
+        }
+
+        string target = (Settings.VirtualMicDevice ?? string.Empty).Trim();
+        AudioDeviceInfo? matched = null;
+        if (target.Length > 0)
+        {
+            matched = devices.FirstOrDefault(d =>
+                string.Equals(d.FriendlyName, target, StringComparison.OrdinalIgnoreCase) ||
+                d.FriendlyName.Contains(target, StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            AudioDeviceInfo? best = null;
+            int bestScore = int.MaxValue;
+            foreach (AudioDeviceInfo d in devices)
+            {
+                int score = VirtualMicOutput.VirtualCableMatchScore(d.FriendlyName);
+                if (score >= 0 && score < bestScore)
+                {
+                    best = d;
+                    bestScore = score;
+                }
+            }
+
+            matched = best;
+        }
+
+        _vmicDeviceDetected = matched != null;
+        _vmicDetectedName = matched?.FriendlyName ?? string.Empty;
+
+        if (log)
+        {
+            if (_vmicDeviceDetected)
+            {
+                AppLog.Info($"虚拟麦克风：检测到输出设备 \"{_vmicDetectedName}\"");
+            }
+            else
+            {
+                AppLog.Warn(target.Length > 0
+                    ? $"虚拟麦克风：未找到指定输出设备 \"{target}\"（未输出）"
+                    : "虚拟麦克风：未检测到 VB-CABLE（CABLE Input / VB-Audio Virtual Cable，未安装）");
+            }
+        }
+    }
+
+    public IReadOnlyList<AudioDeviceInfo> GetRenderDevices()
+    {
+        lock (_renderDevicesLock)
+        {
+            return _renderDevices.ToList();
+        }
+    }
+
+    /// <summary>切换虚拟麦克风输出目标设备（""=自动匹配 CABLE Input）。</summary>
+    public void RefreshVirtualMicDevice(string? deviceName)
+    {
+        string target = (deviceName ?? string.Empty).Trim();
+        Settings.VirtualMicDevice = target;
+        SaveSettings();
+        RefreshAudioDevices(log: true);
+        PostWork(() =>
+        {
+            if (_vmic == null)
+            {
+                return;
+            }
+
+            bool wasActive = _vmic.IsActive;
+            bool micOn = IsConnected && _session!.GetChannelState(StreamChannel.Microphone).IsOn;
+            if (wasActive)
+            {
+                try
+                {
+                    _vmic.Stop();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"停止虚拟麦克风异常: {ex.Message}");
+                }
+            }
+
+            if (micOn)
+            {
+                bool ok = _vmic.Start(target);
+                if (ok)
+                {
+                    AppLog.Info($"虚拟麦克风输出已切换到: {_vmic.StatusText}");
+                }
+                else
+                {
+                    AppLog.Warn($"虚拟麦克风输出未启动: {_vmic.StatusText}");
+                }
+
+                if (ok)
+                {
+                    _vmicDeviceDetected = true;
+                    _vmicDetectedName = _vmic.DeviceName;
+                }
+            }
+
+            RaiseStateChanged();
+        });
+        RaiseStateChanged();
+    }
+
+    // ------------------------------------------------------------------
+    // 预览 / 性能 / 列表
+    // ------------------------------------------------------------------
+
+    public bool HasPreview
+    {
+        get
+        {
+            lock (_previewLock)
+            {
+                return _previewBgra != null;
+            }
+        }
+    }
+
+    /// <summary>获取比 sinceVersion 更新的预览帧（无新帧或当前无预览返回 false）。</summary>
+    public bool TryGetPreview(out PreviewFrame frame, long sinceVersion = -1)
+    {
+        lock (_previewLock)
+        {
+            if (_previewBgra == null || _previewVersion == sinceVersion)
+            {
+                frame = null!;
+                return false;
+            }
+
+            frame = new PreviewFrame
+            {
+                Bgra32 = _previewBgra,
+                Width = _previewWidth,
+                Height = _previewHeight,
+                Version = _previewVersion,
+            };
+            return true;
+        }
+    }
+
+    private void ClearPreview()
+    {
+        lock (_previewLock)
+        {
+            _previewBgra = null;
+            _previewWidth = 0;
+            _previewHeight = 0;
+            _previewVersion++;
+        }
+    }
+
+    /// <summary>真实进程性能采样（CPU% / 工作集 MB），每次调用返回自上次调用以来的 CPU 使用率。</summary>
+    public (double CpuPercent, double WorkingSetMb) SampleProcessPerformance()
+    {
+        try
+        {
+            Process proc = _selfProcess ??= Process.GetCurrentProcess();
+            proc.Refresh();
+            long now = Stopwatch.GetTimestamp();
+            TimeSpan cpu = proc.TotalProcessorTime;
+            if (_lastProcTick != 0)
+            {
+                double elapsedSec = (now - _lastProcTick) / (double)Stopwatch.Frequency;
+                if (elapsedSec > 0.05)
+                {
+                    double deltaCpu = (cpu - _lastProcCpu).TotalSeconds;
+                    _lastCpuPercent = Math.Clamp(deltaCpu / elapsedSec / Math.Max(1, Environment.ProcessorCount) * 100.0, 0, 100);
+                }
+            }
+
+            _lastProcCpu = cpu;
+            _lastProcTick = now;
+            double memMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+            return (Math.Round(_lastCpuPercent, 1), Math.Round(memMb, 1));
+        }
+        catch
+        {
+            return (_lastCpuPercent, 0);
+        }
+    }
+
+    public IReadOnlyList<DiscoveredDevice> GetRecentProbeDevices()
+    {
+        try
+        {
+            return _responder?.GetRecentDevices() ?? Array.Empty<DiscoveredDevice>();
+        }
+        catch
+        {
+            return Array.Empty<DiscoveredDevice>();
+        }
+    }
+
+    public IReadOnlyList<DeviceRecord> GetHistory() => _history.GetAll();
+
+    public void RefreshNetworkInfo()
+    {
+        _primaryIp = LocalNetwork.GetPrimaryAddress();
+        _localIps = LocalNetwork.GetIPv4Addresses();
+    }
+
+    // ------------------------------------------------------------------
+    // 媒体管线（接收线程 → 工作线程/视频解码线程）
+    // ------------------------------------------------------------------
+
+    private void OnVideoFrameReceived(Session session, Frame frame)
+    {
+        lock (_pendingLock)
+        {
+            // 只保留最新一帧，解码跟不上时丢弃旧帧以保持低延迟
+            _pendingJpeg = frame.Payload;
+        }
+
+        if (_videoSignal.CurrentCount == 0)
+        {
+            try
+            {
+                _videoSignal.Release();
+            }
+            catch (SemaphoreFullException)
+            {
+                // ignore
+            }
+        }
+    }
+
+    private void OnMicrophoneFrameReceived(Session session, Frame frame)
+    {
+        byte[] pcm = frame.Payload;
+        double rms = PcmConvert.ComputeRms(pcm);
+        lock (_levelLock)
+        {
+            double elapsed = (Stopwatch.GetTimestamp() - _micLevelTick) / (double)Stopwatch.Frequency;
+            double decayed = _micLevel * Math.Exp(-elapsed / 0.35);
+            _micLevel = Math.Clamp(0.55 * decayed + 0.45 * rms, 0, 1);
+            _micLevelTick = Stopwatch.GetTimestamp();
+        }
+
+        VirtualMicOutput? vmic = _vmic;
+        if (vmic != null && vmic.IsActive)
+        {
+            int sampleRate = session.GetChannelState(StreamChannel.Microphone).Audio?.SampleRate ?? Settings.MicSampleRate;
+            vmic.WritePcm(pcm, sampleRate, 1);
+        }
+    }
+
+    private void OnLoopbackChunkReady(AudioChunk chunk)
+    {
+        Session? session = _session;
+        if (session == null || session.IsClosed)
+        {
+            return;
+        }
+
+        _scheduler.SendAudioFrame(StreamChannel.Speaker, chunk.Data, chunk.TimestampUs);
+    }
+
+    private void OnChannelChanged(Session session, StreamChannel channel, ChannelState state, bool fromRemote)
+    {
+        // 多链路并行时，通道状态以主会话为准，避免每条链路重复触发设备启停。
+        if (!ReferenceEquals(_session, session)) return;
+        string source = fromRemote ? "对端请求" : "本地切换";
+        AppLog.Info($"[{source}] 通道 {channel.ToProtocolName()} -> {(state.IsOn ? "on" : "off")} {state.DescribeConfig()}");
+        PostWork(() => ApplyChannelState(session, channel, state));
+        RaiseStateChanged();
+    }
+
+    private void ApplyChannelState(Session session, StreamChannel channel, ChannelState state)
+    {
+        if (!ReferenceEquals(_session, session) || session.IsClosed)
+        {
+            StopAllDevices();
+            return;
+        }
+
+        switch (channel)
+        {
+            case StreamChannel.Video:
+                lock (_pendingLock)
+                {
+                    _pendingJpeg = null;
+                }
+
+                ClearPreview();
+                try
+                {
+                    _vcam?.Close();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"关闭虚拟摄像头异常: {ex.Message}");
+                }
+
+                lock (_vcamSync)
+                {
+                    _vcamFramesSent = 0;
+                    _vcamError = string.Empty;
+                }
+
+                break;
+            case StreamChannel.Microphone:
+                if (state.IsOn)
+                {
+                    if (_vmic != null)
+                    {
+                        bool ok = _vmic.Start(Settings.VirtualMicDevice);
+                        if (ok)
+                        {
+                            _vmicDeviceDetected = true;
+                            _vmicDetectedName = _vmic.DeviceName;
+                            AppLog.Info($"虚拟麦克风输出已启动: {_vmic.StatusText}");
+                        }
+                        else
+                        {
+                            AppLog.Warn($"虚拟麦克风未输出: {_vmic.StatusText}（继续接收音频并统计，但不会输出）");
+                        }
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        _vmic?.Stop();
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn($"停止虚拟麦克风异常: {ex.Message}");
+                    }
+
+                    lock (_levelLock)
+                    {
+                        _micLevel = 0;
+                        _micLevelTick = Stopwatch.GetTimestamp();
+                    }
+                }
+
+                break;
+            case StreamChannel.Speaker:
+                if (state.IsOn)
+                {
+                    _loopback ??= new SystemAudioLoopback();
+                    _loopback.ChunkReady -= OnLoopbackChunkReady;
+                    _loopback.ChunkReady += OnLoopbackChunkReady;
+                    _loopback.EchoCanceller = _echoCanceller;
+                    _lastSyncedVolume = -1;
+                    int rate = state.Audio?.SampleRate ?? Settings.SpeakerSampleRate;
+                    int channels = state.Audio?.Channels ?? 2;
+                    bool started = _loopback.Start(rate, channels);
+                    if (started)
+                    {
+                        // 默认输出是 VB-CABLE 时，回环里会混入写入 CABLE Input 的手机麦克风 → 启用 NLMS 回声消除
+                        bool vbCapture = VirtualMicOutput.VirtualCableMatchScore(_loopback.CaptureDeviceName) >= 0;
+                        _echoCanceller.Reset();
+                        _echoCanceller.Enabled = vbCapture;
+                        AppLog.Info($"WASAPI 回环捕获已启动: {_loopback.StatusText}");
+                        if (vbCapture)
+                        {
+                            AppLog.Warn("检测到 Windows 默认输出为 VB-CABLE（CABLE Input）：已启用软件回声消除，手机麦克风不会被回传；如可在“声音设置”把默认输出改为扬声器/耳机，效果更佳");
+                        }
+                    }
+                    else
+                    {
+                        AppLog.Warn($"WASAPI 回环捕获启动失败: {_loopback.StatusText}");
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        _loopback?.Stop();
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn($"停止 WASAPI 回环异常: {ex.Message}");
+                    }
+                }
+
+                break;
+        }
+
+        RaiseStateChanged();
+    }
+
+    private async Task VideoWorkerAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await _videoSignal.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            byte[]? jpeg;
+            lock (_pendingLock)
+            {
+                jpeg = _pendingJpeg;
+                _pendingJpeg = null;
+            }
+
+            if (jpeg == null)
+            {
+                continue;
+            }
+
+            Session? session = _session;
+            if (session == null || session.IsClosed)
+            {
+                continue;
+            }
+
+            ChannelState videoState = session.GetChannelState(StreamChannel.Video);
+            if (!videoState.IsOn)
+            {
+                continue;
+            }
+
+            int rotation = (((videoState.Video?.Rotation ?? 0) + Settings.VideoRotationOffset) % 360 + 360) % 360;
+            bool mirror = videoState.Video?.Mirror ?? false;
+            if (!JpegFrameDecoder.TryDecodeToDisplay(jpeg, rotation, mirror, out DecodedFrame decoded, out string? decodeError))
+            {
+                LogThrottled(ref _lastDecodeErrLogTick, $"视频帧解码失败: {decodeError}");
+                continue;
+            }
+
+            lock (_previewLock)
+            {
+                _previewBgra = decoded.Bgra32;
+                _previewWidth = decoded.Width;
+                _previewHeight = decoded.Height;
+                _previewVersion++;
+            }
+
+            // ---- Windows 11 Media Foundation 虚拟摄像头：转换为 1280x720 NV12 并广播给媒体源 DLL ----
+            Nv12FrameServer? frameServer = _nv12Server;
+            if (Settings.VirtualCameraEnabled && frameServer is { IsRunning: true } && frameServer.ClientCount > 0 && _mfVcam is { IsRunning: true })
+            {
+                long nowTick = Environment.TickCount64;
+                if (nowTick - Interlocked.Read(ref _lastNv12PublishTick) >= 32)
+                {
+                    Interlocked.Exchange(ref _lastNv12PublishTick, nowTick);
+                    try
+                    {
+                        byte[] nv12 = Nv12FrameConverter.FitBgra32(decoded.Bgra32, decoded.Width, decoded.Height);
+                        frameServer.Publish(nv12);
+                    }
+                    catch (Exception ex)
+                    {
+                        LogThrottled(ref _lastVcamErrLogTick, $"Windows 11 虚拟摄像头 NV12 转换/广播失败: {ex.Message}");
+                    }
+                }
+            }
+
+            SoftcamVirtualCamera? vcam = _vcam;
+            if (Settings.VirtualCameraEnabled && vcam != null && VcamLibLoaded)
+            {
+                try
+                {
+                    if (!vcam.IsOpen || vcam.SourceWidth != decoded.Width || vcam.SourceHeight != decoded.Height)
+                    {
+                        bool wasOpen = vcam.IsOpen;
+                        string oldDesc = vcam.OutputDescription;
+                        if (!vcam.Open(decoded.Width, decoded.Height))
+                        {
+                            lock (_vcamSync)
+                            {
+                                _vcamError = vcam.LastError;
+                            }
+
+                            LogThrottled(ref _lastVcamErrLogTick, $"打开 softcam 虚拟摄像头失败: {vcam.LastError}");
+                            continue;
+                        }
+
+                        // 旋转/分辨率变化导致输出尺寸改变时，需要重新创建 softcam 实例
+                        AppLog.Info(wasOpen
+                            ? $"softcam 虚拟摄像头输出尺寸切换: {oldDesc} -> {vcam.OutputDescription}"
+                            : $"softcam 虚拟摄像头已开启: {vcam.OutputDescription}");
+                    }
+
+                    if (vcam.SendFrame(decoded.Bgra32, decoded.Width, decoded.Height))
+                    {
+                        Interlocked.Increment(ref _vcamFramesSent);
+                    }
+                    else
+                    {
+                        lock (_vcamSync)
+                        {
+                            _vcamError = vcam.LastError;
+                        }
+
+                        LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧失败: {vcam.LastError}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lock (_vcamSync)
+                    {
+                        _vcamError = ex.Message;
+                    }
+
+                    LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧异常: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    private void PostWork(Action work)
+    {
+        _workChannel.Writer.TryWrite(work);
+    }
+
+    private async Task WorkLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (Action work in _workChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                try
+                {
+                    work();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("后台任务执行异常", ex);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 正常退出
+        }
+    }
+
+    private static void LogThrottled(ref long lastTick, string message)
+    {
+        long now = Environment.TickCount64;
+        long last = Volatile.Read(ref lastTick);
+        if (now - last < 2000 || Interlocked.CompareExchange(ref lastTick, now, last) != last)
+        {
+            return;
+        }
+
+        AppLog.Warn(message);
+    }
+
+    private void RaiseStateChanged()
+    {
+        try
+        {
+            StateChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"StateChanged 订阅者异常: {ex.Message}");
+        }
+    }
+
+    private void RaiseDevicesChanged()
+    {
+        try
+        {
+            DevicesChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"DevicesChanged 订阅者异常: {ex.Message}");
+        }
+    }
+}
