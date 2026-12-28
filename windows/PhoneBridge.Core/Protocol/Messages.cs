@@ -99,6 +99,8 @@ public sealed class ClientCapabilities
     public List<string> Video { get; set; } = new() { "mjpeg" };
     public bool Mic { get; set; } = true;
     public bool Speaker { get; set; } = true;
+    /// <summary>是否支持蓝牙链路 Opus 音频压缩（Concentus）。</summary>
+    public bool OpusAudio { get; set; } = true;
 }
 
 /// <summary>HELLO / HELLO_ACK 中的三通道初始配置集合（video / mic / speaker）。</summary>
@@ -149,6 +151,8 @@ public sealed class HelloAckMessage
     public StreamConfigSet? Config { get; set; }
     /// <summary>服务端识别到的本会话链路类型：wifi / usb / bt。</summary>
     public string? Link { get; set; }
+    /// <summary>服务端声明支持 Opus 蓝牙音频压缩（仅双方均支持且链路为 bt 时启用）。</summary>
+    public bool? OpusAudio { get; set; }
 }
 
 /// <summary>STREAM_STATE（type=0x12）。config 为通道相关的 JSON 对象。</summary>

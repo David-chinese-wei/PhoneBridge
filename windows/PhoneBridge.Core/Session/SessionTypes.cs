@@ -151,7 +151,7 @@ public sealed class ServerOptions
             OsVersion = osVersion,
             AppVersion = AppVersion,
             Pin = pin ?? string.Empty,
-            Capabilities = new ClientCapabilities { Video = new List<string> { "mjpeg" }, Mic = true, Speaker = true },
+            Capabilities = new ClientCapabilities { Video = new List<string> { "h264", "mjpeg" }, Mic = true, Speaker = true },
             Config = BuildConfigSet(),
         };
     }

@@ -24,6 +24,9 @@ public class CameraController {
     public interface Listener {
         void onFrame(byte[] jpeg, long timestampUs);
 
+        default void onH264Frame(byte[] h264, long timestampUs, boolean keyframe) {
+        }
+
         /** 采集端丢弃了一帧（节流或编码积压），用于真实丢帧统计。 */
         void onFrameDropped();
 
@@ -175,6 +178,16 @@ public class CameraController {
             }
 
             @Override
+            public void onH264Frame(byte[] h264, long timestampUs, boolean keyframe) {
+                Listener l;
+                synchronized (lock) {
+                    if (gen != generation) return;
+                    l = listener;
+                }
+                if (l != null) l.onH264Frame(h264, timestampUs, keyframe);
+            }
+
+            @Override
             public void onFrameDropped() {
                 Listener l;
                 synchronized (lock) {
@@ -322,6 +335,13 @@ public class CameraController {
             }
             stopCurrentStreamer();
         }
+    }
+
+    public void requestKeyFrame() {
+        Camera1Streamer s1 = cam1;
+        Camera2Streamer s2 = cam2;
+        if (s1 != null) s1.requestKeyFrame();
+        if (s2 != null) s2.requestKeyFrame();
     }
 
     /** 切换前后摄像头；若正在运行则重启采集。返回切换后的朝向（front/back）。 */

@@ -22,3 +22,7 @@ pb_dump_frame.flag
 android/keystore/
 dist/
 docs/test-reports/
+
+# Large third-party Windows build dependencies (distributed via Release asset, see scripts/fetch-third-party.ps1)
+third-party/ffmpeg-win-x64/*.dll
+third-party/platform-tools-win/

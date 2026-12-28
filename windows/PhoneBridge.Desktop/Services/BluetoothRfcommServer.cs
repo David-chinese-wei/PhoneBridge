@@ -72,9 +72,20 @@ public sealed class BluetoothRfcommServer : IDisposable
             _provider = await RfcommServiceProvider.CreateAsync(RfcommServiceId.FromUuid(ServiceUuid));
             _listener = new StreamSocketListener();
             _listener.ConnectionReceived += OnConnectionReceived;
-            await _listener.BindServiceNameAsync(
-                _provider.ServiceId.AsString(),
-                SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication);
+            try
+            {
+                // 优先要求配对加密，避免未配对设备半路接入导致握手失败
+                await _listener.BindServiceNameAsync(
+                    _provider.ServiceId.AsString(),
+                    SocketProtectionLevel.BluetoothEncryptionWithAuthentication);
+            }
+            catch (Exception)
+            {
+                // 部分旧适配器/系统不支持认证保护，回退到允许空认证
+                await _listener.BindServiceNameAsync(
+                    _provider.ServiceId.AsString(),
+                    SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication);
+            }
             _provider.StartAdvertising(_listener);
             IsRunning = true;
             LastError = string.Empty;
@@ -95,26 +106,30 @@ public sealed class BluetoothRfcommServer : IDisposable
 
     private async void OnConnectionReceived(StreamSocketListener sender, StreamSocketListenerConnectionReceivedEventArgs args)
     {
+        StreamSocket socket = args.Socket;
+        Stream? stream = null;
         try
         {
-            string remote = "bt:" + (args.Socket.Information.RemoteAddress?.ToString() ?? "unknown");
-            Stream stream = new DuplexStream(
-                args.Socket.InputStream.AsStreamForRead(),
-                args.Socket.OutputStream.AsStreamForWrite());
+            string remote = "bt:" + (socket.Information.RemoteAddress?.ToString() ?? "unknown");
+            stream = new DuplexStream(
+                socket.InputStream.AsStreamForRead(),
+                socket.OutputStream.AsStreamForWrite());
             AppLog.Info($"蓝牙 RFCOMM 接入: {remote}");
             Func<Stream, string, string, Task>? handler = OnConnection;
             if (handler != null)
             {
                 await handler(stream, remote, LinkKinds.Bt);
             }
-            else
-            {
-                stream.Dispose();
-            }
         }
         catch (Exception ex)
         {
             AppLog.Warn($"蓝牙连接处理失败: {ex.Message}");
+        }
+        finally
+        {
+            // 异常或没有处理器时释放底层 RFCOMM 套接字，避免蓝牙通道泄漏后无法再次连接
+            try { stream?.Dispose(); } catch { }
+            try { socket.Dispose(); } catch { }
         }
     }
 

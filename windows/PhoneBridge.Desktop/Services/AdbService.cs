@@ -55,6 +55,17 @@ public sealed class AdbService
 
     public static string? ResolveAdbPath(string? configured)
     {
+        // 优先使用安装包内置的官方 platform-tools\adb.exe（无需用户预装 Android SDK）
+        try
+        {
+            string bundled = Path.Combine(AppContext.BaseDirectory, "platform-tools", "adb.exe");
+            if (File.Exists(bundled)) return bundled;
+        }
+        catch
+        {
+            // ignore
+        }
+
         if (!string.IsNullOrWhiteSpace(configured))
         {
             try

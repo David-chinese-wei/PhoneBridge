@@ -27,6 +27,7 @@ public class MicStreamer {
     private Thread thread;
     private int sampleRate;
     private int frameBytes;
+    private long wallClockOffsetUs = System.currentTimeMillis() * 1000L - System.nanoTime() / 1000L;
     private volatile Callback cb;
     private AcousticEchoCanceler aec;
     private NoiseSuppressor noiseSuppressor;
@@ -51,85 +52,79 @@ public class MicStreamer {
     public boolean start(int rate, Callback callback) {
         stop();
         this.cb = callback;
-        int minBuf;
-        try {
-            minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        } catch (Throwable t) {
-            minBuf = -1;
-        }
-        if (minBuf <= 0) {
-            Log.e(TAG, "不支持的采样率: " + rate + " (minBuf=" + minBuf + ")");
-            if (callback != null) {
-                callback.onError("mic_failed", "不支持的麦克风采样率 " + rate);
-            }
-            return false;
-        }
-        int bytesPerFrame = (rate / 50) * 2; // 20ms 单声道 PCM16
-        int bufSize = Math.max(minBuf, bytesPerFrame * 4);
-        AudioRecord r = null;
-        try {
-            r = new AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, bufSize);
-            if (r.getState() != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "AudioRecord 初始化失败 (state=" + r.getState() + ")");
+        // 优先 VOICE_COMMUNICATION（硬件 AEC/AGC，避免扬声器回采），失败回退 MIC；
+        // 采样率按请求优先，逐个回退，避免部分设备不支持 44.1k/48k 时麦克风完全不可用。
+        int[] rates = { rate, 48000, 44100, 16000 };
+        int[] sources = { MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC };
+        String lastError = "麦克风初始化失败";
+        for (int src : sources) {
+            for (int candidate : rates) {
+                if (candidate <= 0) continue;
+                AudioRecord r = null;
                 try {
-                    r.release();
-                } catch (Throwable ignore) {
-                    // 忽略
+                    int minBuf = AudioRecord.getMinBufferSize(candidate, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT);
+                    if (minBuf <= 0) {
+                        lastError = "不支持的麦克风采样率 " + candidate;
+                        continue;
+                    }
+                    int bytesPerFrame = (candidate / 50) * 2; // 20ms 单声道 PCM16
+                    int bufSize = Math.max(minBuf, bytesPerFrame * 2); // 减小缓冲，降低采集延迟
+                    r = new AudioRecord(src, candidate, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                    if (r.getState() != AudioRecord.STATE_INITIALIZED) {
+                        lastError = "AudioRecord 初始化失败 (state=" + r.getState() + ")";
+                        continue;
+                    }
+                    applyEffects(r.getAudioSessionId(), src == MediaRecorder.AudioSource.VOICE_COMMUNICATION);
+                    r.startRecording();
+                    if (r.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                        lastError = "AudioRecord 启动录音失败";
+                        releaseEffects();
+                        continue;
+                    }
+                    this.record = r;
+                    this.sampleRate = candidate;
+                    this.frameBytes = bytesPerFrame;
+                    this.running = true;
+                    Thread t = new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            readLoop();
+                        }
+                    }, "mic-streamer");
+                    this.thread = t;
+                    t.start();
+                    Log.i(TAG, "麦克风已启动: " + candidate + "Hz mono, 20ms=" + bytesPerFrame + "B, source="
+                            + (src == MediaRecorder.AudioSource.VOICE_COMMUNICATION ? "VOICE_COMMUNICATION" : "MIC"));
+                    return true;
+                } catch (Throwable t) {
+                    lastError = String.valueOf(t.getMessage());
+                    Log.w(TAG, "麦克风尝试失败 src=" + src + " rate=" + candidate + ": " + t.getMessage());
+                } finally {
+                    if (record != r) {
+                        releaseEffects();
+                        if (r != null) {
+                            try {
+                                r.release();
+                            } catch (Throwable ignore) {
+                                // 忽略
+                            }
+                        }
+                    }
                 }
-                if (callback != null) {
-                    callback.onError("mic_failed", "麦克风初始化失败");
-                }
-                return false;
             }
-            applyEffects(r.getAudioSessionId());
-            r.startRecording();
-            if (r.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                Log.e(TAG, "AudioRecord 启动录音失败");
-                releaseEffects();
-                try {
-                    r.release();
-                } catch (Throwable ignore) {
-                    // 忽略
-                }
-                if (callback != null) {
-                    callback.onError("mic_failed", "麦克风启动失败");
-                }
-                return false;
-            }
-        } catch (Throwable t) {
-            Log.e(TAG, "AudioRecord 异常: " + t);
-            releaseEffects();
-            if (r != null) {
-                try {
-                    r.release();
-                } catch (Throwable ignore) {
-                    // 忽略
-                }
-            }
-            if (callback != null) {
-                callback.onError("mic_failed", String.valueOf(t.getMessage()));
-            }
-            return false;
         }
-        this.record = r;
-        this.sampleRate = rate;
-        this.frameBytes = bytesPerFrame;
-        this.running = true;
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                readLoop();
-            }
-        }, "mic-streamer");
-        this.thread = t;
-        t.start();
-        Log.i(TAG, "麦克风已启动: " + rate + "Hz mono, 20ms=" + bytesPerFrame + "B");
-        return true;
+        releaseEffects();
+        Log.e(TAG, "麦克风所有格式尝试均失败: " + lastError);
+        if (callback != null) {
+            callback.onError("mic_failed", lastError);
+        }
+        return false;
     }
 
-    private void applyEffects(int sessionId) {
-        // 可选音效：仅设备支持时启用，失败忽略
+    private void applyEffects(int sessionId, boolean hardwareAec) {
+        // 可选音效：仅设备支持时启用，失败忽略；VOICE_COMMUNICATION 已有硬件 AEC 时不重复叠加
         try {
             if (enableNs && NoiseSuppressor.isAvailable()) {
                 noiseSuppressor = NoiseSuppressor.create(sessionId);
@@ -141,7 +136,7 @@ public class MicStreamer {
             noiseSuppressor = null;
         }
         try {
-            if (enableAec && AcousticEchoCanceler.isAvailable()) {
+            if (enableAec && !hardwareAec && AcousticEchoCanceler.isAvailable()) {
                 aec = AcousticEchoCanceler.create(sessionId);
                 if (aec != null) {
                     aec.setEnabled(true);
@@ -205,8 +200,8 @@ public class MicStreamer {
             if (!running || off < frame) {
                 break;
             }
-            // 时间戳取该块首采样采集时刻的近似值（读取完成时刻 - 20ms）
-            long tsUs = System.currentTimeMillis() * 1000L - 20000L;
+            // 用单调时钟 + 固定墙钟偏移得到 Unix 微秒时间戳，避免系统时间跳变导致抖动
+            long tsUs = (System.nanoTime() / 1000L) + wallClockOffsetUs - 20000L;
             Callback c = cb;
             if (c != null) {
                 c.onFrame(buf, tsUs);

@@ -152,12 +152,14 @@ public final class Messages {
         }
 
         public VideoConfig copy() {
-            return new VideoConfig(width, height, fps, rotation, mirror);
+            VideoConfig c = new VideoConfig(width, height, fps, rotation, mirror);
+            c.format = this.format == null ? "mjpeg" : this.format;
+            return c;
         }
 
         @Override
         public String toString() {
-            return width + "x" + height + "@" + fps + " rot=" + rotation + " mirror=" + mirror;
+            return width + "x" + height + "@" + fps + " fmt=" + format + " rot=" + rotation + " mirror=" + mirror;
         }
     }
 
@@ -264,13 +266,15 @@ public final class Messages {
         public String model = "";
         public String osVersion = "";
         public int sdk = 0;
-        public String appVersion = "1.0.0";
+        public String appVersion = "1.1.0";
         public String pin = "";
         /** 本连接使用的物理链路：wifi / usb / bt。 */
         public String link = "wifi";
         public List<String> videoFormats = new ArrayList<String>();
         public boolean mic = true;
         public boolean speaker = true;
+        /** 是否支持 Opus 音频压缩（蓝牙链路用，双方协商启用）。 */
+        public boolean opusAudio = true;
         public StreamConfigSet config = new StreamConfigSet();
 
         public Hello() {
@@ -299,6 +303,7 @@ public final class Messages {
             put(caps, "video", arr);
             put(caps, "mic", mic);
             put(caps, "speaker", speaker);
+            put(caps, "opusAudio", opusAudio);
             put(o, "capabilities", caps);
             put(o, "config", config == null ? new StreamConfigSet().toJson() : config.toJson());
             return o;
@@ -333,6 +338,7 @@ public final class Messages {
                 h.videoFormats = list;
                 h.mic = caps.optBoolean("mic", true);
                 h.speaker = caps.optBoolean("speaker", true);
+                h.opusAudio = caps.optBoolean("opusAudio", caps.optBoolean("opus_audio", true));
             }
             JSONObject cfg = optObject(o, "config");
             if (cfg != null) {
@@ -361,6 +367,9 @@ public final class Messages {
         public String sessionId = "";
         public boolean pinRequired = false;
         public long serverTimeMs = 0;
+        /** 服务端声明支持 Opus 蓝牙音频压缩；旧服务端为 false，保持 PCM 兼容。 */
+        public boolean opusAudio = false;
+        public String link = "";
         public StreamConfigSet config = new StreamConfigSet();
 
         public JSONObject toJson() {
@@ -379,6 +388,10 @@ public final class Messages {
             put(o, "sessionId", sessionId == null ? "" : sessionId);
             put(o, "pinRequired", pinRequired);
             put(o, "serverTimeMs", serverTimeMs);
+            put(o, "opusAudio", opusAudio);
+            if (link != null && link.length() > 0) {
+                put(o, "link", link);
+            }
             if (config != null) {
                 put(o, "config", config.toJson());
             }
@@ -399,6 +412,8 @@ public final class Messages {
             a.sessionId = o.optString("sessionId", "");
             a.pinRequired = o.optBoolean("pinRequired", false);
             a.serverTimeMs = o.optLong("serverTimeMs", 0L);
+            a.opusAudio = o.optBoolean("opusAudio", o.optBoolean("opus_audio", false));
+            a.link = o.optString("link", "");
             JSONObject cfg = optObject(o, "config");
             if (cfg != null) {
                 StreamConfigSet set = StreamConfigSet.fromJson(cfg);

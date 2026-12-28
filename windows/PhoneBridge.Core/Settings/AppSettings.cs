@@ -14,6 +14,8 @@ public sealed class AppSettings
     public int VideoWidth { get; set; } = 1280;
     public int VideoHeight { get; set; } = 720;
     public int VideoFps { get; set; } = 30;
+    /// <summary>视频编码：h264（手机 MediaCodec 硬编，默认）或 mjpeg（兼容回退）。</summary>
+    public string VideoFormat { get; set; } = "h264";
     public int MicSampleRate { get; set; } = 44100;
     public int SpeakerSampleRate { get; set; } = 48000;
     public bool VirtualCameraEnabled { get; set; } = true;
@@ -31,7 +33,7 @@ public sealed class AppSettings
         Width = VideoWidth,
         Height = VideoHeight,
         Fps = VideoFps,
-        Format = "mjpeg",
+        Format = VideoFormat ?? "h264",
     };
 
     public AudioConfig ToMicConfig() => new()
@@ -56,7 +58,8 @@ public sealed class AppSettings
         Pin = (Pin ?? string.Empty).Trim();
         if (VideoWidth < 160 || VideoWidth > 3840) VideoWidth = 1280;
         if (VideoHeight < 120 || VideoHeight > 2160) VideoHeight = 720;
-        if (VideoFps != 15 && VideoFps != 24 && VideoFps != 25 && VideoFps != 30) VideoFps = 30;
+        if (VideoFps != 15 && VideoFps != 24 && VideoFps != 25 && VideoFps != 30 && VideoFps != 60) VideoFps = 30;
+        if (!string.Equals(VideoFormat, "mjpeg", StringComparison.OrdinalIgnoreCase)) VideoFormat = "h264";
         if (MicSampleRate != 16000 && MicSampleRate != 44100 && MicSampleRate != 48000) MicSampleRate = 44100;
         if (SpeakerSampleRate != 44100 && SpeakerSampleRate != 48000) SpeakerSampleRate = 48000;
         VideoRotationOffset = ((VideoRotationOffset % 360) + 360) % 360;

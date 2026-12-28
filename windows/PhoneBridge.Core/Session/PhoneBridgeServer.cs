@@ -89,6 +89,9 @@ public sealed class PhoneBridgeServer : IDisposable
     public event Action<Session, string>? SessionEnded;
     public event Action? StateChanged;
 
+    /// <summary>新链路 Run() 前的状态同步来源（返回当前主会话以继承其通道开关/配置）。</summary>
+    public Func<Session, Session?>? SyncSourceProvider { get; set; }
+
     public Task StartAsync()
     {
         if (Interlocked.Exchange(ref _running, 1) != 0)
@@ -330,9 +333,10 @@ public sealed class PhoneBridgeServer : IDisposable
                     return;
                 }
 
-                // 识别链路：优先 HELLO 声明；未声明时本机回环（adb reverse）视为 usb，其余视为 wifi。
+                // 识别链路：优先 HELLO 声明；未声明时本机回环与 USB RNDIS 子网推断为 usb，其余为 wifi。
+                string endpointLink = InferLinkFromEndPoint(remote);
                 string link = forcedLink ?? (string.IsNullOrWhiteSpace(hello.Link)
-                    ? InferLinkFromEndPoint(remote)
+                    ? endpointLink
                     : LinkKinds.Normalize(hello.Link));
 
                 string expectedPin = _options.Pin ?? string.Empty;
@@ -378,8 +382,11 @@ public sealed class PhoneBridgeServer : IDisposable
                     session = new Session(client, stream, isDialer: false, _options, Guid.NewGuid().ToString(), DateTimeOffset.UtcNow, remote)
                     {
                         Link = link,
+                        // 仅蓝牙链路启用 Opus 压缩，且必须双方都声明支持
+                        OpusAudioEnabled = hello.Capabilities.OpusAudio && link == LinkKinds.Bt,
                     };
                     session.ApplyRemoteHello(hello);
+                    session.Link = link; // 始终以服务端识别出的物理链路为准
                     _sessions[link] = session;
                 }
 
@@ -407,6 +414,7 @@ public sealed class PhoneBridgeServer : IDisposable
                     ServerTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     Config = _options.BuildConfigSet(),
                     Link = link,
+                    OpusAudio = session.OpusAudioEnabled,
                 };
 
                 try
@@ -438,6 +446,20 @@ public sealed class PhoneBridgeServer : IDisposable
                 catch (Exception ex)
                 {
                     AppLog.Error("SessionStarted 处理异常", ex);
+                }
+
+                // 新链路接入时继承当前已有会话的通道开关/配置，避免默认 off 把运行中的麦克风/扬声器误关
+                Session? syncSource = SyncSourceProvider?.Invoke(session);
+                if (syncSource == null)
+                {
+                    lock (_gate)
+                    {
+                        syncSource = _sessions.Values.FirstOrDefault(s => !ReferenceEquals(s, session) && !s.IsClosed);
+                    }
+                }
+                if (syncSource != null && !syncSource.IsClosed)
+                {
+                    session.SyncChannelSlotsFrom(syncSource);
                 }
 
                 session.Run();
@@ -498,6 +520,12 @@ public sealed class PhoneBridgeServer : IDisposable
         if (IPAddress.TryParse(host, out IPAddress? ip) && IPAddress.IsLoopback(ip))
         {
             return LinkKinds.Usb;
+        }
+        if (ip != null)
+        {
+            byte[] b = ip.GetAddressBytes();
+            // Android USB 网络共享默认 192.168.42.0/24，Windows ICS 默认 192.168.137.0/24
+            if (b[0] == 192 && b[1] == 168 && (b[2] == 42 || b[2] == 137)) return LinkKinds.Usb;
         }
 
         return LinkKinds.Wifi;

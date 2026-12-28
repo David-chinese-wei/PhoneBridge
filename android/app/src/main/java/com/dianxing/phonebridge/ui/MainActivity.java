@@ -30,6 +30,7 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
@@ -43,11 +44,15 @@ import com.dianxing.phonebridge.net.ChannelScheduler;
 import com.dianxing.phonebridge.net.Discovery;
 import com.dianxing.phonebridge.protocol.Messages;
 import com.dianxing.phonebridge.service.BridgeService;
+import com.dianxing.phonebridge.util.ApkFileProvider;
+import com.dianxing.phonebridge.util.LinkStatusPresenter;
 import com.dianxing.phonebridge.util.Log;
 import com.dianxing.phonebridge.util.Prefs;
+import com.dianxing.phonebridge.util.UpdateChecker;
 
 import org.json.JSONObject;
 
+import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -141,6 +146,18 @@ public class MainActivity extends Activity {
     private Switch swAutoReconnect;
     private TextView tvAboutInfo;
 
+    // 顶栏「关于」+ 在线更新
+    private View btnAboutTop;
+    private TextView tvAboutBadge;
+    private AlertDialog aboutDialog;
+    private TextView tvAboutVersionBadge, tvAboutVersion, tvUpdateStatus, tvUpdateDetail;
+    private LinearLayout progressUpdateBox;
+    private ProgressBar pbDownload;
+    private TextView tvDownloadPct;
+    private TextView btnCheckUpdate, btnDownloadUpdate, btnOpenReleasePage;
+    private UpdateChecker.ReleaseInfo pendingRelease;
+    private boolean updateChecking = false;
+
     // 日志
     private TextView tvLogCount, tvLogs, btnClearLogs;
     private ScrollView logScroll;
@@ -157,7 +174,9 @@ public class MainActivity extends Activity {
     private EditText etBtMac;
     private TextView btnApplyLinks;
     private TextView tvTmCpu, tvTmGpu, tvTmMem, tvTmDisk, tvTmNet, tvTmSource;
-    private final TextView[] linkLaneViews = new TextView[3];
+    private final LinearLayout[] linkLaneCards = new LinearLayout[3];
+    private final TextView[][] linkLaneRows = new TextView[3][3]; // [卡][状态/速率/元信息]
+    private TextView tvLaneSummary;
     private final Set<String> enabledLinks = new HashSet<String>();
     private final boolean[][] routeMatrix = new boolean[3][3];
     private boolean seekQuotaGuard = false;
@@ -205,7 +224,15 @@ public class MainActivity extends Activity {
         startBridgeService();
         applyPage(0);
         refreshUi();
+        handler.postDelayed(silentUpdateCheck, 4000);
     }
+
+    private final Runnable silentUpdateCheck = new Runnable() {
+        @Override
+        public void run() {
+            runUpdateCheck(false);
+        }
+    };
 
     // ---------------------------------------------------------------------
     // 绑定视图
@@ -217,6 +244,9 @@ public class MainActivity extends Activity {
         tvHeaderDateTime = (TextView) findViewById(R.id.tvHeaderDateTime);
         btnOpenPlayer = findViewById(R.id.btnOpenPlayer);
         btnClockTop = findViewById(R.id.btnClockTop);
+        btnAboutTop = findViewById(R.id.btnAboutTop);
+        tvAboutBadge = (TextView) findViewById(R.id.tvAboutBadge);
+        ((TextView) findViewById(R.id.tvRailVersion)).setText("v" + currentVersionName());
         pager = (PagerView) findViewById(R.id.pager);
         pageDots = (LinearLayout) findViewById(R.id.pageDots);
 
@@ -389,6 +419,7 @@ public class MainActivity extends Activity {
         routeMatrix[2][0] = routeMatrix[2][1] = true;
 
         tvLinksHint = (TextView) findViewById(R.id.tvLinksHint);
+        tvLaneSummary = (TextView) findViewById(R.id.tvLaneSummary);
         linkLaneContainer = (LinearLayout) findViewById(R.id.linkLaneContainer);
         int[][] routeIds = {
                 { R.id.btnRouteVideoWifi, R.id.btnRouteVideoUsb, R.id.btnRouteVideoBt },
@@ -793,6 +824,12 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 openClock();
+            }
+        });
+        btnAboutTop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAboutDialog();
             }
         });
         disallowPagerIntercept(sbPcVolume);
@@ -1875,60 +1912,102 @@ public class MainActivity extends Activity {
         float density = getResources().getDisplayMetrics().density;
 
         int online = 0;
+        boolean[] activeFlags = new boolean[3];
+        String[] laneNames = { "Wi-Fi", "USB", "蓝牙" };
+
+        // 第一遍：判定各链路是否真实在线
         for (int c = 0; c < 3; c++) {
             String link = ChannelScheduler.ALL_LINKS[c];
-            if (linkLaneViews[c] == null) {
-                TextView card = new TextView(this);
+            ChannelScheduler.LinkSnapshot ls = findSnap(local, link);
+            JSONObject rs = findRemote(remoteLinks, link);
+            activeFlags[c] = (ls != null && ls.active) || (rs != null && rs.optBoolean("active"));
+            if (activeFlags[c]) online++;
+        }
+
+        for (int c = 0; c < 3; c++) {
+            String link = ChannelScheduler.ALL_LINKS[c];
+            if (linkLaneCards[c] == null) {
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
                 card.setBackgroundResource(R.drawable.bg_tile);
-                card.setTextColor(getResources().getColor(R.color.pb_text));
-                card.setTextSize(10f);
-                card.setLineSpacing((int) (2 * density), 1f);
                 card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
-                card.setPadding((int) (11 * density), (int) (8 * density), (int) (11 * density), (int) (8 * density));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (155 * density), LinearLayout.LayoutParams.MATCH_PARENT);
+                card.setPadding((int) (10 * density), (int) (8 * density), (int) (10 * density), (int) (8 * density));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
                 if (c > 0) lp.leftMargin = (int) (6 * density);
                 card.setLayoutParams(lp);
+                TextView row0 = new TextView(this);
+                row0.setTextSize(10f);
+                row0.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD));
+                row0.setGravity(Gravity.CENTER_HORIZONTAL);
+                TextView row1 = new TextView(this);
+                row1.setTextSize(11f);
+                row1.setGravity(Gravity.CENTER_HORIZONTAL);
+                row1.setPadding(0, (int) (4 * density), 0, 0);
+                TextView row2 = new TextView(this);
+                row2.setTextSize(9f);
+                row2.setGravity(Gravity.CENTER_HORIZONTAL);
+                row2.setPadding(0, (int) (2 * density), 0, 0);
+                card.addView(row0);
+                card.addView(row1);
+                card.addView(row2);
                 linkLaneContainer.addView(card);
-                linkLaneViews[c] = card;
+                linkLaneCards[c] = card;
+                linkLaneRows[c][0] = row0;
+                linkLaneRows[c][1] = row1;
+                linkLaneRows[c][2] = row2;
             }
 
-            ChannelScheduler.LinkSnapshot ls = null;
-            for (ChannelScheduler.LinkSnapshot s : local) {
-                if (link.equals(s.link)) { ls = s; break; }
-            }
-            JSONObject rs = null;
-            if (remoteLinks != null) {
-                for (int i = 0; i < remoteLinks.length(); i++) {
-                    JSONObject o = remoteLinks.optJSONObject(i);
-                    if (o != null && link.equals(o.optString("link"))) { rs = o; break; }
-                }
-            }
-            boolean active = (ls != null && ls.active) || (rs != null && rs.optBoolean("active"));
-            if (active) online++;
+            ChannelScheduler.LinkSnapshot ls = findSnap(local, link);
+            JSONObject rs = findRemote(remoteLinks, link);
+            boolean enabled = enabledLinks.contains(link);
+            boolean schedulerActive = ls != null && ls.active;
+            int connState = e.getLinkConnectionState(link);
             double tx = ls != null ? ls.txKbps : 0;
             double rtt = ls != null ? ls.rttMs : 0;
-            // 丢帧 = 采集端(节流/编码积压) + 会话队列丢最旧 + 调度器过载 + 电脑端上报；无链路数据时均摊到各链路卡片
             long drop = ls != null ? ls.droppedVideo : 0;
             int lanes = Math.max(1, sched.activeLinkCount());
             drop += (e.getSessionDroppedVideo() + e.getVideoCaptureDrops()) / lanes;
             if (rs != null) {
-                tx += rs.optDouble("txKbps", 0);
+                // 远端只作补充（本地缺失时采用），避免本地+远端速率重复累加
+                if (ls == null) tx = rs.optDouble("txKbps", 0);
                 rtt = rs.optDouble("rttMs", rtt);
                 drop += rs.optLong("droppedVideo", 0);
             }
-            String[] laneNames = { "Wi-Fi", "USB", "蓝牙" };
-            String status = active ? "● 在线" : (enabledLinks.contains(link) ? "○ 连接中" : "○ 未启用");
-            StringBuilder laneText = new StringBuilder();
-            laneText.append(laneNames[c]).append('\n').append(status);
-            if (active) {
-                laneText.append(" · ").append(fmtNet(tx));
-                laneText.append('\n').append(String.format(Locale.US, "RTT %.1f ms · 丢 %d", rtt, drop));
+            boolean otherLinkActive = false;
+            for (int k = 0; k < 3; k++) {
+                if (k != c && activeFlags[k]) { otherLinkActive = true; break; }
             }
-            linkLaneViews[c].setText(laneText.toString());
-            linkLaneViews[c].setBackgroundResource(active ? R.drawable.bg_channel_on : R.drawable.bg_tile);
-            linkLaneViews[c].setTextColor(getResources().getColor(active ? R.color.pb_text : R.color.pb_muted));
+
+            LinkStatusPresenter.Model m = LinkStatusPresenter.build(
+                    enabled, e.getState(), connState, schedulerActive,
+                    tx, rtt, drop, otherLinkActive);
+
+            TextView row0 = linkLaneRows[c][0];
+            TextView row1 = linkLaneRows[c][1];
+            TextView row2 = linkLaneRows[c][2];
+            row0.setText(laneNames[c] + "   " + m.dotText + " " + m.statusText);
+            row1.setText(m.rateLabel + " " + m.rateText);
+            row2.setText(m.metaText);
+
+            int toneColor;
+            int bgRes;
+            switch (m.tone) {
+                case LinkStatusPresenter.TONE_ONLINE:
+                    toneColor = 0xFFC9F36A; bgRes = R.drawable.bg_channel_on; break;
+                case LinkStatusPresenter.TONE_BUSY:
+                    toneColor = 0xFFF5C451; bgRes = R.drawable.bg_lane_connecting; break;
+                case LinkStatusPresenter.TONE_DISABLED:
+                    toneColor = 0xFF6F7D71; bgRes = R.drawable.bg_tile; break;
+                default:
+                    toneColor = 0xFF98A69A; bgRes = R.drawable.bg_tile; break;
+            }
+            row0.setTextColor(toneColor);
+            row1.setTextColor(m.tone == LinkStatusPresenter.TONE_ONLINE ? 0xFFEDF3E9 : toneColor);
+            row2.setTextColor(0xFF98A69A);
+            linkLaneCards[c].setBackgroundResource(bgRes);
         }
+        tvLaneSummary.setText("在线 " + online + " · 已启用 " + enabledLinks.size());
         tvLinksHint.setText("在线 " + online + "/3 · " + (sched.isAudioPriority() ? "音频优先" : "均衡模式"));
 
         // 任务管理器同源指标
@@ -1950,6 +2029,257 @@ public class MainActivity extends Activity {
         }
 
         updateChannelCards();
+    }
+
+    private static ChannelScheduler.LinkSnapshot findSnap(List<ChannelScheduler.LinkSnapshot> local, String link) {
+        if (local == null) return null;
+        for (ChannelScheduler.LinkSnapshot s : local) {
+            if (link != null && link.equals(s.link)) return s;
+        }
+        return null;
+    }
+
+    private static JSONObject findRemote(org.json.JSONArray remoteLinks, String link) {
+        if (remoteLinks == null || link == null) return null;
+        for (int i = 0; i < remoteLinks.length(); i++) {
+            JSONObject o = remoteLinks.optJSONObject(i);
+            if (o != null && link.equals(o.optString("link"))) return o;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------------
+    // 关于 / 在线更新
+    // ---------------------------------------------------------------------
+
+    private String currentVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "1.2.1";
+        }
+    }
+
+    private int currentVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception e) {
+            return 4;
+        }
+    }
+
+    private void showAboutDialog() {
+        if (aboutDialog != null && aboutDialog.isShowing()) return;
+        View root = getLayoutInflater().inflate(R.layout.dialog_about, null);
+        tvAboutVersionBadge = (TextView) root.findViewById(R.id.tvAboutVersionBadge);
+        tvAboutVersion = (TextView) root.findViewById(R.id.tvAboutVersion);
+        tvUpdateStatus = (TextView) root.findViewById(R.id.tvUpdateStatus);
+        tvUpdateDetail = (TextView) root.findViewById(R.id.tvUpdateDetail);
+        progressUpdateBox = (LinearLayout) root.findViewById(R.id.progressUpdateBox);
+        pbDownload = (ProgressBar) root.findViewById(R.id.pbDownload);
+        tvDownloadPct = (TextView) root.findViewById(R.id.tvDownloadPct);
+        btnCheckUpdate = (TextView) root.findViewById(R.id.btnCheckUpdate);
+        btnDownloadUpdate = (TextView) root.findViewById(R.id.btnDownloadUpdate);
+        btnOpenReleasePage = (TextView) root.findViewById(R.id.btnOpenReleasePage);
+        TextView btnAboutClose = (TextView) root.findViewById(R.id.btnAboutClose);
+        TextView tvAboutEmail = (TextView) root.findViewById(R.id.tvAboutEmail);
+        TextView tvAboutRepo = (TextView) root.findViewById(R.id.tvAboutRepo);
+
+        String verName = currentVersionName();
+        tvAboutVersionBadge.setText("v" + verName);
+        tvAboutVersion.setText("当前版本：v" + verName + " (" + currentVersionCode() + ")");
+
+        btnAboutClose.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (aboutDialog != null) aboutDialog.dismiss();
+            }
+        });
+        btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { runUpdateCheck(true); }
+        });
+        btnDownloadUpdate.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startApkDownload(); }
+        });
+        btnOpenReleasePage.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String url = pendingRelease != null && pendingRelease.htmlUrl != null
+                        && pendingRelease.htmlUrl.length() > 0
+                        ? pendingRelease.htmlUrl : UpdateChecker.RELEASES_PAGE_URL;
+                openUrl(url);
+            }
+        });
+        tvAboutEmail.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:xwei88390@gmail.com"));
+                    i.putExtra(Intent.EXTRA_SUBJECT, "PhoneBridge 反馈");
+                    startActivity(i);
+                } catch (Exception e) {
+                    toast("未找到邮件应用");
+                }
+            }
+        });
+        tvAboutRepo.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                openUrl("https://github.com/David-chinese-wei/PhoneBridge");
+            }
+        });
+
+        aboutDialog = new AlertDialog.Builder(this)
+                .setView(root)
+                .create();
+        aboutDialog.setCancelable(true);
+        aboutDialog.show();
+
+        // 展示上次静默检查结果（若有）
+        if (pendingRelease != null && pendingRelease.hasUpdate) {
+            renderRelease(pendingRelease);
+        } else {
+            tvUpdateStatus.setText("检查中…");
+            tvUpdateDetail.setText("正在连接 GitHub Releases 查询最新版本…");
+            runUpdateCheck(true);
+        }
+    }
+
+    /** fromDialog=true 时更新弹窗；false 为启动静默检查，只用于点亮顶栏新版本红点。 */
+    private void runUpdateCheck(final boolean fromDialog) {
+        if (updateChecking) return;
+        updateChecking = true;
+        if (fromDialog && tvUpdateStatus != null) {
+            tvUpdateStatus.setText("检查中…");
+            tvUpdateStatus.setTextColor(Color.parseColor("#98A69A"));
+            tvUpdateDetail.setText("正在连接 GitHub Releases 查询最新版本…");
+        }
+        final String cur = currentVersionName();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final UpdateChecker.ReleaseInfo info = UpdateChecker.checkForUpdates(cur);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            updateChecking = false;
+                            pendingRelease = info;
+                            if (info.hasUpdate) {
+                                if (tvAboutBadge != null) tvAboutBadge.setVisibility(View.VISIBLE);
+                                if (fromDialog) renderRelease(info);
+                            } else {
+                                if (tvAboutBadge != null) tvAboutBadge.setVisibility(View.GONE);
+                                if (fromDialog && tvUpdateStatus != null) {
+                                    tvUpdateStatus.setText("已是最新版本");
+                                    tvUpdateStatus.setTextColor(Color.parseColor("#98A69A"));
+                                    tvUpdateDetail.setText("当前 v" + cur + " 已是 GitHub Releases 上的最新版本。");
+                                    if (btnDownloadUpdate != null) btnDownloadUpdate.setVisibility(View.GONE);
+                                }
+                            }
+                        }
+                    });
+                } catch (final Exception ex) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            updateChecking = false;
+                            if (fromDialog && tvUpdateStatus != null) {
+                                tvUpdateStatus.setText("检查失败");
+                                tvUpdateStatus.setTextColor(Color.parseColor("#E8846B"));
+                                String msg = ex.getMessage() == null ? "网络异常" : ex.getMessage();
+                                tvUpdateDetail.setText(msg + "\n可稍后重试，或点「打开发布页」手动查看。");
+                            }
+                        }
+                    });
+                }
+            }
+        }, "pb-update-check").start();
+    }
+
+    private void renderRelease(UpdateChecker.ReleaseInfo info) {
+        if (tvUpdateStatus == null || info == null) return;
+        tvUpdateStatus.setText("发现新版本 " + info.displayVersion());
+        tvUpdateStatus.setTextColor(Color.parseColor("#C9F36A"));
+        StringBuilder sb = new StringBuilder();
+        sb.append("最新版本：").append(info.displayVersion());
+        if (info.prerelease) sb.append("（预发布）");
+        if (info.sizeText().length() > 0) sb.append(" · ").append(info.sizeText());
+        sb.append('\n');
+        String notes = info.notes == null ? "" : info.notes.trim();
+        if (notes.length() > 200) notes = notes.substring(0, 200) + "…";
+        sb.append(notes.length() > 0 ? notes : "点击「下载更新」下载安装包，安装后覆盖升级。");
+        tvUpdateDetail.setText(sb.toString());
+        if (btnDownloadUpdate != null) {
+            btnDownloadUpdate.setVisibility(info.apkUrl != null ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void startApkDownload() {
+        if (pendingRelease == null || pendingRelease.apkUrl == null) {
+            toast("没有可下载的 APK，可点「打开发布页」手动下载");
+            return;
+        }
+        if (btnDownloadUpdate != null) btnDownloadUpdate.setEnabled(false);
+        if (progressUpdateBox != null) progressUpdateBox.setVisibility(View.VISIBLE);
+        if (pbDownload != null) pbDownload.setProgress(0);
+        if (tvDownloadPct != null) tvDownloadPct.setText("0%");
+        final UpdateChecker.ReleaseInfo info = pendingRelease;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    File dir = ApkFileProvider.updateDir(MainActivity.this);
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                    String name = info.apkName != null && info.apkName.endsWith(".apk")
+                            ? info.apkName : "PhoneBridge-" + info.versionName + ".apk";
+                    final File out = new File(dir, name);
+                    UpdateChecker.downloadApk(info.apkUrl, out, new UpdateChecker.ProgressCallback() {
+                        @Override public void onProgress(final long done, final long total) {
+                            handler.post(new Runnable() {
+                                @Override public void run() {
+                                    int pct = total > 0 ? (int) (done * 100 / total) : 0;
+                                    if (pbDownload != null) pbDownload.setProgress(pct);
+                                    if (tvDownloadPct != null) {
+                                        tvDownloadPct.setText(pct + "% · " + (done / 1024) + " / " + (total / 1024) + " KB");
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (btnDownloadUpdate != null) btnDownloadUpdate.setEnabled(true);
+                            if (tvDownloadPct != null) tvDownloadPct.setText("下载完成，正在调起安装…");
+                            installApk(out);
+                        }
+                    });
+                } catch (final Exception ex) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (btnDownloadUpdate != null) btnDownloadUpdate.setEnabled(true);
+                            if (tvDownloadPct != null) {
+                                String msg = ex.getMessage() == null ? "下载失败" : ex.getMessage();
+                                tvDownloadPct.setText("下载失败：" + msg);
+                            }
+                        }
+                    });
+                }
+            }
+        }, "pb-update-download").start();
+    }
+
+    private void installApk(File apk) {
+        try {
+            Uri uri = ApkFileProvider.uriFor(this, apk);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("调起安装失败：可点「打开发布页」手动下载");
+        }
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("无法打开浏览器");
+        }
     }
 
     private void styleModeButton(TextView v, boolean on) {
@@ -1983,45 +2313,64 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    /** 总览 Wi-Fi / USB 按钮：多选链路（与分流页 enabledLinks 同一份），已连接时立即按新组合重连。 */
+    /** 总览 Wi-Fi / USB 按钮：选择主连接方式（互斥），蓝牙作为可选附加链路；已连接时按新方式重连。 */
     private void toggleLinkEnabled(String link) {
         if (engine == null) return;
         if (prefs.getMode() == BridgeEngine.MODE_LISTEN) {
             toast("监听模式下不能切换拨号链路，请先点「监听」退出");
             return;
         }
-        boolean wasOn = enabledLinks.contains(link);
-        if (wasOn) {
-            enabledLinks.remove(link);
-            if (enabledLinks.isEmpty()) {
-                enabledLinks.add(link);
-                toast("至少保留一种连接方式（Wi-Fi 或 USB）");
-                return;
-            }
-        } else {
+        boolean isPrimaryChoice = ChannelScheduler.LINK_WIFI.equals(link)
+                || ChannelScheduler.LINK_USB.equals(link);
+        boolean wasOn = isPrimaryChoice
+                ? (enabledLinks.contains(link) && engine.getMode() == (ChannelScheduler.LINK_USB.equals(link)
+                        ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI))
+                : enabledLinks.contains(link);
+        int wantPrimary;
+        if (isPrimaryChoice) {
+            // 点击 Wi-Fi/USB 即明确选择该主链路，不能让另一条链路继续抢占主链路
+            enabledLinks.remove(ChannelScheduler.LINK_WIFI);
+            enabledLinks.remove(ChannelScheduler.LINK_USB);
             enabledLinks.add(link);
+            wantPrimary = ChannelScheduler.LINK_USB.equals(link)
+                    ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI;
+        } else {
+            if (wasOn) {
+                enabledLinks.remove(link);
+            } else {
+                enabledLinks.add(link);
+            }
+            // 蓝牙附加链路不改变主连接方式，按当前主链路继续
+            wantPrimary = engine.getMode() == BridgeEngine.MODE_USB
+                    ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI;
         }
+        final int targetMode = wantPrimary;
         engine.setEnabledLinks(enabledLinks);
-        final int wantPrimary = enabledLinks.contains(ChannelScheduler.LINK_USB)
-                ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI;
-        prefs.setMode(wantPrimary);
-        if (wantPrimary == BridgeEngine.MODE_USB) etHost.setText("127.0.0.1");
         boolean needReconnect = engine.isConnected() || engine.getState() == BridgeEngine.STATE_CONNECTING;
-        if (engine.getState() == BridgeEngine.STATE_IDLE) engine.setMode(wantPrimary);
-        if (!wasOn) openSystemLinkUi(link);
-        if (needReconnect) {
-            engine.disconnect();
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (engine == null || engine.getState() != BridgeEngine.STATE_IDLE) return;
-                    engine.setMode(wantPrimary);
-                    engine.connect();
-                }
-            }, 400);
+        if (engine.getState() != BridgeEngine.STATE_IDLE) {
+            if (needReconnect) {
+                engine.disconnect();
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (engine == null || engine.getState() != BridgeEngine.STATE_IDLE) return;
+                        engine.setMode(targetMode);
+                        prefs.setMode(targetMode);
+                        etHost.setText(targetMode == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+                        engine.connect();
+                    }
+                }, 400);
+            }
+            refreshUi();
+            return;
         }
+        engine.setMode(targetMode);
+        prefs.setMode(targetMode);
+        // 只改变输入框显示，绝不把 127.0.0.1 写进 Wi-Fi 主机配置
+        etHost.setText(targetMode == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+        if (!wasOn && ChannelScheduler.LINK_BT.equals(link)) openSystemLinkUi(link);
         toast(wasOn ? "已停用 " + ChannelScheduler.displayName(link)
-                : "已启用 " + ChannelScheduler.displayName(link) + (needReconnect ? "，正在按新组合重连…" : "，点「连接」生效"));
+                : "已选择 " + ChannelScheduler.displayName(link) + (needReconnect ? "，正在重连…" : "，点「连接」生效"));
         refreshUi();
     }
 
@@ -2039,12 +2388,13 @@ public class MainActivity extends Activity {
         if (prefs.getMode() == BridgeEngine.MODE_LISTEN) {
             int back = enabledLinks.contains(ChannelScheduler.LINK_USB)
                     ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI;
-            prefs.setMode(back);
             engine.setMode(back);
+            prefs.setMode(back);
+            etHost.setText(back == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
             toast("已退出监听模式（用 Wi-Fi / USB 连接）");
         } else {
-            prefs.setMode(BridgeEngine.MODE_LISTEN);
             engine.setMode(BridgeEngine.MODE_LISTEN);
+            prefs.setMode(BridgeEngine.MODE_LISTEN);
             toast("已切换到监听模式：点「开始监听」等待电脑连接");
         }
         refreshUi();
@@ -2202,15 +2552,18 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------------
 
     private void switchMode(int mode) {
-        prefs.setMode(mode);
+        // 仅在引擎接受模式切换后才落盘，避免 prefs 与实际连接状态分叉
         if (engine != null) {
             engine.setMode(mode);
-        }
-        if (mode == BridgeEngine.MODE_USB) {
-            etHost.setText("127.0.0.1");
-            if (etPort.getText().toString().trim().length() == 0) {
-                etPort.setText(String.valueOf(Prefs.DEFAULT_PORT));
+            if (engine.getMode() != mode) {
+                refreshUi();
+                return;
             }
+        }
+        prefs.setMode(mode);
+        etHost.setText(mode == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+        if (mode == BridgeEngine.MODE_USB && etPort.getText().toString().trim().length() == 0) {
+            etPort.setText(String.valueOf(Prefs.DEFAULT_PORT));
         }
         refreshUi();
     }
@@ -2242,12 +2595,15 @@ public class MainActivity extends Activity {
         int mode = engine.getMode();
         String host = etHost.getText().toString().trim();
         if (mode == BridgeEngine.MODE_USB) {
+            // USB 通过 adb reverse 走 127.0.0.1，绝不覆盖已保存的 Wi-Fi 电脑地址
             host = "127.0.0.1";
             etHost.setText(host);
-        }
-        if (host.length() == 0) {
-            toast("请输入电脑 IP 地址，或在发现的电脑列表中选择");
-            return;
+        } else {
+            if (host.length() == 0 || "127.0.0.1".equals(host) || "localhost".equals(host)) {
+                toast("Wi-Fi 方式需要电脑的局域网 IP，请从“发现的电脑”中选择或手动填写");
+                return;
+            }
+            prefs.setHost(host);
         }
         int port = Prefs.DEFAULT_PORT;
         try {
@@ -2256,7 +2612,6 @@ public class MainActivity extends Activity {
             // 使用默认端口
         }
         String pin = etPin.getText().toString().trim();
-        prefs.setHost(host);
         prefs.setPort(port);
         prefs.setPin(pin);
         if (!pin.equals(etSettingsPin.getText().toString())) {
@@ -2667,6 +3022,10 @@ public class MainActivity extends Activity {
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             req.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= 31
+                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            req.add(Manifest.permission.BLUETOOTH_CONNECT);
         }
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {

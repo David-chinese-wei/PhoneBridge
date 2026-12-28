@@ -16,7 +16,7 @@ public partial class SettingsPage : UserControl
     private const string AutoDeviceLabel = "自动匹配 CABLE Input";
 
     private static readonly (int W, int H)[] ResolutionValues = { (640, 480), (1280, 720), (1920, 1080) };
-    private static readonly int[] FpsValues = { 15, 24, 30 };
+    private static readonly int[] FpsValues = { 15, 24, 30, 60 };
     private static readonly int[] MicRates = { 16000, 44100, 48000 };
     private static readonly int[] SpeakerRates = { 48000, 44100 };
 
@@ -31,7 +31,7 @@ public partial class SettingsPage : UserControl
         InitializeComponent();
         _engine = engine;
         ResolutionCombo.ItemsSource = new[] { "640 × 480", "1280 × 720", "1920 × 1080" };
-        FpsCombo.ItemsSource = new[] { "15 fps", "24 fps", "30 fps" };
+        FpsCombo.ItemsSource = new[] { "15 fps", "24 fps", "30 fps", "60 fps" };
         MicRateCombo.ItemsSource = new[] { "16 kHz", "44.1 kHz", "48 kHz" };
         SpeakerRateCombo.ItemsSource = new[] { "48 kHz", "44.1 kHz" };
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };

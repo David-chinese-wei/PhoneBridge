@@ -270,10 +270,9 @@ public class Discovery {
         if (a == null || a.serverId.length() == 0) {
             return;
         }
-        String ip = a.ip;
-        if (ip == null || ip.length() == 0 || "0.0.0.0".equals(ip)) {
-            ip = sourceIp;
-        }
+        // 优先使用 UDP 包真实来源 IP：电脑装有 VPN/Clash/Docker 虚拟网卡时，announce JSON 里的 a.ip
+        // 可能是虚拟网卡或错误网段的地址，手机去连必失败；回包真实源 IP 一定是与手机互通的网卡地址。
+        String ip = (sourceIp != null && sourceIp.length() > 0 && !"0.0.0.0".equals(sourceIp)) ? sourceIp : a.ip;
         long now = System.currentTimeMillis();
         boolean changed = false;
         synchronized (peers) {

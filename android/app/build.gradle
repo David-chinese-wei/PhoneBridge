@@ -11,8 +11,8 @@ android {
         applicationId 'com.dianxing.phonebridge'
         minSdk 23
         targetSdk 34
-        versionCode 1
-        versionName '1.0.0'
+        versionCode 4
+        versionName '1.2.1'
     }
 
     // 公开仓库不包含发布签名密钥：本地有 keystore 时用 release 签名，否则回退 debug 签名（仍可构建安装）。
@@ -54,6 +54,9 @@ android {
 dependencies {
     // QR code decoding only (pure Java, Apache-2.0). Everything else is Android framework.
     implementation 'com.google.zxing:core:3.5.3'
+    // Concentus（github.com/lostromb/concentus，MIT/BSD）：纯 Java Opus 编解码，
+    // 内置 JAR 避免构建时依赖 JitPack 服务；蓝牙链路 64kbps Opus 替代 1.536Mbps 裸 PCM
+    implementation files('libs/concentus.jar')
     testImplementation 'junit:junit:4.13.2'
     // JVM unit tests only: real org.json implementation (android.jar stubs throw on JVM).
     testImplementation 'org.json:json:20231013'

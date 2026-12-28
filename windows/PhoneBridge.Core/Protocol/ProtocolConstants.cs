@@ -11,7 +11,7 @@ public static class ProtocolConstants
     public const string Magic = "PBRG";
     public const string ProductName = "PhoneBridge";
     public const string CompanyName = "点星科技";
-    public const string AppVersion = "1.0.0";
+    public const string AppVersion = "1.2.0";
 }
 
 /// <summary>消息类型（帧头 type 字段）。</summary>
@@ -48,6 +48,10 @@ public static class FrameFlags
     public const byte None = 0x00;
     public const byte Keyframe = 0x01;
     public const byte Json = 0x02;
+    /// <summary>AUDIO_FRAME 负载为 Opus 包（蓝牙低带宽链路压缩）。</summary>
+    public const byte OpusAudio = 0x04;
+    /// <summary>VIDEO_FRAME 负载为 H.264 Annex-B 码流（硬件编码）；未置位则为 MJPEG。</summary>
+    public const byte H264Video = 0x08;
 }
 
 /// <summary>STREAM_STATE 中使用的通道名称。</summary>

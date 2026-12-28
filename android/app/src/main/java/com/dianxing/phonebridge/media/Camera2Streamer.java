@@ -42,7 +42,9 @@ import java.util.concurrent.TimeUnit;
 public class Camera2Streamer {
     public static final String ENGINE = "Camera2";
     private static final String TAG = "Camera2";
-    private static final int JPEG_QUALITY = 70;
+    /** 降低 MJPEG 编码时间与网络传输体积，改善视频端到端延迟。 */
+    private static final int JPEG_QUALITY_SD = 65;
+    private static final int JPEG_QUALITY_HD = 58;
 
     private HandlerThread thread;
     private Handler handler;
@@ -60,6 +62,7 @@ public class Camera2Streamer {
     private CameraCharacteristics characteristics;
     private SurfaceHolder previewHolder;
     private Messages.VideoConfig req = new Messages.VideoConfig();
+    private final long wallClockOffsetUs = System.currentTimeMillis() * 1000L - System.nanoTime() / 1000L;
 
     private int width;
     private int height;
@@ -84,6 +87,7 @@ public class Camera2Streamer {
     private volatile boolean stopped;
     private volatile boolean started;
     private volatile boolean reportedError;
+    private volatile H264Encoder h264;
 
     /** 启动采集（异步，结果通过回调返回）。 */
     public void start(Context ctx, String cameraId, Messages.VideoConfig request, SurfaceHolder holder, CameraCallback callback) {
@@ -397,7 +401,9 @@ public class Camera2Streamer {
             reqBuilder = b;
             s.setRepeatingRequest(b.build(), null, handler);
             nextFrameNs = 0;
+            startH264IfRequested(req, width, height);
             Messages.VideoConfig actual = new Messages.VideoConfig(width, height, req.fps, rotation, mirror);
+            actual.format = (h264 != null && h264.isRunning()) ? "h264" : "mjpeg";
             started = true;
             log("已开启 cameraId=" + cameraId + " " + actual + " preview=" + previewIncluded);
             CameraCallback c = cb;
@@ -460,7 +466,8 @@ public class Camera2Streamer {
                 final int w = width;
                 final int h = height;
                 final int fIdx = idx;
-                final long tsUs = System.currentTimeMillis() * 1000L;
+                final long tsUs = (System.nanoTime() / 1000L) + wallClockOffsetUs;
+                final int quality = (w >= 1280 || h >= 720) ? JPEG_QUALITY_HD : JPEG_QUALITY_SD;
                 final CameraCallback fc = c;
                 encodeBusy[fIdx] = true;
                 final long thisFrameNs = nowNs;
@@ -471,13 +478,22 @@ public class Camera2Streamer {
                             if (stopped) {
                                 return;
                             }
-                            // 编码耗时超过帧间隔说明编码能力不足，下一帧大概率积压 → 本帧照发，由双缓冲自然限流
+                            // 排队超过 80ms 的过期帧直接丢弃，避免延迟持续累积
+                            if ((System.nanoTime() / 1000L) + wallClockOffsetUs - tsUs > 80000L) {
+                                fc.onFrameDropped();
+                                return;
+                            }
+                            H264Encoder enc = h264;
+                            if (enc != null && enc.isRunning()) {
+                                enc.offerNv21(frame, tsUs);
+                                return;
+                            }
                             YuvImage yuv = new YuvImage(frame, ImageFormat.NV21, w, h, null);
                             if (baos == null) {
                                 baos = new ByteArrayOutputStream(w * h / 6);
                             }
                             baos.reset();
-                            yuv.compressToJpeg(new Rect(0, 0, w, h), JPEG_QUALITY, baos);
+                            yuv.compressToJpeg(new Rect(0, 0, w, h), quality, baos);
                             fc.onFrame(baos.toByteArray(), tsUs);
                         } catch (Throwable t) {
                             log("帧编码失败: " + t.getMessage());
@@ -563,6 +579,37 @@ public class Camera2Streamer {
             }
         }
         return out;
+    }
+
+    public void requestKeyFrame() {
+        H264Encoder h = h264;
+        if (h != null) h.requestKeyFrame();
+    }
+
+    private void startH264IfRequested(final Messages.VideoConfig req, int w, int h) {
+        H264Encoder old = h264;
+        h264 = null;
+        if (old != null) old.stop();
+        if ("mjpeg".equalsIgnoreCase(req.format)) return;
+        final H264Encoder enc = new H264Encoder();
+        boolean ok = enc.start(w, h, req.fps, 0, new H264Encoder.Listener() {
+            @Override
+            public void onEncoded(byte[] annexB, long timestampUs, boolean keyframe) {
+                CameraCallback c = cb;
+                if (!stopped && c != null) c.onH264Frame(annexB, timestampUs, keyframe);
+            }
+
+            @Override
+            public void onError(String message) {
+                Log.w(TAG, "H.264 编码异常: " + message);
+            }
+        });
+        if (ok) {
+            h264 = enc;
+        } else {
+            Log.w(TAG, "H.264 硬编不可用，回退 MJPEG");
+            try { enc.stop(); } catch (Throwable ignore) { }
+        }
     }
 
     /** 开关闪光灯（通过重复请求 FLASH_MODE_TORCH；无会话时退回 setTorchMode）。 */
@@ -696,6 +743,9 @@ public class Camera2Streamer {
     }
 
     private void releaseInternal() {
+        H264Encoder h = h264;
+        h264 = null;
+        if (h != null) { try { h.stop(); } catch (Throwable ignore) { } }
         CameraCaptureSession s = session;
         session = null;
         if (s != null) {

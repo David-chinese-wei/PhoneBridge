@@ -14,7 +14,18 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Android 11+ 包可见性：允许解析系统安装器（下载更新后调起安装） -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -22,7 +33,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.PhoneBridge">
@@ -65,5 +77,12 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="camera|microphone|mediaPlayback" />
+
+        <!-- 应用内下载更新后，向系统安装器暴露 files/updates/ 下的 APK -->
+        <provider
+            android:name=".util.ApkFileProvider"
+            android:authorities="com.dianxing.phonebridge.apks"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -28,7 +28,7 @@ public sealed class VirtualMicOutput : IDisposable
     private WaveFormat? _deviceFormat;
     private PcmSampleFormat _deviceSampleFormat;
     private WasapiOut? _wasapi;
-    private BufferedWaveProvider? _buffer;
+    private WatermarkWaveProvider? _buffer;
     private bool _hasWritten;
     private bool _disposing;
 
@@ -224,13 +224,8 @@ public sealed class VirtualMicOutput : IDisposable
                     _deviceSampleFormat = sampleFormat;
                     DeviceSampleRate = format.SampleRate;
                     DeviceChannels = format.Channels;
-                    _buffer = new BufferedWaveProvider(format)
-                    {
-                        BufferDuration = TimeSpan.FromMilliseconds(500),
-                        DiscardOnBufferOverflow = true,
-                        ReadFully = true,
-                    };
-                    _wasapi = new WasapiOut(matched, AudioClientShareMode.Shared, true, 30);
+                    _buffer = new WatermarkWaveProvider(format, prebufferMs: 60, maxBufferMs: 260);
+                    _wasapi = new WasapiOut(matched, AudioClientShareMode.Shared, true, 20);
                     _wasapi.PlaybackStopped += OnPlaybackStopped;
                     _wasapi.Init(_buffer);
                     _wasapi.Play();
@@ -325,17 +320,9 @@ public sealed class VirtualMicOutput : IDisposable
                     echoRef.Feed(monoRef, frames);
                 }
 
-                if (_hasWritten && _buffer.BufferedBytes == 0)
-                {
-                    UnderrunCount++;
-                }
-
                 _buffer.AddSamples(deviceBytes, 0, deviceBytes.Length);
-                // 限制积压：麦克风延迟保持在 ~60ms 内（有利于通话低延迟与回声消除对齐）
-                if (_buffer.BufferedDuration.TotalMilliseconds > 60.0)
-                {
-                    _buffer.ClearBuffer();
-                }
+                // 水位缓冲内部负责预缓冲迟滞与超限丢最旧；欠载计数直接同步其真实重缓冲次数
+                UnderrunCount = _buffer.UnderrunEvents;
 
                 _hasWritten = true;
                 BytesWritten += deviceBytes.Length;

@@ -38,7 +38,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.0.0";
+    public static final String APP_VERSION = "1.2.0";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -76,6 +76,9 @@ public class BridgeEngine {
     private volatile BridgeConnection conn;
     /** 多链路并行：key = wifi / usb / bt，每条链路一条独立 PBCP 会话。 */
     private final ChannelScheduler linkScheduler = new ChannelScheduler();
+    private volatile com.dianxing.phonebridge.net.UdpAudioBridge udpAudio;
+    private android.net.wifi.WifiManager.WifiLock wifiLock;
+    private volatile long lastUdpSpeakerMs;
     /** 采集端（节流/编码积压）丢弃的视频帧计数，跨会话累计。 */
     private final java.util.concurrent.atomic.AtomicLong videoCaptureDrops =
             new java.util.concurrent.atomic.AtomicLong();
@@ -141,6 +144,7 @@ public class BridgeEngine {
             @Override
             public void run() {
                 while (!destroyed) {
+                    syncListenerSchedulerLinks();
                     linkScheduler.tick();
                     try {
                         Thread.sleep(500);
@@ -152,6 +156,11 @@ public class BridgeEngine {
         }, "link-scheduler-tick");
         tickThread.setDaemon(true);
         tickThread.start();
+        linkScheduler.setVideoRouteListener(new ChannelScheduler.VideoRouteListener() {
+            @Override public void onVideoRouteChanged() {
+                try { cameraController.requestKeyFrame(); } catch (Throwable ignore) { }
+            }
+        });
     }
 
     // ---------------------------------------------------------------------
@@ -175,6 +184,18 @@ public class BridgeEngine {
                 @Override
                 public void run() {
                     peers = list;
+                    // Wi-Fi 拨号模式下自动填入发现的电脑 IP（修复电脑 announce 携带虚拟网卡 IP 或用户未填 IP 导致 WiFi 连不上）
+                    if (mode == MODE_WIFI && state == STATE_IDLE && list != null && !list.isEmpty()) {
+                        String curHost = prefs.getHost();
+                        if (!isUsableWifiHost(curHost)) {
+                            String foundIp = list.get(0).ip;
+                            if (isUsableWifiHost(foundIp)) {
+                                prefs.setHost(foundIp);
+                                prefs.setPort(list.get(0).tcpPort);
+                                Log.i(TAG, "已自动填入发现的电脑 Wi-Fi 地址: " + foundIp);
+                            }
+                        }
+                    }
                     notifyChanged();
                 }
             });
@@ -192,7 +213,18 @@ public class BridgeEngine {
             if (!videoOn) {
                 return;
             }
-            linkScheduler.sendVideoFrame(jpeg, timestampUs);
+            linkScheduler.sendVideoFrame(jpeg, timestampUs, (byte) com.dianxing.phonebridge.protocol.Protocol.FLAG_KEYFRAME);
+        }
+
+        @Override
+        public void onH264Frame(byte[] h264, long timestampUs, boolean keyframe) {
+            if (!videoOn) {
+                return;
+            }
+            byte flags = keyframe
+                    ? (byte) (com.dianxing.phonebridge.protocol.Protocol.FLAG_KEYFRAME | com.dianxing.phonebridge.protocol.Protocol.FLAG_VIDEO_H264)
+                    : (byte) com.dianxing.phonebridge.protocol.Protocol.FLAG_VIDEO_H264;
+            linkScheduler.sendVideoFrame(h264, timestampUs, flags);
         }
 
         @Override
@@ -265,6 +297,25 @@ public class BridgeEngine {
         public void onFrame(byte[] pcm, long timestampUs) {
             if (!micOn) {
                 return;
+            }
+            // Wi-Fi 下同时发一份 Opus UDP 小包（低延迟抗队头阻塞）；TCP 保留作兜底，PC 端自动去重
+            com.dianxing.phonebridge.net.UdpAudioBridge udp = udpAudio;
+            if (udp != null) {
+                java.util.List<String> ips = new java.util.ArrayList<String>();
+                String peerIp = udp.getLastSpeakerPeerIp();
+                if (peerIp != null && peerIp.length() > 0) ips.add(peerIp);
+                synchronized (connections) {
+                    for (java.util.Map.Entry<String, BridgeConnection> e : connections.entrySet()) {
+                        if (ChannelScheduler.LINK_WIFI.equals(e.getKey())) {
+                            String h = e.getValue().getRemoteHost();
+                            if (isUsableWifiHost(h) && !ips.contains(h)) ips.add(h);
+                        }
+                    }
+                }
+                if (!ips.isEmpty()) {
+                    int rate = micActual != null ? micActual.sampleRate : micStreamer.getSampleRate();
+                    udp.sendMic(pcm, rate > 0 ? rate : 48000, timestampUs, ips);
+                }
             }
             linkScheduler.sendMicAudio(pcm, timestampUs);
         }
@@ -390,7 +441,9 @@ public class BridgeEngine {
 
         @Override
         public void onSpeakerAudio(byte[] pcm, long timestampUs) {
-            // 读线程直接入播放队列
+            // Wi-Fi UDP 音频正在工作：忽略同一路 TCP 扬声器冗余数据，避免重复播放产生回声/叠音
+            com.dianxing.phonebridge.net.UdpAudioBridge udp = udpAudio;
+            if (udp != null && udp.isSpeakerFresh()) return;
             if (speakerOn) {
                 speakerPlayer.offer(pcm, timestampUs);
             }
@@ -407,6 +460,32 @@ public class BridgeEngine {
             });
         }
     };
+
+    private final java.util.Set<String> listenerSchedLinks = new java.util.HashSet<String>();
+
+    /** 监听模式下 conn 是一个 BridgeConnection 承载多条会话：按物理链路动态注册到调度器，定向收发互不抢占。 */
+    private void syncListenerSchedulerLinks() {
+        if (mode != MODE_LISTEN) return;
+        BridgeConnection c = conn;
+        if (c == null) return;
+        java.util.List<String> active = c.getActiveListenerLinks();
+        synchronized (listenerSchedLinks) {
+            java.util.List<String> toRemove = new java.util.ArrayList<String>();
+            for (String old : listenerSchedLinks) {
+                if (!active.contains(old)) toRemove.add(old);
+            }
+            for (String r : toRemove) {
+                listenerSchedLinks.remove(r);
+                linkScheduler.unregister(r);
+            }
+            for (String l : active) {
+                if (!listenerSchedLinks.contains(l)) {
+                    listenerSchedLinks.add(l);
+                    linkScheduler.register(l, c);
+                }
+            }
+        }
+    }
 
     private void runOnMain(Runnable r) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -457,6 +536,7 @@ public class BridgeEngine {
             c.shutdown();
         }
         stopAllChannelsLocal();
+        releaseAudioEnhancements();
         Log.i(TAG, "引擎已销毁");
     }
 
@@ -466,6 +546,17 @@ public class BridgeEngine {
 
     public int getState() {
         return state;
+    }
+
+    /** 查询指定物理链路当前 BridgeConnection 实时状态（BridgeConnection.STATE_*）；尚未创建该链路连接返回 -1。 */
+    public int getLinkConnectionState(String link) {
+        if (link == null) return -1;
+        String key = ChannelScheduler.normalize(link);
+        synchronized (connections) {
+            BridgeConnection c = connections.get(key);
+            if (c != null) return c.getState();
+        }
+        return -1;
     }
 
     public int getMode() {
@@ -679,7 +770,11 @@ public class BridgeEngine {
     }
 
     public boolean isConnected() {
-        return state == STATE_CONNECTED;
+        // 只有主链路真正完成握手并处于 ACTIVE 才算已连接；
+        // 附加链路在线或旧状态残留都不能让界面显示“已连接”。
+        BridgeConnection c = conn;
+        return state == STATE_CONNECTED && c != null
+                && c.getState() == BridgeConnection.STATE_ACTIVE;
     }
 
     public String getLocalIp() {
@@ -727,12 +822,81 @@ public class BridgeEngine {
     }
 
     /** 发起连接（Wi-Fi / USB 拨号，或监听模式开始监听）。 */
+    /** 启动 Wi-Fi 低延迟辅助设施：UDP 音频通道 + WiFi Lock（消除安卓 WiFi 节电每 ~100ms DTIM 唤醒造成的音频卡顿）。 */
+    private void ensureAudioEnhancements() {
+        if (destroyed) return;
+        try {
+            if (udpAudio == null) {
+                com.dianxing.phonebridge.net.UdpAudioBridge u = new com.dianxing.phonebridge.net.UdpAudioBridge(
+                        new com.dianxing.phonebridge.net.UdpAudioBridge.Callback() {
+                            @Override public void onSpeakerPcm(byte[] pcm48k, long timestampUs, String remoteIp) {
+                                lastUdpSpeakerMs = System.currentTimeMillis();
+                                if (speakerOn) {
+                                    speakerPlayer.offer(pcm48k, timestampUs);
+                                }
+                            }
+                        });
+                udpAudio = u;
+            }
+            udpAudio.start();
+        } catch (Throwable t) {
+            Log.w(TAG, "UDP 音频启动失败（仅走 TCP 音频）: " + t.getMessage());
+        }
+        try {
+            acquireWifiLowLatencyLock();
+        } catch (Throwable t) {
+            Log.w(TAG, "WiFi Lock 获取失败: " + t.getMessage());
+        }
+    }
+
+    private void acquireWifiLowLatencyLock() {
+        android.content.Context ctx = appCtx;
+        if (ctx == null) return;
+        android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) ctx.getApplicationContext().getSystemService(android.content.Context.WIFI_SERVICE);
+        if (wm == null) return;
+        if (wifiLock != null && wifiLock.isHeld()) return;
+        int mode = android.os.Build.VERSION.SDK_INT >= 29
+                ? android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                : android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+        wifiLock = wm.createWifiLock(mode, "PhoneBridge:low_latency");
+        wifiLock.setReferenceCounted(false);
+        wifiLock.acquire();
+    }
+
+    private void releaseAudioEnhancements() {
+        try {
+            if (udpAudio != null) { udpAudio.stop(); udpAudio = null; }
+        } catch (Throwable ignore) { }
+        try {
+            if (wifiLock != null) { if (wifiLock.isHeld()) wifiLock.release(); wifiLock = null; }
+        } catch (Throwable ignore) { }
+    }
+
+    /** 解析 Wi-Fi 目标主机：优先使用 prefs 中合法 IP；为空或非法时自动取已发现电脑的 IP。 */
+    private String resolveWifiHost() {
+        String h = prefs.getHost();
+        if (isUsableWifiHost(h)) return h.trim();
+        java.util.List<Discovery.Peer> ps = peers;
+        if (ps != null) {
+            for (Discovery.Peer p : ps) {
+                if (p != null && isUsableWifiHost(p.ip)) {
+                    prefs.setHost(p.ip);
+                    prefs.setPort(p.tcpPort);
+                    Log.i(TAG, "Wi-Fi 地址为空，自动使用发现的电脑: " + p.ip);
+                    return p.ip;
+                }
+            }
+        }
+        return h == null ? "" : h.trim();
+    }
+
     public void connect() {
         if (state != STATE_IDLE) {
             Log.w(TAG, "当前状态不允许重复连接: " + getStateText());
             notifyChanged();
             return;
         }
+        ensureAudioEnhancements();
         String pin = prefs.getPin();
         BridgeConnection.LocalInfo info = buildLocalInfo();
         BridgeConnection c = new BridgeConnection(connCallback);
@@ -761,13 +925,17 @@ public class BridgeEngine {
             notifyChanged();
         } else {
             String primary = (mode == MODE_USB) ? ChannelScheduler.LINK_USB : ChannelScheduler.LINK_WIFI;
-            String wifiHost = prefs.getHost();
+            String wifiHost = resolveWifiHost();
             int wifiPort = prefs.getPort();
-            if (ChannelScheduler.LINK_WIFI.equals(primary)
-                    && (wifiHost == null || wifiHost.trim().length() == 0)
-                    && !enabledLinks.contains(ChannelScheduler.LINK_USB)) {
+            // USB 为主时若 Wi-Fi 可用且用户未禁用 Wi-Fi 附加链路，自动把 Wi-Fi 加入并行链路
+            if (ChannelScheduler.LINK_USB.equals(primary) && isUsableWifiHost(wifiHost)) {
+                enabledLinks.add(ChannelScheduler.LINK_WIFI);
+            }
+            // 主链路必须与用户选择的连接方式一致，不能被 enabledLinks 里的 USB 隐式劫持
+            enabledLinks.add(primary);
+            if (ChannelScheduler.LINK_WIFI.equals(primary) && !isUsableWifiHost(wifiHost)) {
                 conn = null;
-                errorEvent("bad_host", "请填写电脑 IP 地址，或从“发现的电脑”中选择设备");
+                errorEvent("bad_host", "Wi-Fi 方式需要填写电脑局域网 IP（不能是 127.0.0.1），或从“发现的电脑”中选择设备");
                 return;
             }
             discovery.stop();
@@ -792,10 +960,8 @@ public class BridgeEngine {
             // 附加链路（可任意组合：局域网 + 有线 + 蓝牙）
             for (String extra : new String[] { ChannelScheduler.LINK_WIFI, ChannelScheduler.LINK_USB, ChannelScheduler.LINK_BT }) {
                 if (extra.equals(primary) || !enabledLinks.contains(extra)) continue;
-                if (ChannelScheduler.LINK_WIFI.equals(extra)
-                        && (wifiHost == null || wifiHost.trim().length() == 0)) continue;
-                if (ChannelScheduler.LINK_BT.equals(extra)
-                        && (btDeviceAddress == null || btDeviceAddress.trim().length() == 0)) continue;
+                if (ChannelScheduler.LINK_WIFI.equals(extra) && !isUsableWifiHost(wifiHost)) continue;
+                // 蓝牙未指定 MAC 时也发起尝试（内部自动选已配对设备，失败仅记录日志不影响 WiFi/USB）
                 String extraHost = ChannelScheduler.LINK_USB.equals(extra) ? "127.0.0.1" : wifiHost.trim();
                 int extraPort = ChannelScheduler.LINK_USB.equals(extra) ? Protocol.TCP_PORT : wifiPort;
                 BridgeConnection ec = createLink(extra, linkCallback(extra), extraHost, extraPort, pin, info);
@@ -808,6 +974,13 @@ public class BridgeEngine {
             linkScheduler.applyPlan(linkScheduler.planJson());
             notifyChanged();
         }
+    }
+
+    /** Wi-Fi 目标必须是有效的局域网地址；127.0.0.1 / localhost 属于 USB 链路，不能混用。 */
+    private static boolean isUsableWifiHost(String host) {
+        if (host == null) return false;
+        String h = host.trim();
+        return h.length() > 0 && !"127.0.0.1".equals(h) && !"localhost".equals(h);
     }
 
     private BridgeConnection createLink(String link, BridgeConnection.Callback callback,
@@ -838,23 +1011,45 @@ public class BridgeEngine {
             @Override public void onStateChanged(int st, String detail) { notifyChanged(); }
             @Override public void onHandshake(BridgeConnection.HandshakeInfo info) {
                 Log.i(TAG, "[" + link + "] 握手成功: " + info.name);
+                ensureAudioEnhancements();
+                BridgeConnection lc;
+                synchronized (connections) { lc = connections.get(link); }
+                if (lc != null) {
+                    lc.sendStreamState(videoOn && videoActual != null ? Messages.StreamState.video(videoActual) : Messages.StreamState.videoOff(null));
+                    lc.sendStreamState(micOn && micActual != null ? Messages.StreamState.mic(micActual) : Messages.StreamState.micOff(null));
+                    lc.sendStreamState(speakerOn && speakerActual != null ? Messages.StreamState.speaker(speakerActual) : Messages.StreamState.speakerOff(null));
+                }
                 notifyChanged();
             }
             @Override public void onPinRequired(String code, String message) { }
             @Override public void onHandshakeFailed(String code, String message) {
                 Log.w(TAG, "[" + link + "] 握手失败: " + code + " " + message);
             }
-            @Override public void onStreamState(Messages.StreamState s) { connCallback.onStreamState(s); }
+            @Override public void onStreamState(Messages.StreamState s) {
+                // 多链路隔离：通道硬件开关只服从主连接；副链路携带的状态不驱动本地启停，防止副链路抖动误关麦克风/扬声器
+                Log.i(TAG, "[" + link + "] 收到副链路 STREAM_STATE（已忽略硬件开关）: " + s.channel + " on=" + s.on);
+            }
             @Override public void onControl(JSONObject c) { connCallback.onControl(c); }
             @Override public void onError(JSONObject e) { connCallback.onError(e); }
             @Override public void onBye(String reason) { }
             @Override public void onDisconnected(String reason, boolean willReconnect, long retryDelayMs) {
+                BridgeConnection removed;
                 synchronized (connections) {
+                    removed = connections.get(link);
                     connections.remove(link);
                 }
                 linkScheduler.unregister(link);
                 Log.w(TAG, "[" + link + "] 链路断开: " + reason);
-                notifyChanged();
+                // 若断开的是已被晋升为主连接的链路，走统一剩余链路接管判断
+                if (removed != null && removed == conn) {
+                    runOnMain(new Runnable() {
+                        @Override public void run() {
+                            handleDisconnected(reason, willReconnect, retryDelayMs);
+                        }
+                    });
+                } else {
+                    notifyChanged();
+                }
             }
             @Override public void onSpeakerAudio(byte[] pcm, long timestampUs) {
                 connCallback.onSpeakerAudio(pcm, timestampUs);
@@ -883,6 +1078,7 @@ public class BridgeEngine {
         }
         conn = null;
         state = STATE_IDLE;
+        releaseAudioEnhancements();
         notifyChanged();
     }
 
@@ -963,6 +1159,11 @@ public class BridgeEngine {
 
     /** 向所有在线链路广播通道状态（开关/配置变化时调用）。 */
     private void broadcastStreamState(Messages.StreamState st) {
+        if (mode == MODE_LISTEN) {
+            BridgeConnection mc = conn;
+            if (mc != null) mc.sendStreamState(st);
+            return;
+        }
         java.util.List<BridgeConnection> all;
         synchronized (connections) {
             all = new java.util.ArrayList<BridgeConnection>(connections.values());
@@ -1002,10 +1203,56 @@ public class BridgeEngine {
         errorEvent(code, msg);
     }
 
+    private static int linkPriority(String link) {
+        if (ChannelScheduler.LINK_USB.equals(link)) return 3;
+        if (ChannelScheduler.LINK_WIFI.equals(link)) return 2;
+        return 1;
+    }
+
+    private void updateAllAudioFormats(Integer micRate, Integer speakerRate, Integer speakerChannels) {
+        java.util.List<BridgeConnection> all;
+        synchronized (connections) {
+            all = new java.util.ArrayList<BridgeConnection>(connections.values());
+        }
+        for (BridgeConnection c : all) {
+            c.updateAudioFormats(micRate, speakerRate, speakerChannels);
+        }
+    }
+
     private void handleDisconnected(String reason, boolean willReconnect, long delayMs) {
         reconnectDelayMs = delayMs;
+        // 多链路关键保护：清理非活跃非监听连接，若仍有其它 ACTIVE 链路在线则晋升最优链路继续运行，
+        // 绝不因为一条 Wi-Fi 断开就把所有链路从表里清空并关掉还在工作的麦克风/扬声器/相机。
+        final java.util.List<BridgeConnection> activeLinks = new java.util.ArrayList<BridgeConnection>();
+        synchronized (connections) {
+            java.util.Iterator<java.util.Map.Entry<String, BridgeConnection>> it = connections.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, BridgeConnection> e = it.next();
+                BridgeConnection c = e.getValue();
+                if (c == null || (c.getState() != BridgeConnection.STATE_ACTIVE && !c.isListening())) {
+                    it.remove();
+                    linkScheduler.unregister(e.getKey());
+                } else if (c.getState() == BridgeConnection.STATE_ACTIVE) {
+                    activeLinks.add(c);
+                }
+            }
+        }
+        if (!activeLinks.isEmpty()) {
+            BridgeConnection best = activeLinks.get(0);
+            for (BridgeConnection c : activeLinks) {
+                if (linkPriority(c.getLink()) > linkPriority(best.getLink())) best = c;
+            }
+            conn = best;
+            state = STATE_CONNECTED;
+            linkScheduler.register(best.getLink(), best);
+            sendAllStreamStates();
+            Log.i(TAG, "主链路断开(" + reason + ")，已切换到剩余链路 " + best.getLink() + " 继续运行，通道保持开启");
+            notifyChanged();
+            return;
+        }
+
         boolean listening = (mode == MODE_LISTEN && conn != null && conn.isListening());
-        // 断线：停止全部采集/播放，通道复位为 OFF
+        // 无任何在线链路：停止全部采集/播放，通道复位为 OFF
         stopAllChannelsLocal();
         peerName = "";
         peerId = "";
@@ -1167,7 +1414,9 @@ public class BridgeEngine {
     // ---------------------------------------------------------------------
 
     private Messages.VideoConfig desiredVideoConfig() {
-        return new Messages.VideoConfig(prefs.getVideoWidth(), prefs.getVideoHeight(), prefs.getVideoFps(), 0, false);
+        Messages.VideoConfig v = new Messages.VideoConfig(prefs.getVideoWidth(), prefs.getVideoHeight(), prefs.getVideoFps(), 0, false);
+        v.format = "h264";
+        return v;
     }
 
     private static int normalizeRate(int rate) {
@@ -1210,6 +1459,9 @@ public class BridgeEngine {
             videoActual = null;
             errorEvent("camera_permission_denied", "未授予相机权限，请在系统设置中开启后重试");
             return;
+        }
+        if (req.format == null || req.format.length() == 0) {
+            req.format = "h264";
         }
         videoOn = true;
         videoStarting = true;
@@ -1276,8 +1528,11 @@ public class BridgeEngine {
             return;
         }
         micOn = true;
-        micActual = new Messages.AudioConfig(r, 1);
-        Log.i(TAG, "麦克风已开启: " + micActual);
+        // 必须使用硬件实际开启的采样率（部分设备会回退 48k/44.1k），否则 PC 虚拟麦按错误比率重采样导致变调
+        int actualRate = micStreamer.getSampleRate() > 0 ? micStreamer.getSampleRate() : r;
+        micActual = new Messages.AudioConfig(actualRate, 1);
+        updateAllAudioFormats(actualRate, null, null);
+        Log.i(TAG, "麦克风已开启: " + micActual + (actualRate != r ? "（请求 " + r + "Hz 回退）" : ""));
         sendMicState();
         notifyChanged();
     }
@@ -1313,6 +1568,7 @@ public class BridgeEngine {
             return;
         }
         speakerPlayer.stop();
+        speakerPlayer.setInputFormat(rate, channels);
         speakerOn = false;
         speakerActual = null;
         boolean ok = speakerPlayer.start(rate, channels);
@@ -1329,15 +1585,15 @@ public class BridgeEngine {
         }
         speakerOn = true;
         speakerActual = new Messages.AudioConfig(speakerPlayer.getSampleRate(), speakerPlayer.getChannels());
+        speakerPlayer.setInputFormat(rate, channels);
         speakerPlayer.setVolume(prefs.getSpeakerVolume());
+        updateAllAudioFormats(null, rate, channels);
         boolean fallback = (rate != speakerActual.sampleRate || channels != speakerActual.channels);
         Log.i(TAG, "扬声器已开启: " + speakerActual + (fallback ? "（请求 " + rate + "/" + channels + " 不可用，已回退）" : ""));
-        BridgeConnection c = conn;
-        if (c != null) {
-            if (fallback) {
-                // 请求电脑改用实际可用的格式
-                c.sendControl(Messages.controlSetSpeakerConfig(speakerActual.sampleRate, speakerActual.channels));
-            }
+        BridgeConnection c = conn != null ? conn : this.conn;
+        if (c != null && fallback) {
+            // 只在主连接请求电脑切换源格式（多链路下避免副连接分别改不同会话的 slot 导致格式不一致）
+            c.sendControl(Messages.controlSetSpeakerConfig(speakerActual.sampleRate, speakerActual.channels));
         }
         sendSpeakerState();
         notifyChanged();
@@ -1779,12 +2035,10 @@ public class BridgeEngine {
             float fv = (float) v;
             prefs.setSpeakerVolume(fv);
             speakerPlayer.setVolume(fv);
-            Log.i(TAG, "扬声器音量 → " + Math.round(fv * 100) + "%");
-            // 双向音量同步：若与本机最近主动下发的音量不同，说明是电脑侧调节，回写到电脑（防回环）
-            if (Math.abs(fv - lastLocalVolumeSent) > 0.02f) {
-                lastLocalVolumeSent = fv;
-                setPcVolume(fv);
-            }
+            lastLocalVolumeSent = fv;
+            // 电脑侧下发的音量只在本机生效，绝不回发 set_pc_volume：
+            // 否则手机→电脑→手机形成回环，两端音量会来回震荡导致不一致。
+            Log.i(TAG, "电脑侧同步扬声器音量 → " + Math.round(fv * 100) + "%（已抑制回环）");
             notifyChanged();
         } else if (Messages.CMD_MEDIA_STATE.equals(cmd)) {
             Messages.MediaState ms = Messages.MediaState.fromJson(c);

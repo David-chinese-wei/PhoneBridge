@@ -13,6 +13,8 @@ public class Prefs {
     private static final String NAME = "phonebridge_prefs";
 
     private static final String K_HOST = "host";
+    /** Wi-Fi 电脑地址单独保存，避免 USB 模式把 127.0.0.1 写进 K_HOST 后污染无线连接。 */
+    private static final String K_WIFI_HOST = "wifi_host";
     private static final String K_PORT = "port";
     private static final String K_PIN = "pin";
     private static final String K_VIDEO_W = "video_width";
@@ -37,11 +39,20 @@ public class Prefs {
     }
 
     public String getHost() {
-        return sp.getString(K_HOST, "");
+        String h = sp.getString(K_WIFI_HOST, "");
+        if (h == null || h.trim().length() == 0) {
+            h = sp.getString(K_HOST, "");
+            // 旧版本在 USB 模式下把 K_HOST 覆盖为 127.0.0.1；环回地址不能当作 Wi-Fi 电脑地址
+            if ("127.0.0.1".equals(h) || "localhost".equals(h)) {
+                h = "";
+            }
+        }
+        return h == null ? "" : h.trim();
     }
 
     public void setHost(String host) {
-        sp.edit().putString(K_HOST, host == null ? "" : host.trim()).apply();
+        String v = host == null ? "" : host.trim();
+        sp.edit().putString(K_WIFI_HOST, v).putString(K_HOST, v).apply();
     }
 
     public int getPort() {

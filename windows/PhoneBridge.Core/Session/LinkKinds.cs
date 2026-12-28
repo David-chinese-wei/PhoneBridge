@@ -15,8 +15,8 @@ public static class LinkKinds
     /// <summary>参考带宽上限（Mbps），用于调度器估算链路压力；实际速率由实时统计修正。</summary>
     public static double ReferenceMbps(string kind) => kind switch
     {
-        Usb => 30.0,
-        Wifi => 20.0,
+        Usb => 200.0,
+        Wifi => 80.0,
         Bt => 1.2,
         _ => 10.0,
     };

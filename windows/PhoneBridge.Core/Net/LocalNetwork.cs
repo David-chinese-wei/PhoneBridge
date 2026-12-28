@@ -26,6 +26,9 @@ public static class LocalNetwork
                     continue;
                 }
 
+                string nicName = (nic.Name ?? "") + " " + (nic.Description ?? "");
+                bool isUsbRndis = nicName.IndexOf("RNDIS", StringComparison.OrdinalIgnoreCase) >= 0
+                    || nicName.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0;
                 int priority = nic.NetworkInterfaceType switch
                 {
                     NetworkInterfaceType.Wireless80211 => 0,
@@ -49,7 +52,7 @@ public static class LocalNetwork
                     byte[] b = ua.Address.GetAddressBytes();
                     bool isLanPrivate = b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168);
                     bool isBenchmarkRange = b[0] == 198 && (b[1] == 18 || b[1] == 19); // 代理 TUN（Clash/Meta 等）常用假地址段
-                    int score = priority + (isLanPrivate ? 0 : 3) + (isBenchmarkRange ? 20 : 0);
+                    int score = priority + (isLanPrivate ? 0 : 3) + (isBenchmarkRange ? 20 : 0) + (isUsbRndis ? 12 : 0);
                     if (!candidates.Any(c => c.address == ip))
                     {
                         candidates.Add((score, ip));

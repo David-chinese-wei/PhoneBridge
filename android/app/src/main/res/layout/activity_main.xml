@@ -25,9 +25,8 @@
             android:paddingBottom="2dp">
 
             <LinearLayout
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:orientation="vertical">
 
                 <TextView
@@ -52,14 +51,63 @@
                     android:textSize="9sp" />
             </LinearLayout>
 
-            <!-- 页面指示点 -->
+            <!-- 顶部中间剩余空间：「关于」入口（含新版本提示点）+ 紧凑页面指示点 -->
             <LinearLayout
-                android:id="@+id/pageDots"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginRight="10dp"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
                 android:gravity="center_vertical"
-                android:orientation="horizontal" />
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:id="@+id/btnAboutTop"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginLeft="14dp"
+                    android:background="@drawable/bg_pill_ghost"
+                    android:clickable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="10dp">
+
+                    <ImageView
+                        android:layout_width="15dp"
+                        android:layout_height="15dp"
+                        android:contentDescription="点星科技"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_logo_star" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginLeft="5dp"
+                        android:text="关于"
+                        android:textColor="@color/pb_text"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvAboutBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginLeft="6dp"
+                        android:text="● 有新版本"
+                        android:textColor="@color/pb_lime"
+                        android:textSize="9sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/pageDots"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="14dp"
+                    android:layout_marginRight="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvTopStatus"
@@ -380,11 +428,12 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/tvRailVersion"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:gravity="center"
-            android:text="v1.0.0"
+            android:text="v1.2.1"
             android:textColor="#6F7D71"
             android:textSize="9sp" />
     </LinearLayout>

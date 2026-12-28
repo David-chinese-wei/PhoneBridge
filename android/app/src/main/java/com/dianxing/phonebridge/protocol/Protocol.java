@@ -13,6 +13,11 @@ public final class Protocol {
     // flags
     public static final int FLAG_KEYFRAME = 0x01;
     public static final int FLAG_JSON = 0x02;
+    /** AUDIO_FRAME 负载为 Opus 包（而非裸 PCM16LE），仅用于蓝牙低带宽链路。 */
+    public static final int FLAG_AUDIO_OPUS = 0x04;
+    public static final int FLAG_VIDEO_H264 = 0x08;
+    /** WiFi 低延迟 UDP 音频端口（双端同端口互发 Opus 小包）。 */
+    public static final int UDP_AUDIO_PORT = 47812;
 
     // channels
     public static final int CH_CONTROL = 0;

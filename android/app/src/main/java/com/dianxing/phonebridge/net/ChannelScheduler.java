@@ -32,6 +32,7 @@ public class ChannelScheduler {
     public static class LinkSnapshot {
         public String link;
         public boolean active;
+        public int state = -1; // BridgeConnection.STATE_*，供 UI 精确区分在线/连接中/监听/空闲
         public double txKbps;
         public double maxMbps;
         public long totalBytes;
@@ -59,6 +60,7 @@ public class ChannelScheduler {
         double txKbps;
         long droppedVideo;
         long droppedAudio;
+        boolean latencyDropping; // 每条链路独立的 RTT 滞回状态，避免蓝牙高 RTT 污染 WiFi/USB 视频
     }
 
     private static class ChannelState {
@@ -74,8 +76,7 @@ public class ChannelScheduler {
     private final Map<String, LinkState> links = new LinkedHashMap<String, LinkState>();
     private final Map<String, ChannelState> channels = new HashMap<String, ChannelState>();
     private boolean audioPriority = true;
-    // 延迟保护：RTT 过高时暂时跳过视频帧，让心跳/音频先走（丢帧可接受，延迟必须 <0.5s）
-    private boolean latencyDropping = false;
+    // 延迟保护：按链路独立滞回（见 LinkState.latencyDropping）
     // 音频（麦克风/扬声器）粘性链路：同一通道音频帧必须走同一条链路，否则跨 TCP 连接会乱序 → 声音卡顿。
     private final Map<String, String> audioSticky = new HashMap<String, String>();
 
@@ -89,10 +90,20 @@ public class ChannelScheduler {
     }
 
     public static double referenceMbps(String link) {
-        if (LINK_USB.equals(link)) return 30.0;
-        if (LINK_BT.equals(link)) return 1.2;
-        return 20.0;
+        if (LINK_USB.equals(link)) return 200.0;
+        if (LINK_BT.equals(link)) return 2.0;
+        return 80.0;
     }
+
+    /** H.264 切换视频输出链路时请求编码器立即产出关键帧（IDR），防止跨链路参考帧断裂花屏。 */
+    public interface VideoRouteListener {
+        void onVideoRouteChanged();
+    }
+
+    private VideoRouteListener videoRouteListener;
+    public void setVideoRouteListener(VideoRouteListener l) { this.videoRouteListener = l; }
+    private String videoStickyLink;
+    private boolean videoNeedKeyframe;
 
     public static String normalize(String link) {
         if (link == null) return LINK_WIFI;
@@ -129,6 +140,7 @@ public class ChannelScheduler {
             for (Map.Entry<String, LinkState> e : links.entrySet()) {
                 if (e.getValue().conn == conn) {
                     links.remove(e.getKey());
+                    if (e.getKey().equals(videoStickyLink)) videoStickyLink = null;
                     break;
                 }
             }
@@ -236,48 +248,123 @@ public class ChannelScheduler {
     }
 
     public boolean sendVideoFrame(byte[] jpeg, long timestampUs) {
+        return sendVideoFrame(jpeg, timestampUs, (byte) Protocol.FLAG_KEYFRAME);
+    }
+
+    public boolean sendVideoFrame(byte[] jpeg, long timestampUs, byte flags) {
         if (jpeg == null || jpeg.length == 0) return false;
-        LinkState st;
+        boolean isH264 = (flags & Protocol.FLAG_VIDEO_H264) != 0;
+        boolean keyframe = (flags & Protocol.FLAG_KEYFRAME) != 0;
+        LinkState st = null;
         boolean dropped = false;
+        boolean routeChanged = false;
         synchronized (lock) {
-            // 过载保护：视频队列已积压时丢新帧，绝不让视频占满链路阻塞麦克风
-            if (audioPriority && anyAudioCongestedLocked()) {
-                channels.get(CH_VIDEO).dropped++;
-                return true;
-            }
-            st = pickLocked(CH_VIDEO);
-            if (st == null) return false;
-            // 延迟保护：所选视频链路 RTT > 600ms 时跳过视频排空队列；< 450ms 再恢复（滞回）。
-            // 只看 pickLocked 实际选中的链路（之前看全部允许链路的 max → 空闲链路 RTT 卡住会永远 0fps）。
-            double rtt = st.conn.getStats().rttMs;
-            if (latencyDropping) {
-                if (rtt < 450) latencyDropping = false;
-            } else if (rtt > 600) {
-                latencyDropping = true;
-            }
-            if (latencyDropping) {
-                st.droppedVideo++;
-                channels.get(CH_VIDEO).dropped++;
-                return true;
-            }
-            dropped = isCongestedLocked(st, CH_VIDEO);
-            if (dropped) {
-                st.droppedVideo++;
-                channels.get(CH_VIDEO).dropped++;
+            if (isH264) {
+                // H.264 P 帧依赖参考链：必须固定在同一条链路发送；仅在拥塞/断线时切换并请求 IDR
+                LinkState sticky = null;
+                if (videoStickyLink != null) {
+                    LinkState cand = links.get(videoStickyLink);
+                    if (cand != null && cand.conn.getState() == BridgeConnection.STATE_ACTIVE
+                            && cand.conn.pendingVideo() < 4 && cand.conn.currentRttMs() < 600) {
+                        sticky = cand;
+                    }
+                }
+                if (sticky != null) {
+                    st = sticky;
+                } else {
+                    String prev = videoStickyLink;
+                    st = pickLocked(CH_VIDEO);
+                    videoStickyLink = st != null ? st.link : null;
+                    if (st != null && !st.link.equals(prev)) {
+                        routeChanged = true;
+                        videoNeedKeyframe = true;
+                    }
+                }
             } else {
-                channels.get(CH_VIDEO).used.add(st.link);
+                st = pickLocked(CH_VIDEO);
+            }
+            if (st == null) return false;
+
+            // 音频优先只针对“所选中的这条链路”，且只在音频已明显积压(>=8块)时暂停新视频帧
+            if (audioPriority && st.conn.getState() == BridgeConnection.STATE_ACTIVE
+                    && st.conn.pendingAudio() >= 8) {
+                if (!isH264 || keyframe) {
+                    if (isH264) { videoNeedKeyframe = true; requestVideoKeyframeLocked(); }
+                    st.droppedVideo++;
+                    channels.get(CH_VIDEO).dropped++;
+                    return true;
+                }
+            }
+
+            double rtt = st.conn.currentRttMs();
+            if (st.latencyDropping) {
+                if (rtt < 450) st.latencyDropping = false;
+            } else if (rtt > 700) {
+                st.latencyDropping = true;
+            }
+            if (st.latencyDropping) {
+                if (isH264 && keyframe) {
+                    // 关键帧尽量保活，但已在滞回中则仍需等恢复
+                }
+                st.droppedVideo++;
+                channels.get(CH_VIDEO).dropped++;
+                if (isH264) { videoNeedKeyframe = true; requestVideoKeyframeLocked(); }
+                return true;
+            }
+
+            if (isH264) {
+                // 队列积压时只丢非关键帧，关键帧放行；一旦丢了 P 帧就必须等下一个 IDR 才能继续发，避免花屏
+                if (videoNeedKeyframe && !keyframe) {
+                    st.droppedVideo++;
+                    channels.get(CH_VIDEO).dropped++;
+                    return true;
+                }
+                if (!keyframe && isCongestedLocked(st, CH_VIDEO)) {
+                    videoNeedKeyframe = true;
+                    st.droppedVideo++;
+                    channels.get(CH_VIDEO).dropped++;
+                    requestVideoKeyframeLocked();
+                    return true;
+                }
+                if (keyframe) videoNeedKeyframe = false;
+            } else {
+                dropped = isCongestedLocked(st, CH_VIDEO);
+                if (dropped) {
+                    st.droppedVideo++;
+                    channels.get(CH_VIDEO).dropped++;
+                }
             }
         }
-        Frame f = new Frame(Protocol.TYPE_VIDEO_FRAME, Protocol.CH_VIDEO, Protocol.FLAG_KEYFRAME, timestampUs, jpeg);
-        st.conn.sendVideoFrameDirect(f);
+        if (routeChanged) requestVideoKeyframeLocked();
+        Frame f = new Frame(Protocol.TYPE_VIDEO_FRAME, Protocol.CH_VIDEO, flags, timestampUs, jpeg);
+        boolean ok = !dropped && st.conn.sendVideoFrameDirectToLink(st.link, f);
         synchronized (lock) {
             ChannelState cs = channels.get(CH_VIDEO);
-            if (cs != null && !dropped) {
+            if (ok && cs != null) {
+                cs.used.add(st.link);
                 cs.sentFrames++;
                 cs.sentBytes += jpeg.length;
+            } else if (!ok) {
+                st.droppedVideo++;
+                if (cs != null) cs.dropped++;
+                if (isH264) {
+                    videoNeedKeyframe = true;
+                    videoStickyLink = null;
+                }
             }
         }
         return true;
+    }
+
+    private void requestVideoKeyframeLocked() {
+        final VideoRouteListener l = videoRouteListener;
+        if (l != null) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { l.onVideoRouteChanged(); } catch (Throwable ignore) { }
+                }
+            }, "h264-keyframe-req").start();
+        }
     }
 
     public boolean sendMicAudio(byte[] pcm, long timestampUs) {
@@ -286,31 +373,27 @@ public class ChannelScheduler {
         synchronized (lock) {
             st = pickLocked(CH_MIC);
             if (st == null) return false;
-            channels.get(CH_MIC).used.add(st.link);
         }
         Frame f = new Frame(Protocol.TYPE_AUDIO_FRAME, Protocol.CH_MICROPHONE, 0, timestampUs, pcm);
-        st.conn.sendMicAudioDirect(f);
+        boolean ok = st.conn.sendMicAudioDirectToLink(st.link, f);
         synchronized (lock) {
             ChannelState cs = channels.get(CH_MIC);
             if (cs != null) {
-                cs.sentFrames++;
-                cs.sentBytes += pcm.length;
+                if (ok) {
+                    cs.used.add(st.link);
+                    cs.sentFrames++;
+                    cs.sentBytes += pcm.length;
+                } else {
+                    cs.dropped++;
+                }
             }
+            if (!ok) st.droppedAudio++;
         }
-        return true;
-    }
-
-    private boolean anyAudioCongestedLocked() {
-        for (LinkState st : links.values()) {
-            if (st.conn.getState() == BridgeConnection.STATE_ACTIVE && st.conn.pendingAudio() >= 4) {
-                return true;
-            }
-        }
-        return false;
+        return ok;
     }
 
     private boolean isCongestedLocked(LinkState st, String channel) {
-        if (CH_VIDEO.equals(channel)) return st.conn.pendingVideo() >= 2;
+        if (CH_VIDEO.equals(channel)) return st.conn.pendingVideo() >= 6;
         return st.conn.pendingAudio() >= 6;
     }
 
@@ -327,8 +410,23 @@ public class ChannelScheduler {
                 for (LinkState st : links.values()) {
                     if (!sticky.equals(st.link)) continue;
                     if (st.conn.getState() != BridgeConnection.STATE_ACTIVE) continue;
-                    if (allowed != null && !allowed.contains(st.link)) continue;
-                    return st;
+                    if (allowed != null && !allowed.contains(st.link)) break;
+                    // 拥塞逃逸：粘性链路音频积压或 RTT 过高时不再死磕，允许重选其它链路
+                    boolean congested = st.conn.pendingAudio() >= 8 || st.conn.currentRttMs() > 450;
+                    if (!congested) return st;
+                    break;
+                }
+            }
+        }
+
+        // 视频未显式指定蓝牙时，若存在其它可用链路则避开 1.2Mbps 蓝牙（防视频挤死同链路音频）
+        boolean avoidBt = CH_VIDEO.equals(channel) && (allowed == null || !allowed.contains(LINK_BT));
+        if (avoidBt) {
+            avoidBt = false;
+            for (LinkState st : links.values()) {
+                if (!LINK_BT.equals(st.link) && st.conn.getState() == BridgeConnection.STATE_ACTIVE) {
+                    avoidBt = true;
+                    break;
                 }
             }
         }
@@ -338,9 +436,10 @@ public class ChannelScheduler {
         for (LinkState st : links.values()) {
             if (st.conn.getState() != BridgeConnection.STATE_ACTIVE) continue;
             if (allowed != null && !allowed.contains(st.link)) continue;
+            if (avoidBt && LINK_BT.equals(st.link)) continue;
             double mbps = referenceMbps(st.link);
             int pending = st.conn.pendingTotal();
-            double load = (st.conn.pendingVideo() * 100000.0 + st.conn.pendingAudio() * 1800.0)
+            double load = (st.conn.pendingVideo() * 20000.0 + st.conn.pendingAudio() * 1800.0)
                     / Math.max(1.0, mbps * 125000.0);
             // 速度基罚：空闲时不会随机挑中 1.2Mbps 的蓝牙来发 720p 视频（以前 pending=0 时所有链路 score=0，
             // HashMap 遍历先遇到蓝牙就把视频塞进蓝牙 → 整个发送队列卡死）。速度越快基罚越小。
@@ -390,7 +489,8 @@ public class ChannelScheduler {
             for (LinkState st : links.values()) {
                 LinkSnapshot s = new LinkSnapshot();
                 s.link = st.link;
-                s.active = st.conn.getState() == BridgeConnection.STATE_ACTIVE;
+                s.state = st.conn.getState();
+                s.active = s.state == BridgeConnection.STATE_ACTIVE;
                 s.txKbps = Math.round(st.txKbps * 10) / 10.0;
                 s.maxMbps = referenceMbps(st.link);
                 s.totalBytes = st.totalBytes;

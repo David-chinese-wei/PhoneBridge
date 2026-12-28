@@ -47,18 +47,18 @@ PhoneBridge/
 ```powershell
 .\scripts\build-android.ps1   -Proxy http://127.0.0.1:7890   # 单测 + debug/release APK → dist\android\
 .\scripts\build-windows.ps1   -Proxy http://127.0.0.1:7890   # 编译 + 单测 + 自包含发布 + 便携 zip
-.\scripts\build-installer.ps1                                 # Inno Setup → dist\PhoneBridge-Setup-1.0.0.exe
+.\scripts\build-installer.ps1                                 # Inno Setup → dist\PhoneBridge-Setup-1.1.0.exe
 ```
 
 产物：
 
 | 文件 | 说明 |
 |------|------|
-| `dist\android\PhoneBridge-1.0.0-release.apk` | 正式签名 APK（minSdk 23，targetSdk 34） |
-| `dist\android\PhoneBridge-1.0.0-debug.apk` | 调试 APK |
+| `dist\android\PhoneBridge-1.1.0-release.apk` | 正式签名 APK（minSdk 23，targetSdk 34） |
+| `dist\android\PhoneBridge-1.1.0-debug.apk` | 调试 APK |
 | `dist\PhoneBridge-win-x64\` | Windows 自包含便携版目录（直接运行 `PhoneBridge.exe`） |
-| `dist\PhoneBridge-1.0.0-win-x64-portable.zip` | 便携版压缩包 |
-| `dist\PhoneBridge-Setup-1.0.0.exe` | Windows 安装包（开始菜单/桌面快捷方式、卸载） |
+| `dist\PhoneBridge-1.1.0-win-x64-portable.zip` | 便携版压缩包 |
+| `dist\PhoneBridge-Setup-1.1.0.exe` | Windows 安装包（开始菜单/桌面快捷方式、卸载） |
 
 ## 4. 手动构建（Android）
 
@@ -130,4 +130,4 @@ python scripts\test\sim_phone.py --host 127.0.0.1 --port 47811 --pin 1234 --seco
 | Gradle 下载依赖 TLS 握手失败 | 检查代理是否可用（`systemProp.https.proxyHost/Port`），或改用可用的镜像 |
 | `未找到 .NET 8 SDK` | 将 .NET SDK 8 解压/安装到 `E:\phonebridge-tools\dotnet`，或安装到系统目录并确保 `dotnet --list-sdks` 有 8.0.x |
 | 构建脚本报 `未找到 ISCC.exe` | 安装 Inno Setup 6 到 `E:\phonebridge-tools\InnoSetup`，或传 `-IsccPath` |
-| APK 安装到 Android 6 提示解析错误 | 确认安装的是 `dist\android\PhoneBridge-1.0.0-release.apk`（minSdk 23，未启用仅高版本支持的压缩/格式） |
+| APK 安装到 Android 6 提示解析错误 | 确认安装的是 `dist\android\PhoneBridge-1.1.0-release.apk`（minSdk 23，未启用仅高版本支持的压缩/格式） |

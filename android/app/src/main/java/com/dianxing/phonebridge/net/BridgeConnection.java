@@ -1,5 +1,6 @@
 package com.dianxing.phonebridge.net;
 
+import com.dianxing.phonebridge.media.OpusAudioCodec;
 import com.dianxing.phonebridge.protocol.Frame;
 import com.dianxing.phonebridge.protocol.FrameCodec;
 import com.dianxing.phonebridge.protocol.Messages;
@@ -41,9 +42,9 @@ public class BridgeConnection {
     public static final int STATE_RECONNECT_WAIT = 4;
     public static final int STATE_LISTENING = 5;
 
-    private static final int CTRL_QUEUE_CAP = 64;
-    private static final int VIDEO_QUEUE_CAP = 2;
-    private static final int AUDIO_QUEUE_CAP = 6;
+    private static final int CTRL_QUEUE_CAP = 128;
+    private static final int VIDEO_QUEUE_CAP = 6;
+    private static final int AUDIO_QUEUE_CAP = 16;
 
     /** 蓝牙 RFCOMM 服务 UUID（与 Windows 端 RfcommServiceProvider 一致）。 */
     public static final UUID BT_SERVICE_UUID = UUID.fromString("a4f8e1b0-7c2d-4e35-9a10-6b5c0d8e2f41");
@@ -55,7 +56,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.0.0";
+        public String appVersion = "1.1.0";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -144,6 +145,7 @@ public class BridgeConnection {
 
     // guarded by lock
     private Session session;
+    private final java.util.List<Session> listenerSessions = new java.util.ArrayList<Session>();
     private ServerSocket serverSocket;
     private Thread acceptThread;
 
@@ -160,12 +162,18 @@ public class BridgeConnection {
         scheduler.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
-                Session s = session;
-                if (s != null) {
-                    try {
-                        s.tick();
-                    } catch (Throwable t) {
-                        log("tick 异常: " + t);
+                if (role == ROLE_LISTENER) {
+                    java.util.List<Session> snapshot;
+                    synchronized (lock) {
+                        snapshot = new java.util.ArrayList<Session>(listenerSessions);
+                    }
+                    for (Session s : snapshot) {
+                        try { s.tick(); } catch (Throwable t) { log("tick 异常: " + t); }
+                    }
+                } else {
+                    Session s = session;
+                    if (s != null) {
+                        try { s.tick(); } catch (Throwable t) { log("tick 异常: " + t); }
                     }
                 }
             }
@@ -189,9 +197,33 @@ public class BridgeConnection {
         autoReconnect = on;
     }
 
+    private final OpusAudioCodec opusCodec = new OpusAudioCodec();
+    private volatile boolean opusEnabled;
+    private volatile int micRate = 48000;
+    private volatile int micChannels = 1;
+    private volatile int speakerRate = 48000;
+    private volatile int speakerChannels = 2;
+
+    /** 动态更新本连接音频编解码的源/目标格式（采集回退或扬声器重配时调用，避免 Opus 按旧采样率切帧）。 */
+    public void updateAudioFormats(Integer newMicRate, Integer newSpeakerRate, Integer newSpeakerChannels) {
+        if (newMicRate != null && newMicRate > 0) micRate = newMicRate;
+        if (newSpeakerRate != null && newSpeakerRate > 0) speakerRate = newSpeakerRate;
+        if (newSpeakerChannels != null && (newSpeakerChannels == 1 || newSpeakerChannels == 2)) {
+            speakerChannels = newSpeakerChannels;
+        }
+    }
+
     public void setLocalInfo(LocalInfo info) {
         if (info != null) {
             localInfo = info;
+            if (info.config != null && info.config.mic != null) {
+                micRate = info.config.mic.sampleRate > 0 ? info.config.mic.sampleRate : 48000;
+                micChannels = info.config.mic.channels > 0 ? info.config.mic.channels : 1;
+            }
+            if (info.config != null && info.config.speaker != null) {
+                speakerRate = info.config.speaker.sampleRate > 0 ? info.config.speaker.sampleRate : 48000;
+                speakerChannels = info.config.speaker.channels > 0 ? info.config.speaker.channels : 2;
+            }
         }
     }
 
@@ -217,6 +249,13 @@ public class BridgeConnection {
             role = ROLE_DIALER;
             this.host = host;
             this.port = port;
+            // 自动纠正未显式设置 link 的直连场景：连回环或 USB 网络共享子网即 USB 链路
+            if (("wifi".equals(link) || link == null) && host != null) {
+                if ("127.0.0.1".equals(host) || "localhost".equals(host)
+                        || com.dianxing.phonebridge.util.NetworkUtils.isUsbIpv4(host)) {
+                    link = "usb";
+                }
+            }
             running = true;
             reconnectAttempt = 0;
         }
@@ -260,47 +299,78 @@ public class BridgeConnection {
         }
         final Session s = new Session(ROLE_DIALER);
         Closeable sock = null;
+        java.util.concurrent.ExecutorService connectExec = null;
         try {
             android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
             if (adapter == null || !adapter.isEnabled()) {
                 throw new IOException("蓝牙未开启");
             }
-            android.bluetooth.BluetoothDevice device = adapter.getRemoteDevice(btAddress);
-            android.bluetooth.BluetoothSocket bs = device.createRfcommSocketToServiceRecord(BT_SERVICE_UUID);
-            sock = bs;
-            bs.connect();
-            synchronized (lock) {
+            if (btAddress == null || !btAddress.matches("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")) {
+                throw new IOException("蓝牙 MAC 地址无效: " + btAddress);
+            }
+            // Android 官方要求：蓝牙扫描期间 RFCOMM connect 极易失败，连接前先取消发现
+            try {
+                if (adapter.isDiscovering()) {
+                    adapter.cancelDiscovery();
+                }
+            } catch (Throwable ignore) {
+                // 忽略权限差异
+            }
+            final android.bluetooth.BluetoothDevice device = adapter.getRemoteDevice(btAddress);
+            try {
+                if (adapter.isDiscovering()) adapter.cancelDiscovery();
+            } catch (Throwable ignore) { }
+
+            // 依次尝试标准 SPP/自定义 UUID 与 RFCOMM 通道 1~5（部分 Windows 蓝牙栈 SDP 查询不到 UUID）
+            java.util.List<android.bluetooth.BluetoothSocket> sockets = new java.util.ArrayList<android.bluetooth.BluetoothSocket>();
+            try { sockets.add(device.createRfcommSocketToServiceRecord(BT_SERVICE_UUID)); } catch (Throwable ignore) { }
+            try { sockets.add(device.createRfcommSocketToServiceRecord(java.util.UUID.fromString("00001101-0000-1000-8000-00805f9b34fb"))); } catch (Throwable ignore) { }
+            for (int ch = 1; ch <= 5; ch++) {
+                try {
+                    java.lang.reflect.Method m = device.getClass().getMethod("createRfcommSocket", int.class);
+                    sockets.add((android.bluetooth.BluetoothSocket) m.invoke(device, ch));
+                } catch (Throwable ignore) {
+                    break;
+                }
+            }
+
+            android.bluetooth.BluetoothSocket connected = null;
+            String lastErr = "无可用蓝牙通道";
+            for (final android.bluetooth.BluetoothSocket cand : sockets) {
                 if (!running) {
-                    closeQuietly(bs);
+                    closeQuietly(cand);
                     return;
                 }
-                session = s;
+                final java.util.concurrent.atomic.AtomicReference<IOException> errRef = new java.util.concurrent.atomic.AtomicReference<IOException>();
+                final java.util.concurrent.ExecutorService exec = Executors.newSingleThreadExecutor(new ThreadFactory() {
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "bt-rfcomm-connect");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+                try {
+                    exec.submit(new Runnable() {
+                        @Override public void run() {
+                            try { cand.connect(); } catch (IOException e) { errRef.set(e); }
+                        }
+                    }).get(8, TimeUnit.SECONDS);
+                    if (errRef.get() == null) {
+                        connected = cand;
+                        break;
+                    }
+                    lastErr = errRef.get().getMessage();
+                } catch (Throwable t) {
+                    lastErr = t.getMessage() != null ? t.getMessage() : t.toString();
+                } finally {
+                    exec.shutdownNow();
+                }
+                closeQuietly(cand);
             }
-            setState(STATE_HANDSHAKING, "bt handshake");
-            s.attachStream(bs.getInputStream(), bs.getOutputStream(), bs, initialPin);
-        } catch (Throwable t) {
-            closeQuietly(sock);
-            log("蓝牙连接失败: " + t.getMessage());
-            if (!s.ended.get()) {
-                onSessionEnded(s, "connect_failed");
+            if (connected == null) {
+                throw new IOException("蓝牙 RFCOMM 连接失败（请确认电脑端 PhoneBridge 已启动、蓝牙已开启且已配对）：" + lastErr);
             }
-        }
-    }
-
-    private void dialerConnect(String initialPin) {
-        if (!running || role != ROLE_DIALER) {
-            return;
-        }
-        final String h = host;
-        final int p = port;
-        log("TCP 连接 " + h + ":" + p + " ...");
-        final Session s = new Session(ROLE_DIALER);
-        Socket sock = null;
-        try {
-            sock = new Socket();
-            sock.connect(new InetSocketAddress(h, p), 5000);
-            sock.setTcpNoDelay(true);
-            sock.setSoTimeout(0);
+            sock = connected;
             synchronized (lock) {
                 if (!running) {
                     closeQuietly(sock);
@@ -308,8 +378,9 @@ public class BridgeConnection {
                 }
                 session = s;
             }
-            setState(STATE_HANDSHAKING, "handshake");
-            s.attach(sock, initialPin);
+            setState(STATE_HANDSHAKING, "bt handshake");
+            android.bluetooth.BluetoothSocket finalBs = connected;
+            s.attachStream(finalBs.getInputStream(), finalBs.getOutputStream(), finalBs, initialPin);
         } catch (IOException e) {
             closeQuietly(sock);
             log("连接失败: " + e.getMessage());
@@ -337,6 +408,46 @@ public class BridgeConnection {
             s.sendHello(pin == null ? "" : pin);
         }
     }
+
+    private void dialerConnect(String initialPin) {
+        if (!running || role != ROLE_DIALER) {
+            return;
+        }
+        final String h = host;
+        final int p = port;
+        log("TCP 连接 " + h + ":" + p + " ...");
+        final Session s = new Session(ROLE_DIALER);
+        Socket sock = null;
+        try {
+            sock = new Socket();
+            sock.connect(new InetSocketAddress(h, p), 5000);
+            sock.setTcpNoDelay(true);
+            sock.setSoTimeout(0);
+            try { sock.setSendBufferSize(2 * 1024 * 1024); sock.setReceiveBufferSize(2 * 1024 * 1024); } catch (Throwable ignore) { }
+            synchronized (lock) {
+                if (!running) {
+                    closeQuietly(sock);
+                    return;
+                }
+                session = s;
+            }
+            setState(STATE_HANDSHAKING, "handshake");
+            s.attach(sock, initialPin);
+        } catch (IOException e) {
+            closeQuietly(sock);
+            log("连接失败: " + e.getMessage());
+            if (!s.ended.get()) {
+                onSessionEnded(s, "connect_failed");
+            }
+        } catch (Throwable t) {
+            closeQuietly(sock);
+            log("连接异常: " + t);
+            if (!s.ended.get()) {
+                onSessionEnded(s, "connect_failed");
+            }
+        }
+    }
+
 
     // ---------------------------------------------------------------------
     // 监听方
@@ -396,23 +507,36 @@ public class BridgeConnection {
             try {
                 sock.setTcpNoDelay(true);
                 sock.setSoTimeout(0);
+                sock.setSendBufferSize(2 * 1024 * 1024);
+                sock.setReceiveBufferSize(2 * 1024 * 1024);
             } catch (IOException ignore) {
                 // 忽略设置失败
             }
+            // 多链路监听：允许 WiFi + USB(RNDIS/adb) 多条 TCP 同时接入，不再因为已有会话就回 busy 拒绝。
+            // 上限 6 条并发会话防恶意占满；握手成功后按 hello.link 去重替换同链路旧会话。
             Session ns = new Session(ROLE_LISTENER);
-            boolean busy;
+            String inferred = inferLinkFromSocket(sock);
+            ns.sessionLink = inferred;
+            java.util.List<Session> toClose = new java.util.ArrayList<Session>();
             synchronized (lock) {
-                busy = session != null;
-                if (!busy) {
-                    session = ns;
+                listenerSessions.add(ns);
+                // 先清理已结束会话
+                for (java.util.Iterator<Session> it = listenerSessions.iterator(); it.hasNext(); ) {
+                    Session old = it.next();
+                    if (old.aborted || old.ended.get()) it.remove();
                 }
+                if (listenerSessions.size() > 6) {
+                    // 淘汰最早的未握手或已失效会话
+                    Session oldest = listenerSessions.get(0);
+                    if (!oldest.ended.get() && !oldest.aborted) toClose.add(oldest);
+                }
+                session = pickPrimaryListenerLocked();
             }
-            if (busy) {
-                log("已有活动会话，回复 busy 并关闭 " + sock.getRemoteSocketAddress());
-                sendBusyAndClose(sock);
-                continue;
+            for (Session old : toClose) {
+                listenerSessions.remove(old);
+                try { old.closeGraceful("busy", true); } catch (Throwable ignore) { }
             }
-            log("接受连接: " + sock.getRemoteSocketAddress());
+            log("接受连接: " + sock.getRemoteSocketAddress() + " 推断链路=" + inferred);
             ns.attach(sock, null);
         }
         log("监听循环结束");
@@ -440,10 +564,29 @@ public class BridgeConnection {
 
     /** 用户主动断开：拨号方不重连；监听方停止监听；活动会话发送 BYE 后关闭。 */
     public void disconnect(String reason) {
-        Session s;
+        Session s = session;
+        java.util.List<Session> targets;
         synchronized (lock) {
             running = false;
-            s = session;
+            targets = new java.util.ArrayList<Session>(listenerSessions);
+            if (session != null && !targets.contains(session)) targets.add(session);
+            if (targets.isEmpty() && session != null) targets.add(session);
+            if (role == ROLE_LISTENER) targets = new java.util.ArrayList<Session>(listenerSessions);
+        }
+        s = session != null ? session : (targets.isEmpty() ? null : targets.get(0));
+        if (role == ROLE_LISTENER) {
+            for (final Session fs : targets) {
+                fs.closeGraceful(reason, true);
+                scheduler.schedule(new Runnable() {
+                    @Override public void run() { if (!fs.ended.get()) fs.abort(reason); }
+                }, 800, TimeUnit.MILLISECONDS);
+            }
+            closeServerQuietly();
+            listenerSessions.clear();
+            session = null;
+            setState(STATE_IDLE, reason);
+            cb.onDisconnected(reason, false, 0);
+            return;
         }
         if (s != null) {
             s.closeGraceful(reason, true);
@@ -494,6 +637,14 @@ public class BridgeConnection {
             s = session;
             session = null;
         }
+        java.util.List<Session> allL;
+        synchronized (lock) {
+            allL = new java.util.ArrayList<Session>(listenerSessions);
+            listenerSessions.clear();
+        }
+        for (Session ls : allL) {
+            ls.abort("shutdown");
+        }
         if (s != null) {
             s.abort("shutdown");
         }
@@ -504,6 +655,78 @@ public class BridgeConnection {
     // ---------------------------------------------------------------------
     // 发送 API（线程安全）
     // ---------------------------------------------------------------------
+
+    private static String inferLinkFromSocket(Socket sock) {
+        try {
+            String localIp = sock.getLocalAddress() != null ? sock.getLocalAddress().getHostAddress() : "";
+            String remoteIp = sock.getInetAddress() != null ? sock.getInetAddress().getHostAddress() : "";
+            if ("127.0.0.1".equals(remoteIp) || "::1".equals(remoteIp)) return "usb";
+            if (com.dianxing.phonebridge.util.NetworkUtils.isUsbIpv4(localIp) || com.dianxing.phonebridge.util.NetworkUtils.isUsbIpv4(remoteIp)) return "usb";
+        } catch (Throwable ignore) { }
+        return "wifi";
+    }
+
+    private static String normalizeLinkKind(String raw, String fallback) {
+        if (raw == null || raw.trim().length() == 0) return fallback;
+        String s = raw.trim().toLowerCase(java.util.Locale.US);
+        if ("bt".equals(s) || "bluetooth".equals(s) || "rfcomm".equals(s)) return "bt";
+        if ("usb".equals(s) || "adb".equals(s) || "wire".equals(s)) return "usb";
+        return "wifi";
+    }
+
+    /** 主会话优先级：USB > WiFi > 蓝牙；偏好已完成握手的会话。 */
+    private Session pickPrimaryListenerLocked() {
+        Session best = null;
+        int bestRank = -1;
+        for (Session s : listenerSessions) {
+            if (s.aborted || s.closing || s.ended.get()) continue;
+            String lk = s.sessionLink != null ? s.sessionLink : "wifi";
+            int rank = ("usb".equals(lk) ? 30 : ("wifi".equals(lk) ? 20 : 10)) + (s.handshakeDone ? 2 : 1);
+            if (rank > bestRank) { bestRank = rank; best = s; }
+        }
+        return best;
+    }
+
+    private java.util.List<Session> activeTargetSessions() {
+        if (role != ROLE_LISTENER) {
+            Session s = activeSession();
+            return s == null ? java.util.Collections.<Session>emptyList() : java.util.Collections.singletonList(s);
+        }
+        java.util.List<Session> out = new java.util.ArrayList<Session>();
+        synchronized (lock) {
+            for (Session s : listenerSessions) {
+                if (!s.aborted && !s.closing && s.handshakeDone) out.add(s);
+            }
+        }
+        return out;
+    }
+
+    public int getActiveSessionCount() {
+        if (role != ROLE_LISTENER) {
+            return activeSession() != null ? 1 : 0;
+        }
+        int n = 0;
+        synchronized (lock) {
+            for (Session s : listenerSessions) if (!s.aborted && !s.ended.get()) n++;
+        }
+        return n;
+    }
+
+    public java.util.List<String> getActiveListenerLinks() {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        synchronized (lock) {
+            for (Session ls : listenerSessions) {
+                if (!ls.aborted && !ls.closing && ls.handshakeDone && ls.sessionLink != null && !out.contains(ls.sessionLink)) {
+                    out.add(ls.sessionLink);
+                }
+            }
+        }
+        return out;
+    }
+
+    public String getRemoteHost() {
+        return host;
+    }
 
     private Session activeSession() {
         Session s;
@@ -517,30 +740,21 @@ public class BridgeConnection {
     }
 
     public boolean sendStreamState(Messages.StreamState st) {
-        Session s = activeSession();
-        if (s == null) {
-            return false;
-        }
-        s.sendJson(Protocol.TYPE_STREAM_STATE, st.toJson());
-        return true;
+        java.util.List<Session> targets = activeTargetSessions();
+        for (Session s : targets) s.sendJson(Protocol.TYPE_STREAM_STATE, st.toJson());
+        return !targets.isEmpty();
     }
 
     public boolean sendControl(JSONObject control) {
-        Session s = activeSession();
-        if (s == null) {
-            return false;
-        }
-        s.sendJson(Protocol.TYPE_CONTROL, control);
-        return true;
+        java.util.List<Session> targets = activeTargetSessions();
+        for (Session s : targets) s.sendJson(Protocol.TYPE_CONTROL, control);
+        return !targets.isEmpty();
     }
 
     public boolean sendError(String code, String message) {
-        Session s = activeSession();
-        if (s == null) {
-            return false;
-        }
-        s.sendJson(Protocol.TYPE_ERROR, Messages.buildError(code, message));
-        return true;
+        java.util.List<Session> targets = activeTargetSessions();
+        for (Session s : targets) s.sendJson(Protocol.TYPE_ERROR, Messages.buildError(code, message));
+        return !targets.isEmpty();
     }
 
     /** 发送一帧 JPEG；队列上限 2 帧，满则丢最旧并计入 droppedVideo。 */
@@ -562,22 +776,65 @@ public class BridgeConnection {
 
     /** 供 ChannelScheduler 直接投递已构造的视频/麦克风帧。 */
     public boolean sendVideoFrameDirect(Frame f) {
-        Session s = activeSession();
-        if (s == null || f == null || f.payload == null || f.payload.length == 0
+        return sendVideoFrameDirectToLink(null, f);
+    }
+
+    /**
+     * 按调度器选中的物理链路定向投递视频帧。
+     * 修复监听模式下多条会话并存时只投给内部主会话（优先 USB）导致 WiFi 链路空转的问题。
+     */
+    public boolean sendVideoFrameDirectToLink(String linkKind, Frame f) {
+        if (f == null || f.payload == null || f.payload.length == 0
                 || f.payload.length > Protocol.MAX_PAYLOAD) {
             return false;
         }
+        Session s = resolveSessionForLink(linkKind);
+        if (s == null || !s.handshakeDone || s.aborted || s.closing) return false;
         s.enqueueMedia(Protocol.CH_VIDEO, f, s.videoQ, VIDEO_QUEUE_CAP);
         return true;
     }
 
+    private Session resolveSessionForLink(String linkKind) {
+        if (role != ROLE_LISTENER) return activeSession();
+        String target = linkKind == null ? null : normalizeLinkKind(linkKind, linkKind);
+        synchronized (lock) {
+            if (target != null) {
+                for (Session ls : listenerSessions) {
+                    if (target.equals(ls.sessionLink) && ls.handshakeDone && !ls.aborted && !ls.closing && !ls.ended.get()) {
+                        return ls;
+                    }
+                }
+                return null;
+            }
+            Session prim = pickPrimaryListenerLocked();
+            if (prim != null && prim.handshakeDone) return prim;
+            for (Session ls : listenerSessions) {
+                if (ls.handshakeDone && !ls.aborted && !ls.closing) return ls;
+            }
+            return null;
+        }
+    }
+
     public boolean sendMicAudioDirect(Frame f) {
-        Session s = activeSession();
-        if (s == null || f == null || f.payload == null || f.payload.length == 0
+        return sendMicAudioDirectToLink(null, f);
+    }
+
+    public boolean sendMicAudioDirectToLink(String linkKind, Frame f) {
+        if (f == null || f.payload == null || f.payload.length == 0
                 || f.payload.length > Protocol.MAX_PAYLOAD) {
             return false;
         }
-        s.enqueueMedia(Protocol.CH_MICROPHONE, f, s.micQ, AUDIO_QUEUE_CAP);
+        Session s = resolveSessionForLink(linkKind);
+        if (s == null || !s.handshakeDone || s.aborted || s.closing) return false;
+        Frame out = f;
+        if (s.sessionOpus && f.type == Protocol.TYPE_AUDIO_FRAME && f.channel == Protocol.CH_MICROPHONE) {
+            // 麦克风线上固定 1ch Opus（编码器内部把输入重采样到 48k/1ch）
+            byte[] encoded = opusCodec.encode(f.payload, micRate, 1, 1);
+            if (encoded != null) {
+                out = new Frame(f.type, f.channel, f.flags | Protocol.FLAG_AUDIO_OPUS, f.timestamp, encoded);
+            }
+        }
+        s.enqueueMedia(Protocol.CH_MICROPHONE, out, s.micQ, AUDIO_QUEUE_CAP);
         return true;
     }
 
@@ -606,6 +863,12 @@ public class BridgeConnection {
         return s == null ? new StatsSnapshot() : s.computeStats(System.currentTimeMillis());
     }
 
+    /** 零分配读取当前 RTT（供调度器高频选路使用）。 */
+    public double currentRttMs() {
+        Session s = activeSession();
+        return s == null ? 0 : s.rttMs;
+    }
+
     // ---------------------------------------------------------------------
     // 会话结束处理（拨号方重连 / 监听方继续 accept）
     // ---------------------------------------------------------------------
@@ -613,7 +876,10 @@ public class BridgeConnection {
     private void onSessionEnded(Session s, String reason) {
         boolean isDialer = (s.srole == ROLE_DIALER);
         synchronized (lock) {
-            if (session == s) {
+            if (s.srole == ROLE_LISTENER) {
+                listenerSessions.remove(s);
+                session = pickPrimaryListenerLocked();
+            } else if (session == s) {
                 session = null;
             }
         }
@@ -666,16 +932,26 @@ public class BridgeConnection {
             }
         } else {
             boolean stillRunning;
+            int remaining;
             synchronized (lock) {
                 stillRunning = running;
+                session = pickPrimaryListenerLocked();
+                remaining = 0;
+                for (Session ls : listenerSessions) {
+                    if (!ls.aborted && !ls.ended.get()) remaining++;
+                }
             }
             if (stillRunning) {
-                setState(STATE_LISTENING, "listening");
+                if (session != null && session.handshakeDone) setState(STATE_ACTIVE, "active");
+                else setState(STATE_LISTENING, "listening");
             } else {
                 closeServerQuietly();
                 setState(STATE_IDLE, reason);
             }
-            cb.onDisconnected(reason, false, 0);
+            // 多链路监听：仍有多条会话在线时不向上层抛“连接已断开”（避免误停麦克风/扬声器），仅最后一条断开时通知
+            if (remaining == 0 || !stillRunning) {
+                cb.onDisconnected(reason, false, 0);
+            }
         }
     }
 
@@ -695,6 +971,8 @@ public class BridgeConnection {
 
     private final class Session {
         final int srole;
+        volatile String sessionLink;
+        volatile boolean sessionOpus;
         volatile Socket socket;
         volatile Closeable closer;
         volatile InputStream in;
@@ -736,6 +1014,7 @@ public class BridgeConnection {
 
         Session(int role) {
             this.srole = role;
+            this.sessionLink = link;
         }
 
         void attach(Socket sock, String initialPin) {
@@ -1048,7 +1327,16 @@ public class BridgeConnection {
                 }
                 case Protocol.TYPE_AUDIO_FRAME: {
                     if (f.channel == Protocol.CH_SPEAKER) {
-                        cb.onSpeakerAudio(f.payload, f.timestamp);
+                        byte[] pcm = f.payload;
+                        if (sessionOpus || (f.flags & Protocol.FLAG_AUDIO_OPUS) != 0) {
+                            // 扬声器线上固定 2ch Opus，解码后重采样回本地播放源格式
+                            byte[] decoded = opusCodec.decode(f.payload, speakerRate, speakerChannels, 2);
+                            if (decoded == null) {
+                                break;
+                            }
+                            pcm = decoded;
+                        }
+                        cb.onSpeakerAudio(pcm, f.timestamp);
                     }
                     // 其他通道音频（手机不接收麦克风/未知通道）忽略
                     break;
@@ -1076,6 +1364,13 @@ public class BridgeConnection {
                 }
                 Messages.HelloAck ack = Messages.HelloAck.fromJson(o);
                 if (ack.ok) {
+                    // 双方均声明支持且当前为蓝牙链路时启用 Opus 压缩；否则保持 PCM16 兼容
+                    sessionLink = link;
+                    sessionOpus = ack.opusAudio && "bt".equals(link);
+                    opusEnabled = sessionOpus;
+                    if (sessionOpus) {
+                        log("蓝牙音频已启用 Opus 压缩（Concentus，48kHz）");
+                    }
                     handshakeDone = true;
                     long now = System.currentTimeMillis();
                     activeSinceMs = now;
@@ -1156,7 +1451,36 @@ public class BridgeConnection {
                 ack.sessionId = sessionId;
                 ack.pinRequired = wantPin.length() > 0;
                 ack.serverTimeMs = System.currentTimeMillis();
+                String linkKind = normalizeLinkKind(hello.link, sessionLink != null ? sessionLink : inferLinkFromSocket(socket));
+                if (hello.link == null || hello.link.trim().length() == 0) {
+                    try {
+                        if (socket != null && socket.getInetAddress() != null && socket.getInetAddress().isLoopbackAddress()) linkKind = "usb";
+                    } catch (Throwable ignore) { }
+                }
+                // USB 网络共享（RNDIS）子网强制 USB，避免声明成 wifi 走错 Opus/调度策略
+                try {
+                    if (socket != null && socket.getInetAddress() != null
+                            && com.dianxing.phonebridge.util.NetworkUtils.isUsbIpv4(socket.getInetAddress().getHostAddress())) linkKind = "usb";
+                } catch (Throwable ignore) { }
+                sessionLink = linkKind;
+                BridgeConnection.this.link = linkKind;
                 ack.config = localInfo.config;
+                ack.opusAudio = hello.opusAudio && "bt".equals(linkKind);
+                ack.link = linkKind;
+                sessionOpus = ack.opusAudio;
+                // 同一物理链路的新会话替换旧会话（例如重连后旧 socket 尚未超时）
+                java.util.List<Session> dupToClose = new java.util.ArrayList<Session>();
+                synchronized (lock) {
+                    for (Session other : listenerSessions) {
+                        if (other != this && !other.aborted && !other.ended.get() && linkKind.equals(other.sessionLink)) {
+                            dupToClose.add(other);
+                        }
+                    }
+                }
+                for (final Session dup : dupToClose) {
+                    log("链路 " + linkKind + " 新会话接入，替换旧会话");
+                    try { dup.closeGraceful("replaced", true); } catch (Throwable ignore) { }
+                }
                 sendAck(ack);
                 handshakeDone = true;
                 long now = System.currentTimeMillis();

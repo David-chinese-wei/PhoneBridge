@@ -105,6 +105,29 @@ public final class NetworkUtils {
         return out;
     }
 
+    /** 是否 USB 网络共享 / RNDIS / NCM 网卡名。 */
+    public static boolean isUsbInterfaceName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(java.util.Locale.US);
+        return n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("ncm") || n.startsWith("asix");
+    }
+
+    /** 是否常见 USB 网络共享子网（Android 默认 192.168.42.x，Windows ICS 192.168.137.x）。 */
+    public static boolean isUsbIpv4(String ip) {
+        if (ip == null) return false;
+        return ip.startsWith("192.168.42.") || ip.startsWith("192.168.137.");
+    }
+
+    /** 本机 USB 网络共享网卡 IPv4（若开启 USB 网络共享则非空）。 */
+    public static String getUsbInterfaceIpv4() {
+        for (Iface i : collectInterfaces()) {
+            if (isUsbInterfaceName(i.name)) {
+                return i.addr.getHostAddress();
+            }
+        }
+        return "";
+    }
+
     /** Wi-Fi 是否已连接。 */
     @SuppressWarnings("deprecation")
     public static boolean isWifiConnected(Context ctx) {

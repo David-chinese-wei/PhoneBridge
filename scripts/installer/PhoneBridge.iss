@@ -3,7 +3,7 @@
 ; 安装内容来自 dist\PhoneBridge-win-x64（dotnet publish 自包含产物）。
 
 #define AppName "PhoneBridge"
-#define AppVersion "1.0.0"
+#define AppVersion "1.2.0"
 #define AppPublisher "点星科技 (Dianxing Tech)"
 #define AppExe "PhoneBridge.exe"
 #define SourceDir "..\..\dist\PhoneBridge-win-x64"
@@ -47,8 +47,14 @@ Name: "{group}\卸载 PhoneBridge"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\PhoneBridge"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
+; 放行 Wi-Fi 视频/控制(TCP 47811)、UDP 发现(UDP 47810)、UDP 低延迟音频(UDP 47812) 入站（参考 AndroidMic 防火墙放行）
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PhoneBridge""" ; Flags: runhidden
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PhoneBridge TCP 47811"" dir=in action=allow protocol=TCP localport=47811 profile=any"; Flags: runhidden
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PhoneBridge UDP 47810"" dir=in action=allow protocol=UDP localport=47810 profile=any"; Flags: runhidden
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PhoneBridge UDP 47812"" dir=in action=allow protocol=UDP localport=47812 profile=any"; Flags: runhidden
 Filename: "{app}\{#AppExe}"; Description: "启动 PhoneBridge"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-; 卸载时尽力注销 softcam 虚拟摄像头（需要管理员权限，失败忽略）
-Filename: "{app}\third-party\softcam\softcam_installer.exe"; Parameters: "unregister ""{app}\third-party\softcam\softcam.dll"""; Flags: runhidden; RunOnceId: "UnregisterSoftcam"
+; 卸载时尽力注销 softcam 虚拟摄像头并清理防火墙规则（需要管理员权限，失败忽略）
+Filename: "{app}\softcam_installer.exe"; Parameters: "unregister ""{app}\softcam.dll"""; Flags: runhidden; RunOnceId: "UnregisterSoftcam"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PhoneBridge"""; Flags: runhidden; RunOnceId: "RemoveFirewallRules"

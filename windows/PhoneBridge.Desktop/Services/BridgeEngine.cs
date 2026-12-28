@@ -3,6 +3,7 @@ using System.Net;
 using System.Threading.Channels;
 using NAudio.CoreAudioApi;
 using PhoneBridge.Audio;
+using PhoneBridge.Core.Audio;
 using PhoneBridge.Core.Diagnostics;
 using PhoneBridge.Core.Discovery;
 using PhoneBridge.Core.Net;
@@ -35,11 +36,18 @@ public sealed class BridgeEngine : IDisposable
     private readonly string _serverId;
     private readonly CancellationTokenSource _cts = new();
     private readonly Channel<Action> _workChannel = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<MicPlaybackItem> _micPlayChannel = Channel.CreateBounded<MicPlaybackItem>(
+        new BoundedChannelOptions(24) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+    private long _lastMicTsUs;
+
+    private readonly record struct MicPlaybackItem(byte[] Pcm, int SampleRate);
 
     private PhoneBridgeServer? _server;
     private DiscoveryResponder? _responder;
     private VirtualMicOutput? _vmic;
     private SystemAudioLoopback? _loopback;
+    private UdpAudioLink? _udpAudio;
+    private long _lastUdpMicTickMs;
     private readonly EchoCancelFilter _echoCanceller = new EchoCancelFilter();
     private SoftcamVirtualCamera? _vcam;
     private Nv12FrameServer? _nv12Server;
@@ -67,6 +75,7 @@ public sealed class BridgeEngine : IDisposable
     private readonly SemaphoreSlim _videoSignal = new(0, 1);
     private readonly object _pendingLock = new();
     private byte[]? _pendingJpeg;
+    private bool _pendingIsH264;
     private readonly object _previewLock = new();
     private byte[]? _previewBgra;
     private int _previewWidth;
@@ -300,6 +309,11 @@ public sealed class BridgeEngine : IDisposable
         _serverOptions.SpeakerConfig = Settings.ToSpeakerConfig();
 
         _server = new PhoneBridgeServer(_serverOptions);
+        _server.SyncSourceProvider = _ =>
+        {
+            Session? cur = _session;
+            return cur != null && !cur.IsClosed ? cur : null;
+        };
         _server.SessionStarted += OnServerSessionStarted;
         _server.SessionEnded += (s, reason) => AppLog.Info($"服务端会话结束: {s.RemoteName}，原因={reason}");
         try
@@ -329,6 +343,7 @@ public sealed class BridgeEngine : IDisposable
 
         _workTask = Task.Run(() => WorkLoopAsync(_cts.Token));
         _videoTask = Task.Run(() => VideoWorkerAsync(_cts.Token));
+        _ = Task.Run(() => MicPlaybackLoopAsync(_cts.Token));
         _selfProcess = Process.GetCurrentProcess();
         _volumeTimer = new Timer(_ => PollVolumeSync(), null, 600, 400);
         _keyboardVolume.VolumeKeyPressed += OnKeyboardVolumeKey;
@@ -348,6 +363,16 @@ public sealed class BridgeEngine : IDisposable
             }
         };
         _ = _btServer.StartAsync();
+        try
+        {
+            _udpAudio = new UdpAudioLink(UdpAudioLink.DefaultPort);
+            _udpAudio.AudioReceived += OnUdpAudioReceived;
+            _udpAudio.Start();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("UDP 音频初始化失败（自动使用 TCP 音频）: " + ex.Message);
+        }
         RaiseStateChanged();
     }
 
@@ -369,6 +394,8 @@ public sealed class BridgeEngine : IDisposable
             _volumeTimer = null;
             _keyboardVolume.VolumeKeyPressed -= OnKeyboardVolumeKey;
             _keyboardVolume.Dispose();
+            try { _udpAudio?.Dispose(); } catch { }
+            _udpAudio = null;
             _btServer?.Dispose();
             _btServer = null;
         }
@@ -704,17 +731,26 @@ public sealed class BridgeEngine : IDisposable
                         if (remaining == null || LinkRank(s.Link) > LinkRank(remaining.Link)) remaining = s;
                     }
                 }
-                if (remaining != null)
-                {
-                    _session = remaining;
-                    _connectionMode = LinkKinds.Normalize(remaining.Link) switch
+                    if (remaining != null)
                     {
-                        LinkKinds.Usb => "USB",
-                        LinkKinds.Bt => "蓝牙",
-                        _ => "Wi-Fi",
-                    };
-                    AppLog.Info($"仍有其他链路在线，切换到主会话 {remaining.Link}");
-                }
+                        _session = remaining;
+                        _connectionMode = LinkKinds.Normalize(remaining.Link) switch
+                        {
+                            LinkKinds.Usb => "USB",
+                            LinkKinds.Bt => "蓝牙",
+                            _ => "Wi-Fi",
+                        };
+                        // 把剩余链路会话的通道 slot 对齐到当前主会话，保证音频格式/开关一致
+                        foreach (Session s in _server!.Sessions)
+                        {
+                            if (!ReferenceEquals(s, remaining) && !s.IsClosed)
+                            {
+                                s.SyncChannelSlotsFrom(remaining);
+                            }
+                        }
+                        Interlocked.Exchange(ref _lastMicTsUs, 0);
+                        AppLog.Info($"仍有其他链路在线，切换到主会话 {remaining.Link}");
+                    }
                 else
                 {
                     StopAllDevices();
@@ -849,6 +885,13 @@ public sealed class BridgeEngine : IDisposable
             {
                 await _server.DisconnectAsync("user_disconnect").ConfigureAwait(false);
             }
+            foreach (Session s in GetActiveSessions())
+            {
+                try { await s.CloseAsync("user_disconnect", sendBye: true, byeReason: "user_disconnect").ConfigureAwait(false); }
+                catch { /* ignore */ }
+            }
+            _scheduler.Clear();
+            Interlocked.Exchange(ref _lastMicTsUs, 0);
         }
         catch
         {
@@ -856,37 +899,57 @@ public sealed class BridgeEngine : IDisposable
         }
     }
 
+    private List<Session> GetActiveSessions()
+    {
+        var result = new List<Session>();
+        if (_session != null && !_session.IsClosed) result.Add(_session);
+        if (_server != null)
+        {
+            foreach (Session s in _server.Sessions)
+            {
+                if (!s.IsClosed && !result.Contains(s)) result.Add(s);
+            }
+        }
+        return result;
+    }
+
     public bool ToggleVideo(bool on)
     {
-        Session? session = _session;
-        if (session == null || session.IsClosed)
-        {
-            return false;
-        }
+        List<Session> all = GetActiveSessions();
+        if (all.Count == 0) return false;
 
-        return session.SetLocalChannelState(StreamChannel.Video, on, Settings.ToVideoConfig());
+        bool primaryOk = all[0].SetLocalChannelState(StreamChannel.Video, on, Settings.ToVideoConfig());
+        foreach (Session s in all.Skip(1))
+        {
+            s.SetLocalChannelState(StreamChannel.Video, on, Settings.ToVideoConfig());
+        }
+        return primaryOk || all.Count > 1;
     }
 
     public bool ToggleMicrophone(bool on)
     {
-        Session? session = _session;
-        if (session == null || session.IsClosed)
-        {
-            return false;
-        }
+        List<Session> all = GetActiveSessions();
+        if (all.Count == 0) return false;
 
-        return session.SetLocalChannelState(StreamChannel.Microphone, on, audio: Settings.ToMicConfig());
+        bool primaryOk = all[0].SetLocalChannelState(StreamChannel.Microphone, on, audio: Settings.ToMicConfig());
+        foreach (Session s in all.Skip(1))
+        {
+            s.SetLocalChannelState(StreamChannel.Microphone, on, audio: Settings.ToMicConfig());
+        }
+        return primaryOk || all.Count > 1;
     }
 
     public bool ToggleSpeaker(bool on)
     {
-        Session? session = _session;
-        if (session == null || session.IsClosed)
-        {
-            return false;
-        }
+        List<Session> all = GetActiveSessions();
+        if (all.Count == 0) return false;
 
-        return session.SetLocalChannelState(StreamChannel.Speaker, on, audio: Settings.ToSpeakerConfig());
+        bool primaryOk = all[0].SetLocalChannelState(StreamChannel.Speaker, on, audio: Settings.ToSpeakerConfig());
+        foreach (Session s in all.Skip(1))
+        {
+            s.SetLocalChannelState(StreamChannel.Speaker, on, audio: Settings.ToSpeakerConfig());
+        }
+        return primaryOk || all.Count > 1;
     }
 
     // ------------------------------------------------------------------
@@ -1726,6 +1789,7 @@ public sealed class BridgeEngine : IDisposable
         {
             // 只保留最新一帧，解码跟不上时丢弃旧帧以保持低延迟
             _pendingJpeg = frame.Payload;
+            _pendingIsH264 = (frame.Flags & FrameFlags.H264Video) != 0;
         }
 
         if (_videoSignal.CurrentCount == 0)
@@ -1741,9 +1805,9 @@ public sealed class BridgeEngine : IDisposable
         }
     }
 
-    private void OnMicrophoneFrameReceived(Session session, Frame frame)
+    private void UpdateMicLevel(byte[] pcm)
     {
-        byte[] pcm = frame.Payload;
+        if (pcm == null || pcm.Length == 0) return;
         double rms = PcmConvert.ComputeRms(pcm);
         lock (_levelLock)
         {
@@ -1752,12 +1816,110 @@ public sealed class BridgeEngine : IDisposable
             _micLevel = Math.Clamp(0.55 * decayed + 0.45 * rms, 0, 1);
             _micLevelTick = Stopwatch.GetTimestamp();
         }
+    }
 
-        VirtualMicOutput? vmic = _vmic;
-        if (vmic != null && vmic.IsActive)
+    private void OnUdpAudioReceived(byte[] pcm, int sampleRate, int channels, long timestampUs, byte channelKind, string remoteIp)
+    {
+        if (channelKind != UdpAudioLink.ChannelMic) return;
+        // 只接受来自当前活跃 WiFi 会话来源 IP 的 UDP 麦克风包（防局域网串台）
+        if (!IsKnownWifiPeerIp(remoteIp)) return;
+        Interlocked.Exchange(ref _lastUdpMicTickMs, Environment.TickCount64);
+        UpdateMicLevel(pcm);
+        _micPlayChannel.Writer.TryWrite(new MicPlaybackItem(pcm, sampleRate));
+    }
+
+    private bool IsKnownWifiPeerIp(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip)) return false;
+        foreach (Session s in GetActiveSessions())
         {
-            int sampleRate = session.GetChannelState(StreamChannel.Microphone).Audio?.SampleRate ?? Settings.MicSampleRate;
-            vmic.WritePcm(pcm, sampleRate, 1);
+            if (s.Link == LinkKinds.Wifi && TryGetSessionIpv4(s, out string peerIp) && string.Equals(peerIp, ip, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool TryGetSessionIpv4(Session s, out string ip)
+    {
+        ip = string.Empty;
+        string ep = s.RemoteEndPoint;
+        if (string.IsNullOrWhiteSpace(ep)) return false;
+        if (ep.StartsWith("bt:", StringComparison.OrdinalIgnoreCase)) return false;
+        if (ep.StartsWith("["))
+        {
+            int close = ep.IndexOf(']');
+            if (close > 0) ep = ep.Substring(1, close - 1);
+        }
+        else
+        {
+            int colon = ep.LastIndexOf(':');
+            if (colon > 0 && ep.IndexOf(':') == colon) ep = ep.Substring(0, colon);
+        }
+        if (System.Net.IPAddress.TryParse(ep, out var parsed) &&
+            parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+            !System.Net.IPAddress.IsLoopback(parsed))
+        {
+            ip = parsed.ToString();
+            return true;
+        }
+        return false;
+    }
+
+    private void OnMicrophoneFrameReceived(Session session, Frame frame)
+    {
+        // WiFi UDP 音频正在工作：直接忽略同一路 TCP 麦克风冗余帧，避免双重播放/回音
+        if (Environment.TickCount64 - Interlocked.Read(ref _lastUdpMicTickMs) < 1200) return;
+        // 在 socket 读线程里只做轻量去重与入队，绝不在读线程做重采样/WASAPI 写入（否则会阻塞心跳与视频接收）。
+        byte[] pcm = frame.Payload;
+        if (pcm == null || pcm.Length < 2) return;
+        UpdateMicLevel(pcm);
+
+        // 多链路切换瞬间，旧链路晚到的残余帧或重发帧（时间戳 ≤ 已接收最大时间戳）直接丢弃，防止重音/回音
+        long ts = frame.Timestamp;
+        if (ts > 0)
+        {
+            long last = Interlocked.Read(ref _lastMicTsUs);
+            if (ts <= last) return;
+            Interlocked.Exchange(ref _lastMicTsUs, ts);
+        }
+
+        int rate = session.GetChannelState(StreamChannel.Microphone).Audio?.SampleRate ?? Settings.MicSampleRate;
+        // BoundedChannel(DropOldest) 队列满时自动丢最旧，写入永不阻塞
+        _micPlayChannel.Writer.TryWrite(new MicPlaybackItem(pcm, rate));
+    }
+
+    private async Task MicPlaybackLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (MicPlaybackItem item in _micPlayChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                VirtualMicOutput? vmic = _vmic;
+                if (vmic != null && vmic.IsActive)
+                {
+                    try
+                    {
+                        vmic.WritePcm(item.Pcm, item.SampleRate, 1);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn($"虚拟麦写入异常: {ex.Message}");
+                    }
+                }
+
+                double rms = PcmConvert.ComputeRms(item.Pcm);
+                lock (_levelLock)
+                {
+                    double elapsed = (Stopwatch.GetTimestamp() - _micLevelTick) / (double)Stopwatch.Frequency;
+                    double decayed = _micLevel * Math.Exp(-elapsed / 0.35);
+                    _micLevel = Math.Clamp(0.55 * decayed + 0.45 * rms, 0, 1);
+                    _micLevelTick = Stopwatch.GetTimestamp();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 正常退出
         }
     }
 
@@ -1769,6 +1931,18 @@ public sealed class BridgeEngine : IDisposable
             return;
         }
 
+        // WiFi 链路同时走独立 UDP+Opus 音频（手机端在 UDP 活跃时自动忽略重复 TCP 包，UDP 被拦则无缝落回 TCP）
+        UdpAudioLink? udp = _udpAudio;
+        if (udp != null && udp.IsRunning)
+        {
+            foreach (Session s in GetActiveSessions())
+            {
+                if (s.Link == LinkKinds.Wifi && !s.IsClosed && TryGetSessionIpv4(s, out string phoneIp))
+                {
+                    udp.Send(phoneIp, UdpAudioLink.ChannelSpeaker, chunk.Data, chunk.SampleRate, chunk.Channels, chunk.TimestampUs);
+                }
+            }
+        }
         _scheduler.SendAudioFrame(StreamChannel.Speaker, chunk.Data, chunk.TimestampUs);
     }
 
@@ -1776,6 +1950,11 @@ public sealed class BridgeEngine : IDisposable
     {
         // 多链路并行时，通道状态以主会话为准，避免每条链路重复触发设备启停。
         if (!ReferenceEquals(_session, session)) return;
+        // 主会话音频格式/开关变化时同步到其余链路会话，保证各链路 Opus 解码采样率与发送状态一致
+        foreach (Session other in GetActiveSessions())
+        {
+            if (!ReferenceEquals(other, session)) other.SyncChannelSlotsFrom(session);
+        }
         string source = fromRemote ? "对端请求" : "本地切换";
         AppLog.Info($"[{source}] 通道 {channel.ToProtocolName()} -> {(state.IsOn ? "on" : "off")} {state.DescribeConfig()}");
         PostWork(() => ApplyChannelState(session, channel, state));
@@ -1912,9 +2091,11 @@ public sealed class BridgeEngine : IDisposable
             }
 
             byte[]? jpeg;
+            bool isH264;
             lock (_pendingLock)
             {
                 jpeg = _pendingJpeg;
+                isH264 = _pendingIsH264;
                 _pendingJpeg = null;
             }
 
@@ -1937,9 +2118,15 @@ public sealed class BridgeEngine : IDisposable
 
             int rotation = (((videoState.Video?.Rotation ?? 0) + Settings.VideoRotationOffset) % 360 + 360) % 360;
             bool mirror = videoState.Video?.Mirror ?? false;
-            if (!JpegFrameDecoder.TryDecodeToDisplay(jpeg, rotation, mirror, out DecodedFrame decoded, out string? decodeError))
+            DecodedFrame decoded;
+            string? h264Err = null, mjErr = null;
+            bool decodedOk = isH264
+                ? H264FrameDecoder.TryDecodeToDisplay(jpeg, rotation, mirror, out decoded, out h264Err)
+                : JpegFrameDecoder.TryDecodeToDisplay(jpeg, rotation, mirror, out decoded, out mjErr);
+            string? decodeError = isH264 ? h264Err : mjErr;
+            if (!decodedOk)
             {
-                LogThrottled(ref _lastDecodeErrLogTick, $"视频帧解码失败: {decodeError}");
+                LogThrottled(ref _lastDecodeErrLogTick, $"视频帧解码失败({(isH264 ? "H264" : "MJPEG")}): {decodeError}");
                 continue;
             }
 
@@ -1956,7 +2143,7 @@ public sealed class BridgeEngine : IDisposable
             if (Settings.VirtualCameraEnabled && frameServer is { IsRunning: true } && frameServer.ClientCount > 0 && _mfVcam is { IsRunning: true })
             {
                 long nowTick = Environment.TickCount64;
-                if (nowTick - Interlocked.Read(ref _lastNv12PublishTick) >= 32)
+                if (nowTick - Interlocked.Read(ref _lastNv12PublishTick) >= 15)
                 {
                     Interlocked.Exchange(ref _lastNv12PublishTick, nowTick);
                     try

@@ -55,8 +55,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 `dist/android/PhoneBridge-1.0.0-release.apk`（支持 Android 6.0 及以上）。
-- **Windows**：运行 `dist/PhoneBridge-Setup-1.0.0.exe`，或解压 `dist/PhoneBridge-1.0.0-win-x64-portable.zip` 直接运行 `PhoneBridge.exe`（便携版，自包含 .NET 运行时）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.1.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.0.exe`（含内置 ADB、H.264 解码库与虚拟设备驱动，自包含 .NET 运行时）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 
@@ -121,3 +121,14 @@ PhoneBridge/
 - **性能指标**：优先使用 Windows PDH 计数器（与任务管理器同源）：CPU、内存、GPU、磁盘、网络；失败时回退 Win32。`pc_stats` 新字段见 protocol.md §13.3。
 - **Windows 11 虚拟摄像头**：Media Foundation 虚拟摄像头 `PhoneBridge Camera`，可在 Windows 相机里选择（Win10 仍用 DirectShow softcam）；需在设置页点击注册。
 - **手机端**：分流页重做为三通道激活中心（选通道 → 一键激活 → 显示真实状态）、链路卡片可横滑；六页布局压缩为一屏不裁切。
+
+
+## 仓库分支结构
+
+- `main`：最新源码（Android 客户端 + Windows 桌面端 + 协议 + 测试 + 构建脚本）。
+
+> 编译 Windows 前需先准备第三方原生依赖（FFmpeg 解码库与官方 ADB，体积较大未直接入库）：
+> 运行 `powershell -ExecutionPolicy Bypass -File scripts/fetch-third-party.ps1` 自动从 Release 下载解压即可。
+- `release/1.2.1`：1.2.1 版本源码快照分支。
+- `binaries`：**所有安装包统一存放的分支**（不含源码），按 `android/`、`windows/` 分目录集中存放各版本可安装的 APK 与 Windows 安装程序。
+- GitHub Releases：与 `binaries` 同步的安装包下载入口，同时供 Android 客户端「关于 → 检查更新」在线升级使用。

@@ -7,6 +7,10 @@ public interface CameraCallback {
     /** 一帧完整 JPEG（采集时刻的 Unix 微秒）。 */
     void onFrame(byte[] jpeg, long timestampUs);
 
+    /** H.264 硬编输出（Annex-B，关键帧前已带 SPS/PPS）；不支持硬编的相机无需实现。 */
+    default void onH264Frame(byte[] h264, long timestampUs, boolean keyframe) {
+    }
+
     /** 采集端丢弃了一帧（节流丢帧或编码积压丢帧），用于真实丢帧统计。 */
     void onFrameDropped();
 

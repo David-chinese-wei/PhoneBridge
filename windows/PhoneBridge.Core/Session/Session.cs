@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using PhoneBridge.Core.Audio;
 using PhoneBridge.Core.Diagnostics;
 using PhoneBridge.Core.Protocol;
 
@@ -20,11 +21,13 @@ internal sealed class BoundedQueue<T>
     private readonly Queue<T> _queue;
     private readonly int _capacity;
     private readonly SemaphoreSlim _signal = new(0);
+    private readonly Action? _onItemAdded;
 
-    public BoundedQueue(int capacity)
+    public BoundedQueue(int capacity, Action? onItemAdded = null)
     {
         _capacity = Math.Max(1, capacity);
         _queue = new Queue<T>(_capacity);
+        _onItemAdded = onItemAdded;
     }
 
     public int Count
@@ -53,7 +56,26 @@ internal sealed class BoundedQueue<T>
             dropped = default!;
             _queue.Enqueue(item);
             _signal.Release();
+            _onItemAdded?.Invoke();
             return false;
+        }
+    }
+
+    /// <summary>非阻塞出队；供单写者泵配合统一唤醒信号使用。</summary>
+    public bool TryDequeue(out T item)
+    {
+        lock (_lock)
+        {
+            if (_queue.Count == 0)
+            {
+                item = default!;
+                return false;
+            }
+
+            item = _queue.Dequeue();
+            // 同步消费一个计数信号，保持 _signal 与元素数一致
+            if (_signal.CurrentCount > 0) _signal.Wait(0);
+            return true;
         }
     }
 
@@ -74,8 +96,8 @@ internal sealed class BoundedQueue<T>
 /// </summary>
 public sealed class Session
 {
-    private const int VideoQueueCapacity = 2;
-    private const int AudioQueueCapacity = 6;
+    private const int VideoQueueCapacity = 8;
+    private const int AudioQueueCapacity = 16;
     private const int ControlQueueCapacity = 64;
     private const int HeartbeatQueueCapacity = 16;
 
@@ -102,13 +124,15 @@ public sealed class Session
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _sendSignal = new(0);
     private readonly int[] _seq = new int[5];
 
-    private readonly BoundedQueue<OutboundFrame> _controlQueue = new(ControlQueueCapacity);
-    private readonly BoundedQueue<OutboundFrame> _videoQueue = new(VideoQueueCapacity);
-    private readonly BoundedQueue<OutboundFrame> _micQueue = new(AudioQueueCapacity);
-    private readonly BoundedQueue<OutboundFrame> _speakerQueue = new(AudioQueueCapacity);
-    private readonly BoundedQueue<OutboundFrame> _heartbeatQueue = new(HeartbeatQueueCapacity);
+    private readonly BoundedQueue<OutboundFrame> _controlQueue;
+    private readonly BoundedQueue<OutboundFrame> _videoQueue;
+    private readonly BoundedQueue<OutboundFrame> _micQueue;
+    private readonly BoundedQueue<OutboundFrame> _speakerQueue;
+    private readonly BoundedQueue<OutboundFrame> _heartbeatQueue;
+    private long _totalBytesSent;
 
     private readonly object _stateLock = new();
     private readonly ChannelSlot[] _slots = new ChannelSlot[3];
@@ -136,6 +160,14 @@ public sealed class Session
     private string _remoteDeviceId = string.Empty;
     private string _remoteRole = "android";
     private HelloMessage? _remoteHello;
+    private readonly OpusAudioCodec _opusCodec = new();
+
+    /// <summary>蓝牙链路双方协商启用 Opus 音频压缩（1.2Mbps 承载不了 48kHz/2ch 裸 PCM）。</summary>
+    public bool OpusAudioEnabled { get; internal set; }
+
+    private static (int Rate, int Channels) AudioFormatOf(ChannelState state)
+        => (state.Audio?.SampleRate is int r && r > 0 ? r : 48000,
+            state.Audio?.Channels is int c && c > 0 ? c : 2);
 
     internal Session(TcpClient client, NetworkStream stream, bool isDialer, ServerOptions options, string sessionId, DateTimeOffset connectedAt, string remoteEndPoint)
         : this(client, (Stream)stream, isDialer, options, sessionId, connectedAt, remoteEndPoint)
@@ -152,6 +184,12 @@ public sealed class Session
         _sessionId = sessionId;
         ConnectedAt = connectedAt;
         RemoteEndPoint = remoteEndPoint;
+
+        _controlQueue = new BoundedQueue<OutboundFrame>(ControlQueueCapacity, SignalSender);
+        _videoQueue = new BoundedQueue<OutboundFrame>(VideoQueueCapacity, SignalSender);
+        _micQueue = new BoundedQueue<OutboundFrame>(AudioQueueCapacity, SignalSender);
+        _speakerQueue = new BoundedQueue<OutboundFrame>(AudioQueueCapacity, SignalSender);
+        _heartbeatQueue = new BoundedQueue<OutboundFrame>(HeartbeatQueueCapacity, SignalSender);
 
         _slots[(int)StreamChannel.Video] = new ChannelSlot { Video = (options.VideoConfig ?? new VideoConfig()).Normalized() };
         _slots[(int)StreamChannel.Microphone] = new ChannelSlot { Audio = NormalizeMic(options.MicConfig ?? new AudioConfig { SampleRate = 44100, Channels = 1 }) };
@@ -201,9 +239,16 @@ public sealed class Session
         _remoteName = string.IsNullOrWhiteSpace(hello.Name) ? (hello.DeviceId ?? "Android") : hello.Name;
         _remoteDeviceId = hello.DeviceId ?? string.Empty;
         _remoteRole = string.IsNullOrWhiteSpace(hello.Role) ? "android" : hello.Role;
-        if (!string.IsNullOrWhiteSpace(hello.Link))
+        // 服务端链路类型由 PhoneBridgeServer 按 forcedLink / 端口推断确定，不能被对端 HELLO 覆盖；
+        // 仅拨号方（Windows 主动连手机）才参考对端声明的链路名。
+        if (_isDialer && !string.IsNullOrWhiteSpace(hello.Link))
         {
             Link = LinkKinds.Normalize(hello.Link);
+        }
+        // 服务端在 PhoneBridgeServer 中已按链路协商；此处仅处理 Windows 作为拨号方连 Android 监听的场景
+        if (_isDialer)
+        {
+            OpusAudioEnabled = hello.Capabilities.OpusAudio && Link == LinkKinds.Bt;
         }
     }
 
@@ -217,6 +262,47 @@ public sealed class Session
         _remoteName = string.IsNullOrWhiteSpace(ack.Name) ? host : ack.Name!;
         _remoteDeviceId = ack.ServerId ?? string.Empty;
         _remoteRole = "android";
+        if (!string.IsNullOrWhiteSpace(ack.Link))
+        {
+            Link = LinkKinds.Normalize(ack.Link);
+        }
+        if (Link == LinkKinds.Bt)
+        {
+            OpusAudioEnabled = ack.OpusAudio == true;
+        }
+    }
+
+    /// <summary>
+    /// 多链路新增会话时继承已有会话的通道开关与配置（深拷贝）。
+    /// 防止新 Session 默认全 off，在 Run() 时向手机广播 microphone/speaker/video off 把已开启设备误关。
+    /// </summary>
+    public void SyncChannelSlotsFrom(Session source)
+    {
+        if (source == null || ReferenceEquals(source, this)) return;
+        ChannelSlot[] copied;
+        lock (source._stateLock)
+        {
+            copied = new ChannelSlot[3];
+            for (int i = 0; i < 3; i++)
+            {
+                copied[i] = new ChannelSlot
+                {
+                    IsOn = source._slots[i].IsOn,
+                    Video = source._slots[i].Video?.Clone(),
+                    Audio = source._slots[i].Audio?.Clone(),
+                };
+            }
+        }
+
+        lock (_stateLock)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                _slots[i].IsOn = copied[i].IsOn;
+                if (copied[i].Video != null) _slots[i].Video = copied[i].Video;
+                if (copied[i].Audio != null) _slots[i].Audio = copied[i].Audio;
+            }
+        }
     }
 
     internal async Task WriteHandshakeJsonAsync(byte type, byte[] payload)
@@ -256,11 +342,8 @@ public sealed class Session
         }
 
         Volatile.Write(ref _lastReceiveTick, Environment.TickCount64);
-        _ = Task.Run(() => SenderLoopAsync(_controlQueue, isControl: true));
-        _ = Task.Run(() => SenderLoopAsync(_videoQueue, isControl: false));
-        _ = Task.Run(() => SenderLoopAsync(_micQueue, isControl: false));
-        _ = Task.Run(() => SenderLoopAsync(_speakerQueue, isControl: false));
-        _ = Task.Run(() => SenderLoopAsync(_heartbeatQueue, isControl: false));
+        // 单写者发送泵：严格按优先级出队并独占 socket 写入，杜绝多线程抢 _writeLock 导致音频被大视频帧阻塞
+        _ = Task.Run(SenderLoopAsync);
 
         ChannelState[] initial;
         lock (_stateLock)
@@ -330,14 +413,14 @@ public sealed class Session
     }
 
     /// <summary>发送视频帧（手机 → 电脑方向；PC 端通常不使用）。队列上限 2，满丢最旧并计入 droppedVideo。</summary>
-    public bool SendVideoFrame(byte[] jpeg, long timestampUs)
+    public bool SendVideoFrame(byte[] jpeg, long timestampUs, byte flags = FrameFlags.Keyframe)
     {
         if (_closeStarted != 0 || jpeg == null || jpeg.Length == 0 || jpeg.Length > ProtocolConstants.MaxPayloadLength) return false;
         var item = new OutboundFrame
         {
             Type = MessageTypes.VideoFrame,
             Channel = Channels.Video,
-            Flags = FrameFlags.Keyframe,
+            Flags = flags,
             Timestamp = timestampUs,
             Payload = jpeg,
         };
@@ -369,13 +452,27 @@ public sealed class Session
                 return false;
         }
 
+        byte[] payload = pcm;
+        byte flags = FrameFlags.None;
+        if (OpusAudioEnabled && channel == StreamChannel.Speaker)
+        {
+            (int rate, int channels) = AudioFormatOf(GetChannelState(StreamChannel.Speaker));
+            // 扬声器线上固定 2ch Opus，编码器内部重采样输入
+            byte[]? encoded = _opusCodec.Encode(pcm, rate, channels, 2);
+            if (encoded != null)
+            {
+                payload = encoded;
+                flags = FrameFlags.OpusAudio;
+            }
+        }
+
         var item = new OutboundFrame
         {
             Type = MessageTypes.AudioFrame,
             Channel = wireChannel,
-            Flags = FrameFlags.None,
+            Flags = flags,
             Timestamp = timestampUs,
-            Payload = pcm,
+            Payload = payload,
         };
         bool dropped = queue.Enqueue(item, out _);
         if (dropped)
@@ -426,24 +523,59 @@ public sealed class Session
         _heartbeatQueue.Enqueue(item, out _);
     }
 
-    private async Task SenderLoopAsync(BoundedQueue<OutboundFrame> queue, bool isControl)
+    private void SignalSender()
+    {
+        try
+        {
+            _sendSignal.Release();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 会话已释放
+        }
+    }
+
+    /// <summary>待发送音频/视频队列计数（供 ChannelScheduler 选路评分直接读取真实积压）。</summary>
+    public int PendingAudioCount => _micQueue.Count + _speakerQueue.Count;
+    public int PendingVideoCount => _videoQueue.Count;
+    public int PendingControlCount => _controlQueue.Count;
+    public long TotalBytesSent => Interlocked.Read(ref _totalBytesSent);
+
+    private bool TryDequeueNext(out OutboundFrame item)
+    {
+        // 严格优先级：心跳/心跳ACK（防看门狗误断） > 控制帧 > 麦克风/扬声器音频 > 视频
+        if (_heartbeatQueue.TryDequeue(out item)) return true;
+        if (_controlQueue.TryDequeue(out item))
+        {
+            Interlocked.Decrement(ref _pendingControl);
+            return true;
+        }
+        if (_micQueue.TryDequeue(out item)) return true;
+        if (_speakerQueue.TryDequeue(out item)) return true;
+        if (_videoQueue.TryDequeue(out item)) return true;
+        item = default;
+        return false;
+    }
+
+    private async Task SenderLoopAsync()
     {
         var ct = _cts.Token;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                OutboundFrame item = await queue.DequeueAsync(ct).ConfigureAwait(false);
-                try
+                bool wroteAny = false;
+                while (!ct.IsCancellationRequested && TryDequeueNext(out OutboundFrame item))
                 {
                     await WriteOutboundAsync(item, ct).ConfigureAwait(false);
+                    Interlocked.Add(ref _totalBytesSent, ProtocolConstants.HeaderSize + item.Payload.Length);
+                    wroteAny = true;
+                    if (ct.IsCancellationRequested) break;
                 }
-                finally
+
+                if (!wroteAny)
                 {
-                    if (isControl)
-                    {
-                        Interlocked.Decrement(ref _pendingControl);
-                    }
+                    await _sendSignal.WaitAsync(ct).ConfigureAwait(false);
                 }
             }
         }
@@ -1016,7 +1148,26 @@ public sealed class Session
         Interlocked.Add(ref _rxMicBytes, frame.Payload.Length);
         try
         {
-            MicrophoneFrameReceived?.Invoke(this, frame);
+            var payload = frame.Payload;
+            if ((frame.Flags & FrameFlags.OpusAudio) != 0)
+            {
+                (int rate, int channels) = AudioFormatOf(GetChannelState(StreamChannel.Microphone));
+                // 麦克风线上固定 1ch Opus，解码后重采样回本通道配置的 rate
+                byte[]? decoded = _opusCodec.Decode(frame.Payload, rate, channels, 1);
+                if (decoded == null) return;
+                payload = decoded;
+            }
+            var pcmFrame = ReferenceEquals(payload, frame.Payload) ? frame : new Frame
+            {
+                Version = frame.Version,
+                Type = frame.Type,
+                Channel = frame.Channel,
+                Flags = frame.Flags,
+                Seq = frame.Seq,
+                Timestamp = frame.Timestamp,
+                Payload = payload,
+            };
+            MicrophoneFrameReceived?.Invoke(this, pcmFrame);
         }
         catch (Exception ex)
         {
@@ -1354,6 +1505,16 @@ public sealed class Session
         var session = new Session(client, stream, isDialer: true, options, Guid.NewGuid().ToString(), DateTimeOffset.UtcNow, remote);
 
         HelloMessage hello = options.BuildHello(pin, role: "windows", model: "Windows PC", osVersion: Environment.OSVersion.VersionString);
+        if (System.Net.IPAddress.TryParse(host, out var targetIp) &&
+            (System.Net.IPAddress.IsLoopback(targetIp) ||
+             (targetIp.GetAddressBytes()[0] == 192 && targetIp.GetAddressBytes()[1] == 168 && (targetIp.GetAddressBytes()[2] == 42 || targetIp.GetAddressBytes()[2] == 137))))
+        {
+            hello.Link = LinkKinds.Usb;
+        }
+        else
+        {
+            hello.Link = LinkKinds.Wifi;
+        }
         try
         {
             await session.WriteHandshakeJsonAsync(MessageTypes.Hello, ProtocolJson.SerializeToUtf8Bytes(hello)).ConfigureAwait(false);
