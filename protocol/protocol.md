@@ -122,7 +122,7 @@ PhoneBridge Core Protocol（以下简称 PBCP）是 PhoneBridge Android Client �
   "model": "Redmi Note 9",
   "osVersion": "6.0.1",
   "sdk": 23,
-  "appVersion": "1.1.0",
+  "appVersion": "1.2.3",
   "pin": "1234",
   "capabilities": { "video": ["mjpeg"], "mic": true, "speaker": true },
   "config": {
@@ -336,7 +336,7 @@ ON/STARTING --(通道出错，如相机被占用)--> OFF，并发送 ERROR 与 S
   "ip": "192.168.1.20",
   "tcpPort": 47811,
   "pinRequired": true,
-  "appVersion": "1.1.0"
+  "appVersion": "1.2.3"
 }
 ```
 

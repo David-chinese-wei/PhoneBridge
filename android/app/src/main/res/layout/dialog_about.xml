@@ -38,7 +38,7 @@
             android:paddingRight="10dp"
             android:paddingTop="3dp"
             android:paddingBottom="3dp"
-            android:text="v1.2.1"
+            android:text="v1.2.3"
             android:textColor="@color/pb_lime"
             android:textSize="10sp"
             android:textStyle="bold" />
@@ -107,7 +107,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
-                    android:text="当前版本：v1.2.1 (4)"
+                    android:text="当前版本：v1.2.3 (6)"
                     android:textColor="@color/pb_muted"
                     android:textSize="9sp" />
 

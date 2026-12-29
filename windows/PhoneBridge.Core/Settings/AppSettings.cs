@@ -25,6 +25,11 @@ public sealed class AppSettings
     public string AdbPath { get; set; } = string.Empty;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
+    /// <summary>手机触控板模块：允许已连接手机通过触控板通道注入鼠标/触控输入。</summary>
+    public bool TouchpadEnabled { get; set; } = true;
+    public double TouchpadCursorSensitivity { get; set; } = 1.5;
+    public double TouchpadScrollSensitivity { get; set; } = 1.0;
+    public double TouchpadPinchSensitivity { get; set; } = 1.0;
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
 

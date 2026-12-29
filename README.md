@@ -9,13 +9,14 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.0.0-beta.1`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.3`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
 - 📷 **摄像头**：手机摄像头 → 电脑实时预览 + 虚拟摄像头（可在 OBS / Zoom / Teams / 浏览器中选择）
 - 🎤 **麦克风**：手机麦克风 → 电脑虚拟麦克风（配合免费驱动 VB-CABLE，系统应用可直接选用）
 - 🔊 **扬声器**：电脑系统声音（WASAPI Loopback）→ 手机扬声器/耳机实时回放
+- 🖱️ **触控板**（v1.2.3 新增）：手机全屏触控面板控制电脑光标，支持原生 Windows 多指手势（单指移动、点按、双指滚动/缩放/右键、三/四指系统手势），复用现有连接链路，Windows 10/11 **无需安装任何驱动**
 
 免费、开源、无账号、无云服务、无 Root、不依赖厂商云、不收集个人数据。双端均为原生应用（Android Java 原生 / Windows WPF .NET 8），**不是网页套壳**。
 
@@ -29,11 +30,20 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 | 视频 | Camera1（全设备兼容）+ Camera2（非 LEGACY 增强）、前后摄切换、闪光灯、480p/720p/1080p、15/24/30 fps、MJPEG | 实时预览（旋转/镜像校正）、虚拟摄像头输出（softcam DirectShow）、FPS/码率显示 |
 | 麦克风 | AudioRecord 16k/44.1k/48k 单声道 PCM16 | 接收 → 虚拟麦克风（NAudio WasapiOut → `CABLE Input`）、电平监测、真实设备状态 |
 | 扬声器 | AudioTrack 48k/44.1k 立体声播放、音量调节 | WASAPI Loopback 捕获系统输出 → 重采样 PCM16 → 回传手机、电平监测 |
+| 触控板 | 顶栏触控板图标进入独立全屏触控页、最多 5 触点采集、光标/滚动/缩放灵敏度调节并实时同步 | `PT_TOUCHPAD` 原生合成指针注入（`CreateSyntheticPointerDevice2`），旧系统回退 `SendInput`；可在设置页开关 |
 | 控制与状态 | 三通道独立开关、参数设置、运行状态、日志、权限引导 | 三模块开关、设置中心、实时性能（FPS/码率/RTT/丢帧/CPU/内存）、日志、系统托盘、开机启动、最小化到托盘 |
 
 协议：**PhoneBridge Core Protocol v1**（`protocol/protocol.md`），帧版本化、通道复用、心跳/超时/自动重连、PIN 配对、幂等状态同步。
 
 ---
+
+## 1.2.3 更新摘要
+
+- **修复「已连接但零数据 / 手机开硬件开关电脑不响应」核心回归**（详情见提交说明与测试）。
+- **修复 Lint 检出的真机隐患**：补充 `BLUETOOTH_SCAN` 权限声明与运行时权限检查（Android 12+ 蓝牙连接不再因权限抛 SecurityException）；修复 Android 6.0（API 23）上 APK 更新下载调用 API 24 `getContentLengthLong` 崩溃的问题；修复 Turkish 等系统语言下 `toLowerCase()` 区域化导致链路名解析异常。
+- **修复 PC 选择 60 fps 被手机拒绝**的问题（`set_video_config` 帧率校验放宽到 5–120 fps）。
+- **修复 H.264 解码误判**：SPS/PPS 参数集包不再计为解码失败，等待关键帧期间丢弃孤立 P 帧并主动请求 IDR。
+- **新增触控板模块**：实现与算法参考并移植自开源项目 [Galaxy Trackpad](https://github.com/sansiuchicom/galaxy-trackpad)（MIT License，原版权保留于 `third-party/LICENSES/MIT-galaxy-trackpad.txt`），网络传输与 UI 为本项目原生集成。
 
 ## 仓库结构
 
@@ -55,8 +65,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.1.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.0.exe`（含内置 ADB、H.264 解码库与虚拟设备驱动，自包含 .NET 运行时）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.3.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.3.exe`（含内置 ADB、H.264 解码库与虚拟设备驱动，自包含 .NET 运行时）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 

@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/pb_bg"
+    android:orientation="vertical">
+
+    <!-- 顶栏 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:gravity="center_vertical"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp">
+
+        <TextView
+            android:id="@+id/btnTrackpadBack"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:background="@drawable/bg_pill_idle"
+            android:gravity="center"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="‹ 返回"
+            android:textColor="@color/pb_text"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="14dp"
+            android:text="电脑触控板"
+            android:textColor="@color/pb_text"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvTrackpadHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="14dp"
+            android:text="单指移动光标 · 点按左键 · 双指滑动滚动 · 双指轻点右键 · 三指以上用系统手势"
+            android:textColor="@color/pb_muted"
+            android:textSize="11sp" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/tvTrackpadStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_pill_idle"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="● 未连接"
+            android:textColor="@color/pb_warn"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="12dp">
+
+        <!-- 触控板区域 -->
+        <FrameLayout
+            android:id="@+id/tpPadContainer"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@color/pb_panel" />
+
+        <!-- 右侧灵敏度面板 -->
+        <LinearLayout
+            android:layout_width="248dp"
+            android:layout_height="match_parent"
+            android:layout_marginLeft="10dp"
+            android:background="@color/pb_panel2"
+            android:orientation="vertical"
+            android:padding="10dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="触控灵敏度（同步到电脑）"
+                android:textColor="@color/pb_text"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvCursorVal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="光标灵敏度 1.5x"
+                android:textColor="@color/pb_lime"
+                android:textSize="11sp" />
+
+            <SeekBar
+                android:id="@+id/sbCursor"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="35"
+                android:progress="12" />
+
+            <TextView
+                android:id="@+id/tvScrollVal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="滚动灵敏度 1.0x"
+                android:textColor="@color/pb_lime"
+                android:textSize="11sp" />
+
+            <SeekBar
+                android:id="@+id/sbScroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="35"
+                android:progress="7" />
+
+            <TextView
+                android:id="@+id/tvPinchVal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="缩放灵敏度 1.0x"
+                android:textColor="@color/pb_lime"
+                android:textSize="11sp" />
+
+            <SeekBar
+                android:id="@+id/sbPinch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="35"
+                android:progress="7" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="滑块范围 0.25x ~ 4.0x。调整实时保存并下发电脑。"
+                android:textColor="@color/pb_muted"
+                android:textSize="10sp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

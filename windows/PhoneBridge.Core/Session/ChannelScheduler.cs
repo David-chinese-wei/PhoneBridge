@@ -395,6 +395,27 @@ public sealed class ChannelScheduler
         bool avoidBt = channel == "video" && (allowed == null || !allowed.Contains(LinkKinds.Bt))
             && _links.Values.Any(l => !l.Session.IsClosed && l.Link != LinkKinds.Bt);
 
+        LinkState? best = PickScoredLocked(channel, allowed, avoidBt, audio, control, quota);
+        if (best == null && allowed != null)
+        {
+            // 分流白名单兜底：指定链路全部不在线时，回退到任意在线链路，绝不静默丢光所有数据
+            best = PickScoredLocked(channel, null, false, audio, control, quota);
+        }
+
+        if (audio && best != null)
+        {
+            string? prev = _audioSticky.TryGetValue(channel, out string? old) ? old : null;
+            _audioSticky[channel] = best.Link;
+            if (prev != null && !string.Equals(prev, best.Link, StringComparison.OrdinalIgnoreCase))
+            {
+                AppLog.Info($"音频通道 {channel} 拥塞/重选切换链路: {prev} → {best.Link}");
+            }
+        }
+        return best;
+    }
+
+    private LinkState? PickScoredLocked(string channel, HashSet<string>? allowed, bool avoidBt, bool audio, bool control, double quota)
+    {
         LinkState? best = null;
         double bestScore = double.MaxValue;
         foreach (var state in _links.Values)
@@ -433,16 +454,6 @@ public sealed class ChannelScheduler
             {
                 bestScore = score;
                 best = state;
-            }
-        }
-
-        if (audio && best != null)
-        {
-            string? prev = _audioSticky.TryGetValue(channel, out string? old) ? old : null;
-            _audioSticky[channel] = best.Link;
-            if (prev != null && !string.Equals(prev, best.Link, StringComparison.OrdinalIgnoreCase))
-            {
-                AppLog.Info($"音频通道 {channel} 拥塞/重选切换链路: {prev} → {best.Link}");
             }
         }
         return best;

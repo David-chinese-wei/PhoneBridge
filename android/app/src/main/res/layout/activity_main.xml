@@ -122,6 +122,16 @@
                 android:textColor="@color/pb_muted"
                 android:textSize="10sp" />
 
+            <ImageView
+                android:id="@+id/btnTrackpadTop"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginLeft="5dp"
+                android:background="@drawable/bg_circle_ghost"
+                android:contentDescription="触控板"
+                android:padding="6dp"
+                android:src="@drawable/ic_trackpad" />
+
             <TextView
                 android:id="@+id/btnOpenPlayer"
                 android:layout_width="30dp"
@@ -433,7 +443,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:gravity="center"
-            android:text="v1.2.1"
+            android:text="v1.2.3"
             android:textColor="#6F7D71"
             android:textSize="9sp" />
     </LinearLayout>

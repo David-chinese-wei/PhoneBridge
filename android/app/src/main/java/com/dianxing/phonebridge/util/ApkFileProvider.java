@@ -38,7 +38,7 @@ public class ApkFileProvider extends ContentProvider {
         if (ctx == null) throw new FileNotFoundException("provider not attached");
         String name = uri.getLastPathSegment();
         if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")
-                || name.contains("..") || !name.toLowerCase().endsWith(".apk")) {
+                || name.contains("..") || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
             throw new FileNotFoundException("invalid apk name");
         }
         try {

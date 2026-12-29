@@ -179,7 +179,7 @@ public class Prefs {
             return out;
         }
         for (String part : raw.split(",")) {
-            String k = part.trim().toLowerCase();
+            String k = part.trim().toLowerCase(java.util.Locale.ROOT);
             if ("wifi".equals(k) || "usb".equals(k) || "bt".equals(k)) out.add(k);
         }
         if (out.isEmpty()) out.add("wifi");

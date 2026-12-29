@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Net;
 using System.Threading.Channels;
 using NAudio.CoreAudioApi;
 using PhoneBridge.Audio;
 using PhoneBridge.Core.Audio;
 using PhoneBridge.Core.Diagnostics;
+using PhoneBridge.Core.Input;
 using PhoneBridge.Core.Discovery;
 using PhoneBridge.Core.Net;
 using PhoneBridge.Core.Protocol;
@@ -73,9 +75,22 @@ public sealed class BridgeEngine : IDisposable
 
     // ---- 视频管线 ----
     private readonly SemaphoreSlim _videoSignal = new(0, 1);
+    private sealed record PendingVideoPacket(byte[] Data, bool IsH264, Session Source);
     private readonly object _pendingLock = new();
-    private byte[]? _pendingJpeg;
-    private bool _pendingIsH264;
+    private readonly Queue<PendingVideoPacket> _pendingVideoQ = new();
+    private Session? _videoSourceSession;
+    private long _lastSourceVideoTickMs;
+    private bool _lastPacketIsH264;
+    private bool _hasPacketFormat;
+    private bool _h264Discontinuity;
+    private bool _h264WaitingKey = true;
+    private int _h264NoOutputStreak;
+    private long _lastKeyFrameReqTickMs;
+    private long _lastH264ResetTickMs;
+    private long _lastH264DecodedTickMs;
+    private bool _warnedH264Unavailable;
+    private readonly object _attachLock = new();
+    private readonly HashSet<Session> _attachedSessions = new();
     private readonly object _previewLock = new();
     private byte[]? _previewBgra;
     private int _previewWidth;
@@ -123,8 +138,13 @@ public sealed class BridgeEngine : IDisposable
         _history = history;
         Settings = settings;
         _serverId = IdentityStore.GetOrCreateServerId();
+        TouchpadEngine.SetLogger(msg => AppLog.Info(msg));
+        _touchpad = new TouchpadEngine(Settings.TouchpadEnabled, Settings.TouchpadCursorSensitivity, Settings.TouchpadScrollSensitivity, Settings.TouchpadPinchSensitivity);
         RefreshNetworkInfo();
     }
+
+    private readonly TouchpadEngine _touchpad;
+    public TouchpadEngine Touchpad => _touchpad;
 
     public AppSettings Settings { get; }
     public SettingsStore SettingsStore => _settingsStore;
@@ -158,7 +178,51 @@ public sealed class BridgeEngine : IDisposable
 
     public ChannelState? GetChannelState(StreamChannel channel) => IsConnected ? _session!.GetChannelState(channel) : null;
 
-    public SessionMetrics? GetMetrics() => IsConnected ? _session!.GetMetrics() : null;
+    public SessionMetrics? GetMetrics()
+    {
+        List<Session> all = GetActiveSessions();
+        if (all.Count == 0) return null;
+        Session primary = (_session != null && !_session.IsClosed) ? _session : all[0];
+        SessionMetrics merged = primary.GetMetrics();
+        foreach (Session s in all)
+        {
+            if (ReferenceEquals(s, primary)) continue;
+            SessionMetrics m = s.GetMetrics();
+            merged.TotalVideoFrames += m.TotalVideoFrames;
+            merged.TotalVideoBytes += m.TotalVideoBytes;
+            merged.TotalMicFrames += m.TotalMicFrames;
+            merged.TotalMicBytes += m.TotalMicBytes;
+            merged.TotalTxAudioFrames += m.TotalTxAudioFrames;
+            merged.TotalTxAudioBytes += m.TotalTxAudioBytes;
+            merged.RxFps += m.RxFps;
+            merged.RxVideoKbps += m.RxVideoKbps;
+            merged.RxAudioKbps += m.RxAudioKbps;
+            merged.TxAudioKbps += m.TxAudioKbps;
+            merged.DroppedVideo += m.DroppedVideo;
+            merged.DroppedAudio += m.DroppedAudio;
+            merged.QueueVideo += m.QueueVideo;
+            merged.QueueMic += m.QueueMic;
+            merged.QueueSpeaker += m.QueueSpeaker;
+            merged.QueueControl += m.QueueControl;
+        }
+
+        // 多链路并行时手机按会话各自发送 STATS：汇总各链路真实发送帧率/码率，避免主会话恰好没分到流而显示 0
+        var remotes = all.Select(s => s.GetMetrics().RemoteStats).Where(r => r != null).Cast<StatsMessage>().ToList();
+        if (remotes.Count > 0)
+        {
+            merged.RemoteStats = new StatsMessage
+            {
+                Fps = remotes.Sum(r => r.Fps),
+                VideoKbps = remotes.Sum(r => r.VideoKbps),
+                AudioKbps = remotes.Sum(r => r.AudioKbps),
+                DroppedVideo = remotes.Sum(r => r.DroppedVideo),
+                DroppedAudio = remotes.Sum(r => r.DroppedAudio),
+                RttMs = primary.RttMs,
+                MediaQueueMs = remotes.Max(r => r.MediaQueueMs),
+            };
+        }
+        return merged;
+    }
 
     // ---- 虚拟摄像头状态 ----
     public bool VcamLibLoaded { get; private set; }
@@ -309,10 +373,10 @@ public sealed class BridgeEngine : IDisposable
         _serverOptions.SpeakerConfig = Settings.ToSpeakerConfig();
 
         _server = new PhoneBridgeServer(_serverOptions);
-        _server.SyncSourceProvider = _ =>
+        _server.SyncSourceProvider = candidate =>
         {
             Session? cur = _session;
-            return cur != null && !cur.IsClosed ? cur : null;
+            return cur != null && !cur.IsClosed && !ReferenceEquals(cur, candidate) ? cur : null;
         };
         _server.SessionStarted += OnServerSessionStarted;
         _server.SessionEnded += (s, reason) => AppLog.Info($"服务端会话结束: {s.RemoteName}，原因={reason}");
@@ -588,21 +652,40 @@ public sealed class BridgeEngine : IDisposable
 
     private void AttachSession(Session session, string mode, string ip, int port)
     {
-        // 多链路时，界面/统计应使用“最好”的会话（USB > Wi-Fi > 蓝牙）作为主会话。
-        // 以前每来一条新链路就覆盖 _session，最后连上的蓝牙成了主会话 → 手机只在 USB 上发 STATS，
-        // 于是 PC 上接收帧率/码率显示 0、连接方式显示蓝牙、RTT 也看的是蓝牙的 24ms。
+        lock (_attachLock)
+        {
+            if (_attachedSessions.Contains(session))
+            {
+                // 幂等：同一 Session 重复触发 SessionStarted 时绝不重复挂接事件
+                return;
+            }
+            _attachedSessions.Add(session);
+        }
+
+        // 多链路时，界面/统计应使用“最好”的会话（USB > Wi-Fi > 蓝牙）作为主会话；同链路替换时切到新会话
         int newRank = LinkRank(session.Link);
         int curRank = _session == null || _session.IsClosed ? -1 : LinkRank(_session.Link);
-        if (_session == null || _session.IsClosed || newRank > curRank)
+        if (_session == null || _session.IsClosed || newRank > curRank || string.Equals(_session.Link, session.Link, StringComparison.OrdinalIgnoreCase))
         {
-            _session = session;
-            _connectionMode = mode;
+            if (!ReferenceEquals(_session, session))
+            {
+                _session = session;
+                _connectionMode = mode;
+                lock (_pendingLock)
+                {
+                    _videoSourceSession = null;
+                    _pendingVideoQ.Clear();
+                    _h264Discontinuity = true;
+                }
+                H264FrameDecoder.Reset();
+            }
         }
         _lastSyncedVolume = -1;
         session.VideoFrameReceived += OnVideoFrameReceived;
         session.MicrophoneFrameReceived += OnMicrophoneFrameReceived;
         session.ChannelChanged += OnChannelChanged;
         session.ControlReceived += OnSessionControlReceived;
+        session.TouchpadFrameReceived += OnSessionTouchpadFrame;
         session.ErrorReceived += (_, err) => AppLog.Warn($"手机端 ERROR: {err.Code} {err.Message}");
         session.Closed += OnSessionClosed;
 
@@ -676,6 +759,24 @@ public sealed class BridgeEngine : IDisposable
                 }
 
                 break;
+            case "touchpad_config":
+                {
+                    bool en = Settings.TouchpadEnabled;
+                    if (control.On.HasValue) en = control.On.Value;
+                    else if (control.Extra != null && control.Extra.TryGetValue("enabled", out JsonElement enEl) && enEl.ValueKind is JsonValueKind.True or JsonValueKind.False) en = enEl.GetBoolean();
+                    double? cur = TryReadDouble(control.Extra, "cursorSensitivity");
+                    double? scr = TryReadDouble(control.Extra, "scrollSensitivity");
+                    double? pin = TryReadDouble(control.Extra, "pinchSensitivity");
+                    Settings.TouchpadEnabled = en;
+                    if (cur.HasValue) Settings.TouchpadCursorSensitivity = cur.Value;
+                    if (scr.HasValue) Settings.TouchpadScrollSensitivity = scr.Value;
+                    if (pin.HasValue) Settings.TouchpadPinchSensitivity = pin.Value;
+                    _touchpad.UpdateSettings(en, cur, scr, pin);
+                    try { _settingsStore.Save(Settings); } catch (Exception ex) { AppLog.Warn($"触控板设置保存失败: {ex.Message}"); }
+                    AppLog.Info($"触控板设置更新: enabled={en}, cursor={Settings.TouchpadCursorSensitivity:0.##}, scroll={Settings.TouchpadScrollSensitivity:0.##}, pinch={Settings.TouchpadPinchSensitivity:0.##}");
+                    break;
+                }
+
             case "link_plan":
                 _scheduler.ApplyPlan(control);
                 AppLog.Info($"多链路分流计划已应用: {_scheduler.Plan.ToJson()}");
@@ -708,53 +809,86 @@ public sealed class BridgeEngine : IDisposable
         }
     }
 
+    private static double? TryReadDouble(Dictionary<string, JsonElement>? extra, string key)
+    {
+        if (extra != null && extra.TryGetValue(key, out JsonElement el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double v)) return v;
+        return null;
+    }
+
+    private void OnSessionTouchpadFrame(Session session, byte[] payload)
+    {
+        Session? current = _session;
+        if (current != null && !ReferenceEquals(current, session)) return; // 只处理主会话输入，避免多链路重复注入
+        _touchpad.HandleWirePacket(payload);
+    }
+
     private void OnSessionClosed(Session session, string reason)
     {
         AppLog.Info($"链路 {session.Link} 已断开: {session.RemoteName}，原因={reason}");
+        lock (_attachLock) _attachedSessions.Remove(session);
         _scheduler.Unregister(session);
         session.VideoFrameReceived -= OnVideoFrameReceived;
         session.MicrophoneFrameReceived -= OnMicrophoneFrameReceived;
         session.ChannelChanged -= OnChannelChanged;
         session.ControlReceived -= OnSessionControlReceived;
+        session.TouchpadFrameReceived -= OnSessionTouchpadFrame;
+        _touchpad.ReleaseAll();
         session.Closed -= OnSessionClosed;
+        ChannelState[] previousStates = session.GetAllChannelStates();
         PostWork(() =>
         {
-            if (ReferenceEquals(_session, session))
+            Session? current = _session;
+            // 若关闭的是非主会话，只需确认剩余主会话仍在线
+            if (current != null && !ReferenceEquals(current, session) && !current.IsClosed)
             {
-                _session = null;
-                Session? remaining = null;
-                if (_server != null)
+                return;
+            }
+
+            _session = null;
+            Session? remaining = null;
+            lock (_attachLock)
+            {
+                foreach (Session s in _attachedSessions)
                 {
-                    foreach (Session s in _server.Sessions)
+                    if (ReferenceEquals(s, session) || s.IsClosed) continue;
+                    if (remaining == null || LinkRank(s.Link) > LinkRank(remaining.Link)) remaining = s;
+                }
+            }
+
+            if (remaining != null)
+            {
+                _session = remaining;
+                _connectionMode = LinkKinds.Normalize(remaining.Link) switch
+                {
+                    LinkKinds.Usb => "USB",
+                    LinkKinds.Bt => "蓝牙",
+                    _ => "Wi-Fi",
+                };
+                // 把断开主会话的真实通道状态推到接管会话并通知手机，保持硬件开关不中断
+                foreach (ChannelState st in previousStates)
+                {
+                    remaining.SetLocalChannelState(st.Channel, st.IsOn, st.Video, st.Audio);
+                }
+                foreach (Session s in GetActiveSessions())
+                {
+                    if (!ReferenceEquals(s, remaining) && !s.IsClosed)
                     {
-                        if (ReferenceEquals(s, session) || s.IsClosed) continue;
-                        if (remaining == null || LinkRank(s.Link) > LinkRank(remaining.Link)) remaining = s;
+                        s.SyncChannelSlotsFrom(remaining);
                     }
                 }
-                    if (remaining != null)
-                    {
-                        _session = remaining;
-                        _connectionMode = LinkKinds.Normalize(remaining.Link) switch
-                        {
-                            LinkKinds.Usb => "USB",
-                            LinkKinds.Bt => "蓝牙",
-                            _ => "Wi-Fi",
-                        };
-                        // 把剩余链路会话的通道 slot 对齐到当前主会话，保证音频格式/开关一致
-                        foreach (Session s in _server!.Sessions)
-                        {
-                            if (!ReferenceEquals(s, remaining) && !s.IsClosed)
-                            {
-                                s.SyncChannelSlotsFrom(remaining);
-                            }
-                        }
-                        Interlocked.Exchange(ref _lastMicTsUs, 0);
-                        AppLog.Info($"仍有其他链路在线，切换到主会话 {remaining.Link}");
-                    }
-                else
+                lock (_pendingLock)
                 {
-                    StopAllDevices();
+                    _videoSourceSession = remaining;
+                    _pendingVideoQ.Clear();
+                    _h264Discontinuity = true;
                 }
+                H264FrameDecoder.Reset();
+                Interlocked.Exchange(ref _lastMicTsUs, 0);
+                AppLog.Info($"仍有其他链路在线，切换到主会话 {remaining.Link}");
+            }
+            else if (!GetActiveSessions().Any(s => !s.IsClosed))
+            {
+                StopAllDevices();
             }
         });
         RaiseStateChanged();
@@ -773,8 +907,12 @@ public sealed class BridgeEngine : IDisposable
     {
         lock (_pendingLock)
         {
-            _pendingJpeg = null;
+            _pendingVideoQ.Clear();
+            _videoSourceSession = null;
+            _hasPacketFormat = false;
         }
+        _h264NoOutputStreak = 0;
+        H264FrameDecoder.Reset();
 
         ClearPreview();
         try
@@ -1785,11 +1923,53 @@ public sealed class BridgeEngine : IDisposable
 
     private void OnVideoFrameReceived(Session session, Frame frame)
     {
+        if (session.IsClosed || frame.Payload == null || frame.Payload.Length == 0) return;
+        bool isH264 = (frame.Flags & FrameFlags.H264Video) != 0;
         lock (_pendingLock)
         {
-            // 只保留最新一帧，解码跟不上时丢弃旧帧以保持低延迟
-            _pendingJpeg = frame.Payload;
-            _pendingIsH264 = (frame.Flags & FrameFlags.H264Video) != 0;
+            long now = Environment.TickCount64;
+            Session? src = _videoSourceSession;
+            bool sourceAlive = src != null && !src.IsClosed && now - _lastSourceVideoTickMs <= 1200;
+            if (src == null || src.IsClosed || !sourceAlive || ReferenceEquals(src, session) || ReferenceEquals(session, _session))
+            {
+                if (src != null && !ReferenceEquals(src, session))
+                {
+                    // 视频承载链路发生切换：清空另一来源残留帧并请求关键帧恢复参考链
+                    _pendingVideoQ.Clear();
+                    _h264Discontinuity = true;
+                }
+                _videoSourceSession = session;
+                _lastSourceVideoTickMs = now;
+            }
+            else
+            {
+                // 已有活跃视频来源会话，忽略其它链路交错到达的帧（防多链路交叉污染 H.264 解码器）
+                return;
+            }
+
+            if (_hasPacketFormat && isH264 != _lastPacketIsH264)
+            {
+                _pendingVideoQ.Clear();
+                _h264Discontinuity = true;
+            }
+            _hasPacketFormat = true;
+            _lastPacketIsH264 = isH264;
+
+            if (isH264)
+            {
+                // H.264 依赖 P 帧参考链：尽量按序完整送入解码器；只有极端积压才丢最旧并触发关键帧恢复
+                if (_pendingVideoQ.Count >= 16)
+                {
+                    _pendingVideoQ.Dequeue();
+                    _h264Discontinuity = true;
+                }
+            }
+            else
+            {
+                // MJPEG 帧间独立，只保留最新一帧降低延迟
+                _pendingVideoQ.Clear();
+            }
+            _pendingVideoQ.Enqueue(new PendingVideoPacket(frame.Payload, isH264, session));
         }
 
         if (_videoSignal.CurrentCount == 0)
@@ -1948,9 +2128,31 @@ public sealed class BridgeEngine : IDisposable
 
     private void OnChannelChanged(Session session, StreamChannel channel, ChannelState state, bool fromRemote)
     {
-        // 多链路并行时，通道状态以主会话为准，避免每条链路重复触发设备启停。
-        if (!ReferenceEquals(_session, session)) return;
-        // 主会话音频格式/开关变化时同步到其余链路会话，保证各链路 Opus 解码采样率与发送状态一致
+        if (!ReferenceEquals(_session, session))
+        {
+            // 副链路收到手机主动切换（如 broadcastStreamState 先到副链路）：转发到主会话并驱动设备启停，绝不直接忽略
+            if (fromRemote && !session.IsClosed)
+            {
+                Session? primary = _session;
+                if (primary != null && !primary.IsClosed)
+                {
+                    bool changed = primary.SetLocalChannelState(channel, state.IsOn, state.Video, state.Audio);
+                    if (!changed)
+                    {
+                        // 主会话槽位已是该状态（例如双链路广播另一路先到），确保本机设备状态也已应用
+                        foreach (Session other in GetActiveSessions())
+                        {
+                            if (!ReferenceEquals(other, primary) && !ReferenceEquals(other, session)) other.SyncChannelSlotsFrom(primary);
+                        }
+                        PostWork(() => ApplyChannelState(primary, channel, primary.GetChannelState(channel)));
+                        RaiseStateChanged();
+                    }
+                }
+            }
+            return;
+        }
+
+        // 主会话通道变化时同步到其余链路会话本地槽位，保证各链路 Opus 解码采样率与状态一致（不重复发 STREAM_STATE）
         foreach (Session other in GetActiveSessions())
         {
             if (!ReferenceEquals(other, session)) other.SyncChannelSlotsFrom(session);
@@ -1965,7 +2167,7 @@ public sealed class BridgeEngine : IDisposable
     {
         if (!ReferenceEquals(_session, session) || session.IsClosed)
         {
-            StopAllDevices();
+            // 过期工作任务（已切换到新主会话）不执行，也不误停新会话设备
             return;
         }
 
@@ -1974,23 +2176,31 @@ public sealed class BridgeEngine : IDisposable
             case StreamChannel.Video:
                 lock (_pendingLock)
                 {
-                    _pendingJpeg = null;
+                    _pendingVideoQ.Clear();
+                    _videoSourceSession = session;
+                    _lastSourceVideoTickMs = Environment.TickCount64;
+                    _h264Discontinuity = true;
+                    _h264NoOutputStreak = 0;
                 }
+                H264FrameDecoder.Reset();
 
-                ClearPreview();
-                try
+                if (!state.IsOn)
                 {
-                    _vcam?.Close();
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Warn($"关闭虚拟摄像头异常: {ex.Message}");
-                }
+                    ClearPreview();
+                    try
+                    {
+                        _vcam?.Close();
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn($"关闭虚拟摄像头异常: {ex.Message}");
+                    }
 
-                lock (_vcamSync)
-                {
-                    _vcamFramesSent = 0;
-                    _vcamError = string.Empty;
+                    lock (_vcamSync)
+                    {
+                        _vcamFramesSent = 0;
+                        _vcamError = string.Empty;
+                    }
                 }
 
                 break;
@@ -2090,124 +2300,217 @@ public sealed class BridgeEngine : IDisposable
                 break;
             }
 
-            byte[]? jpeg;
-            bool isH264;
-            lock (_pendingLock)
+            // 一次唤醒排空队列：H.264 按序逐帧解码，避免漏释放信号造成队列卡死
+            while (!ct.IsCancellationRequested)
             {
-                jpeg = _pendingJpeg;
-                isH264 = _pendingIsH264;
-                _pendingJpeg = null;
-            }
-
-            if (jpeg == null)
-            {
-                continue;
-            }
-
-            Session? session = _session;
-            if (session == null || session.IsClosed)
-            {
-                continue;
-            }
-
-            ChannelState videoState = session.GetChannelState(StreamChannel.Video);
-            if (!videoState.IsOn)
-            {
-                continue;
-            }
-
-            int rotation = (((videoState.Video?.Rotation ?? 0) + Settings.VideoRotationOffset) % 360 + 360) % 360;
-            bool mirror = videoState.Video?.Mirror ?? false;
-            DecodedFrame decoded;
-            string? h264Err = null, mjErr = null;
-            bool decodedOk = isH264
-                ? H264FrameDecoder.TryDecodeToDisplay(jpeg, rotation, mirror, out decoded, out h264Err)
-                : JpegFrameDecoder.TryDecodeToDisplay(jpeg, rotation, mirror, out decoded, out mjErr);
-            string? decodeError = isH264 ? h264Err : mjErr;
-            if (!decodedOk)
-            {
-                LogThrottled(ref _lastDecodeErrLogTick, $"视频帧解码失败({(isH264 ? "H264" : "MJPEG")}): {decodeError}");
-                continue;
-            }
-
-            lock (_previewLock)
-            {
-                _previewBgra = decoded.Bgra32;
-                _previewWidth = decoded.Width;
-                _previewHeight = decoded.Height;
-                _previewVersion++;
-            }
-
-            // ---- Windows 11 Media Foundation 虚拟摄像头：转换为 1280x720 NV12 并广播给媒体源 DLL ----
-            Nv12FrameServer? frameServer = _nv12Server;
-            if (Settings.VirtualCameraEnabled && frameServer is { IsRunning: true } && frameServer.ClientCount > 0 && _mfVcam is { IsRunning: true })
-            {
-                long nowTick = Environment.TickCount64;
-                if (nowTick - Interlocked.Read(ref _lastNv12PublishTick) >= 15)
+                PendingVideoPacket packet;
+                lock (_pendingLock)
                 {
-                    Interlocked.Exchange(ref _lastNv12PublishTick, nowTick);
-                    try
-                    {
-                        byte[] nv12 = Nv12FrameConverter.FitBgra32(decoded.Bgra32, decoded.Width, decoded.Height);
-                        frameServer.Publish(nv12);
-                    }
-                    catch (Exception ex)
-                    {
-                        LogThrottled(ref _lastVcamErrLogTick, $"Windows 11 虚拟摄像头 NV12 转换/广播失败: {ex.Message}");
-                    }
+                    if (_pendingVideoQ.Count == 0) break;
+                    packet = _pendingVideoQ.Dequeue();
+                }
+                ProcessVideoPacket(packet);
+            }
+        }
+    }
+
+    private static void ClassifyH264Nal(byte[] data, out bool hasSps, out bool hasIdr)
+    {
+        hasSps = false;
+        hasIdr = false;
+        for (int i = 0; i + 4 < data.Length; i++)
+        {
+            if (data[i] != 0 || data[i + 1] != 0) continue;
+            int hdr;
+            if (data[i + 2] == 1) hdr = i + 3;
+            else if (data[i + 2] == 0 && data[i + 3] == 1) hdr = i + 4;
+            else continue;
+            if (hdr >= data.Length) break;
+            int type = data[hdr] & 0x1F;
+            if (type == 7) hasSps = true;
+            else if (type == 5) hasIdr = true;
+            i = hdr;
+        }
+    }
+
+    private void ProcessVideoPacket(PendingVideoPacket packet)
+    {
+        if (packet.Source.IsClosed) return;
+        Session session = _session != null && !_session.IsClosed ? _session : packet.Source;
+
+        if (packet.IsH264 && !H264FrameDecoder.IsAvailable)
+        {
+            if (!_warnedH264Unavailable)
+            {
+                _warnedH264Unavailable = true;
+                AppLog.Warn("H.264 解码组件不可用，自动请求手机回退 MJPEG");
+                foreach (Session s in GetActiveSessions())
+                {
+                    VideoConfig cfg = (s.GetChannelState(StreamChannel.Video).Video ?? Settings.ToVideoConfig()).Clone();
+                    cfg.Format = "mjpeg";
+                    s.SetLocalChannelState(StreamChannel.Video, true, cfg);
                 }
             }
+            return;
+        }
 
-            SoftcamVirtualCamera? vcam = _vcam;
-            if (Settings.VirtualCameraEnabled && vcam != null && VcamLibLoaded)
+        ChannelState videoState = session.GetChannelState(StreamChannel.Video);
+        // 以帧内真实编码标记（FLAG_VIDEO_H264）为准解码；slot 仅提供旋转/镜像信息。
+        // 不再因副链路帧先到时 slot 尚未翻转 IsOn 而把真实帧全部丢弃。
+        int rotation = (((videoState.Video?.Rotation ?? 0) + Settings.VideoRotationOffset) % 360 + 360) % 360;
+        bool mirror = videoState.Video?.Mirror ?? false;
+        DecodedFrame decoded;
+        string? h264Err = null, mjErr = null;
+        bool needKey = false;
+        if (packet.IsH264)
+        {
+            long now = Environment.TickCount64;
+            if (_h264Discontinuity)
             {
+                H264FrameDecoder.Reset();
+                _h264Discontinuity = false;
+                _h264NoOutputStreak = 0;
+                _h264WaitingKey = true;
+            }
+
+            bool hasSps, hasIdr;
+            ClassifyH264Nal(packet.Data, out hasSps, out hasIdr);
+            // 收到新 SPS/PPS 后若尚未收到关键帧，则关键帧前置条件已满足（SPS/PPS 本身不是图像帧）
+            // 在等待关键帧期间丢弃孤立 P 帧并节流请求 IDR，避免非参考帧引发解码器 PPS 缺失报错。
+            if (_h264WaitingKey && !hasIdr)
+            {
+                if (hasSps)
+                {
+                    // 纯参数集包：喂给解码器初始化参数即可，不计入失败/不出图统计
+                    H264FrameDecoder.TryDecodeToDisplay(packet.Data, rotation, mirror, out _, out _);
+                }
+                RequestVideoKeyFrameThrottled(now);
+                return;
+            }
+
+            bool decodedOk = H264FrameDecoder.TryDecodeToDisplay(packet.Data, rotation, mirror, out decoded, out h264Err);
+            if (!decodedOk)
+            {
+                _h264NoOutputStreak++;
+                // 仅在确实收到图像包但未出图时记录/累计；等待参考帧补齐属于正常流程
+                LogThrottled(ref _lastDecodeErrLogTick, $"视频帧解码失败(H264): {h264Err}");
+                if (hasIdr) _h264WaitingKey = true; // 本次 IDR 未解出图像，仍需下一关键帧
+
+                if (_h264NoOutputStreak >= 3 || hasIdr)
+                {
+                    needKey = true;
+                    if (now - _lastH264DecodedTickMs > 1500 && now - _lastH264ResetTickMs > 2000)
+                    {
+                        H264FrameDecoder.Reset();
+                        _h264WaitingKey = true;
+                        _lastH264ResetTickMs = now;
+                        _h264NoOutputStreak = 0;
+                    }
+                }
+                if (needKey) RequestVideoKeyFrameThrottled(now);
+                return;
+            }
+            _h264NoOutputStreak = 0;
+            _h264WaitingKey = false;
+            _lastH264DecodedTickMs = now;
+        }
+        else
+        {
+            bool decodedOk = JpegFrameDecoder.TryDecodeToDisplay(packet.Data, rotation, mirror, out decoded, out mjErr);
+            if (!decodedOk)
+            {
+                LogThrottled(ref _lastDecodeErrLogTick, $"视频帧解码失败(MJPEG): {mjErr}");
+                return;
+            }
+        }
+
+        lock (_previewLock)
+        {
+            _previewBgra = decoded.Bgra32;
+            _previewWidth = decoded.Width;
+            _previewHeight = decoded.Height;
+            _previewVersion++;
+        }
+
+        // ---- Windows 11 Media Foundation 虚拟摄像头：转换为 1280x720 NV12 并广播给媒体源 DLL ----
+        Nv12FrameServer? frameServer = _nv12Server;
+        if (Settings.VirtualCameraEnabled && frameServer is { IsRunning: true } && frameServer.ClientCount > 0 && _mfVcam is { IsRunning: true })
+        {
+            long nowTick = Environment.TickCount64;
+            if (nowTick - Interlocked.Read(ref _lastNv12PublishTick) >= 15)
+            {
+                Interlocked.Exchange(ref _lastNv12PublishTick, nowTick);
                 try
                 {
-                    if (!vcam.IsOpen || vcam.SourceWidth != decoded.Width || vcam.SourceHeight != decoded.Height)
-                    {
-                        bool wasOpen = vcam.IsOpen;
-                        string oldDesc = vcam.OutputDescription;
-                        if (!vcam.Open(decoded.Width, decoded.Height))
-                        {
-                            lock (_vcamSync)
-                            {
-                                _vcamError = vcam.LastError;
-                            }
+                    byte[] nv12 = Nv12FrameConverter.FitBgra32(decoded.Bgra32, decoded.Width, decoded.Height);
+                    frameServer.Publish(nv12);
+                }
+                catch (Exception ex)
+                {
+                    LogThrottled(ref _lastVcamErrLogTick, $"Windows 11 虚拟摄像头 NV12 转换/广播失败: {ex.Message}");
+                }
+            }
+        }
 
-                            LogThrottled(ref _lastVcamErrLogTick, $"打开 softcam 虚拟摄像头失败: {vcam.LastError}");
-                            continue;
-                        }
-
-                        // 旋转/分辨率变化导致输出尺寸改变时，需要重新创建 softcam 实例
-                        AppLog.Info(wasOpen
-                            ? $"softcam 虚拟摄像头输出尺寸切换: {oldDesc} -> {vcam.OutputDescription}"
-                            : $"softcam 虚拟摄像头已开启: {vcam.OutputDescription}");
-                    }
-
-                    if (vcam.SendFrame(decoded.Bgra32, decoded.Width, decoded.Height))
-                    {
-                        Interlocked.Increment(ref _vcamFramesSent);
-                    }
-                    else
+        SoftcamVirtualCamera? vcam = _vcam;
+        if (Settings.VirtualCameraEnabled && vcam != null && VcamLibLoaded)
+        {
+            try
+            {
+                if (!vcam.IsOpen || vcam.SourceWidth != decoded.Width || vcam.SourceHeight != decoded.Height)
+                {
+                    bool wasOpen = vcam.IsOpen;
+                    string oldDesc = vcam.OutputDescription;
+                    if (!vcam.Open(decoded.Width, decoded.Height))
                     {
                         lock (_vcamSync)
                         {
                             _vcamError = vcam.LastError;
                         }
 
-                        LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧失败: {vcam.LastError}");
+                        LogThrottled(ref _lastVcamErrLogTick, $"打开 softcam 虚拟摄像头失败: {vcam.LastError}");
+                        return;
                     }
+
+                    // 旋转/分辨率变化导致输出尺寸改变时，需要重新创建 softcam 实例
+                    AppLog.Info(wasOpen
+                        ? $"softcam 虚拟摄像头输出尺寸切换: {oldDesc} -> {vcam.OutputDescription}"
+                        : $"softcam 虚拟摄像头已开启: {vcam.OutputDescription}");
                 }
-                catch (Exception ex)
+
+                if (vcam.SendFrame(decoded.Bgra32, decoded.Width, decoded.Height))
+                {
+                    Interlocked.Increment(ref _vcamFramesSent);
+                }
+                else
                 {
                     lock (_vcamSync)
                     {
-                        _vcamError = ex.Message;
+                        _vcamError = vcam.LastError;
                     }
 
-                    LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧异常: {ex.Message}");
+                    LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧失败: {vcam.LastError}");
                 }
             }
+            catch (Exception ex)
+            {
+                lock (_vcamSync)
+                {
+                    _vcamError = ex.Message;
+                }
+
+                LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧异常: {ex.Message}");
+            }
+        }
+    }
+
+    private void RequestVideoKeyFrameThrottled(long nowTickMs)
+    {
+        if (nowTickMs - Interlocked.Read(ref _lastKeyFrameReqTickMs) < 800) return;
+        Interlocked.Exchange(ref _lastKeyFrameReqTickMs, nowTickMs);
+        foreach (Session s in GetActiveSessions())
+        {
+            if (!s.IsClosed) s.SendRequestKeyFrame();
         }
     }
 

@@ -57,6 +57,9 @@ public class H264Encoder {
     private final Map<Long, Long> ptsToWallUs = new HashMap<Long, Long>();
     private volatile long encodedFrames;
     private volatile long droppedInputs;
+    private volatile long lastOutputMs;
+    private volatile long startedAtMs;
+    private volatile boolean errorNotified;
     private Listener listener;
 
     public long getEncodedFrames() {
@@ -113,6 +116,9 @@ public class H264Encoder {
             running = true;
             encodedFrames = 0;
             droppedInputs = 0;
+            startedAtMs = System.currentTimeMillis();
+            lastOutputMs = startedAtMs;
+            errorNotified = false;
             Thread t = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -195,29 +201,38 @@ public class H264Encoder {
 
     private void loop() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        long lastOutputMs = System.currentTimeMillis();
         while (running) {
             try {
-                Task task = inputQ.poll(15, TimeUnit.MILLISECONDS);
+                Task task = inputQ.poll(20, TimeUnit.MILLISECONDS);
                 if (task != null) {
-                    long waitMs = System.currentTimeMillis() - lastOutputMs;
-                    if (waitMs > 2000) {
-                        // 超过 2s 无编码输出：编码器疑似卡死，触发重启回调由上层处理
-                        Log.e(TAG, "H.264 编码器超过 2s 无输出");
-                    }
                     feedInput(task, info);
                 }
                 drainOutput(info);
+                long now = System.currentTimeMillis();
+                // 持续有帧输入却超过 2.5s 无任何编码输出 → 判定硬编卡死，置 running=false 并通知上层回退 MJPEG
+                if (now - startedAtMs > 2500L && now - lastOutputMs > 2500L
+                        && (task != null || !inputQ.isEmpty() || droppedInputs > 0)) {
+                    failFromLoop("H.264 编码器超过 2.5s 无输出");
+                    break;
+                }
             } catch (Throwable t) {
                 if (running) {
-                    Log.e(TAG, "H.264 编码循环异常: " + t);
-                    Listener l = listener;
-                    if (l != null) {
-                        try { l.onError(String.valueOf(t.getMessage())); } catch (Throwable ignore) { }
-                    }
+                    failFromLoop(String.valueOf(t.getMessage()));
                 }
                 break;
             }
+        }
+        running = false;
+    }
+
+    private void failFromLoop(String message) {
+        running = false;
+        if (errorNotified) return;
+        errorNotified = true;
+        Log.e(TAG, "H.264 编码器失效，通知上层回退 MJPEG: " + message);
+        Listener l = listener;
+        if (l != null) {
+            try { l.onError(message); } catch (Throwable ignore) { }
         }
     }
 
@@ -235,7 +250,7 @@ public class H264Encoder {
             if (!viaImage) {
                 fillInputBuffer(c, inIdx, task.nv21);
             }
-            long pts = task.tsUs % 1000000000L; // 单调递增区间内时间戳（微秒）
+            long pts = task.tsUs; // 微秒级单调时间戳，不做取模回绕，保证 PTS 严格单调递增
             synchronized (ptsToWallUs) {
                 if (ptsToWallUs.size() > 64) {
                     Iterator<Long> it = ptsToWallUs.keySet().iterator();
@@ -271,9 +286,11 @@ public class H264Encoder {
             ByteBuffer yb = yP.getBuffer();
             int yRow = yP.getRowStride();
             int yPix = yP.getPixelStride();
+            int yLimit = Math.min(yb.limit(), yb.capacity());
             for (int r = 0; r < h; r++) {
                 int srcRow = r * w;
                 int dstBase = r * yRow;
+                if (dstBase + (w - 1) * Math.max(1, yPix) >= yLimit) return false;
                 if (yPix == 1) {
                     for (int cx = 0; cx < w; cx++) yb.put(dstBase + cx, nv21[srcRow + cx]);
                 } else {
@@ -281,7 +298,8 @@ public class H264Encoder {
                 }
             }
 
-            // UV 平面：NV21 中 V 在偶数位、U 在奇数位
+            // UV 平面：NV21 中 V 在偶数位、U 在奇数位（先做整平面越界预检，任一越界则回退紧凑字节写入）
+            if (!canWritePlane(planes[1], w, h) || !canWritePlane(planes[2], w, h)) return false;
             writePlaneU(planes[1], nv21, ySize, w, h);
             writePlaneV(planes[2], nv21, ySize, w, h);
             return true;
@@ -290,6 +308,13 @@ public class H264Encoder {
         } finally {
             // 注意：MediaCodec.getInputImage 返回的 Image 由 codec 拥有，调用方不能 close！
         }
+    }
+
+    private static boolean canWritePlane(Image.Plane p, int w, int h) {
+        ByteBuffer b = p.getBuffer();
+        int limit = Math.min(b.limit(), b.capacity());
+        int maxIdx = (h / 2 - 1) * p.getRowStride() + (w / 2 - 1) * Math.max(1, p.getPixelStride());
+        return maxIdx >= 0 && maxIdx < limit;
     }
 
     private static void writePlaneU(Image.Plane p, byte[] nv21, int ySize, int w, int h) {
@@ -363,10 +388,11 @@ public class H264Encoder {
                         out.limit(info.offset + info.size);
                         byte[] bytes = new byte[info.size];
                         out.get(bytes);
+                        byte[] annexB = ensureAnnexB(bytes);
                         if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                            parseSpsPps(bytes);
+                            parseSpsPps(annexB);
                         } else {
-                            emitFrame(bytes, info.presentationTimeUs, (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0);
+                            emitFrame(annexB, info.presentationTimeUs, (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0);
                         }
                     }
                 }
@@ -377,6 +403,7 @@ public class H264Encoder {
     }
 
     private void emitFrame(byte[] frame, long ptsUs, boolean flagKey) {
+        lastOutputMs = System.currentTimeMillis();
         boolean idr = flagKey || containsNalType(frame, 5);
         if (idr && sps == null) {
             // 编码器有时不单独发 BUFFER_FLAG_CODEC_CONFIG，而是把 SPS/PPS 内联在 IDR 帧里
@@ -421,6 +448,31 @@ public class H264Encoder {
             }
         }
         return System.currentTimeMillis() * 1000L;
+    }
+
+    /** 若编码器输出为 AVCC（4 字节长度前缀 NAL）则转换为 Annex-B 起始码格式；已是 Annex-B 则原样返回。 */
+    static byte[] ensureAnnexB(byte[] data) {
+        if (data == null || data.length < 4) return data;
+        if (data[0] == 0 && data[1] == 0 && (data[2] == 1 || (data[2] == 0 && data[3] == 1))) {
+            return data;
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(data.length + 64);
+        int pos = 0;
+        int count = 0;
+        while (pos + 4 <= data.length) {
+            int nalLen = ((data[pos] & 0xFF) << 24) | ((data[pos + 1] & 0xFF) << 16)
+                    | ((data[pos + 2] & 0xFF) << 8) | (data[pos + 3] & 0xFF);
+            if (nalLen <= 0 || pos + 4 + nalLen > data.length) {
+                // 不是合法的 4 字节长度前缀格式，原样返回避免破坏数据
+                return data;
+            }
+            out.write(0); out.write(0); out.write(0); out.write(1);
+            out.write(data, pos + 4, nalLen);
+            pos += 4 + nalLen;
+            count++;
+        }
+        if (count == 0 || pos != data.length) return data;
+        return out.toByteArray();
     }
 
     private static void writeStartCode(byte[] buf, int off) {
@@ -484,6 +536,8 @@ public class H264Encoder {
         if (t != null && t != Thread.currentThread()) {
             t.interrupt();
             try { t.join(800); } catch (InterruptedException ignore) { Thread.currentThread().interrupt(); }
+        } else if (t != null) {
+            t.interrupt();
         }
         MediaCodec c = codec;
         codec = null;

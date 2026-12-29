@@ -82,7 +82,7 @@ public class MainActivity extends Activity {
 
     // 顶栏 / 导航
     private TextView tvTopStatus, tvGreeting, tvHeaderDateTime;
-    private View btnOpenPlayer, btnClockTop;
+    private View btnOpenPlayer, btnClockTop, btnTrackpadTop;
     private PagerView pager;
     private LinearLayout pageDots;
     private final View[] pageDotViews = new View[PAGE_COUNT];
@@ -601,8 +601,14 @@ public class MainActivity extends Activity {
     }
 
     /** 从手机已配对的蓝牙设备里选择电脑（避免手填 MAC；以前该字段为空/填错导致蓝牙永远不连接）。 */
+    @android.annotation.SuppressLint("MissingPermission")
     private void showBondedBtPicker() {
         try {
+            if (!hasBtConnectPermission()) {
+                requestNeededPermissions();
+                toast("请先授予蓝牙权限后再选择已配对电脑");
+                return;
+            }
             android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
             if (adapter == null) {
                 toast("本机不支持蓝牙");
@@ -814,6 +820,18 @@ public class MainActivity extends Activity {
                 }
             });
         }
+        btnTrackpadTop = findViewById(R.id.btnTrackpadTop);
+        btnTrackpadTop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(MainActivity.this, TrackpadActivity.class));
+                } catch (Throwable t) {
+                    toast("无法打开触控板：" + t.getMessage());
+                }
+            }
+        });
+
         btnOpenPlayer.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2056,7 +2074,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.1";
+            return "1.2.3";
         }
     }
 
@@ -2401,7 +2419,17 @@ public class MainActivity extends Activity {
     }
 
     /** 打开 Android 系统 Wi-Fi 设置 / 蓝牙配对界面：让用户选网络、连上同一 Wi-Fi、完成蓝牙配对。 */
+    private boolean hasBtConnectPermission() {
+        return Build.VERSION.SDK_INT < 31
+                || (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED);
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
     private void openSystemLinkUi(String link) {
+        if (!hasBtConnectPermission() && ChannelScheduler.LINK_BT.equals(link)) {
+            requestNeededPermissions();
+        }
         try {
             if (ChannelScheduler.LINK_WIFI.equals(link)) {
                 startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS));
@@ -3023,9 +3051,13 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             req.add(Manifest.permission.RECORD_AUDIO);
         }
-        if (Build.VERSION.SDK_INT >= 31
-                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            req.add(Manifest.permission.BLUETOOTH_CONNECT);
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                req.add(Manifest.permission.BLUETOOTH_CONNECT);
+            }
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                req.add(Manifest.permission.BLUETOOTH_SCAN);
+            }
         }
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {

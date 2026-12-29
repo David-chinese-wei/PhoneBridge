@@ -88,6 +88,7 @@ public class Camera2Streamer {
     private volatile boolean started;
     private volatile boolean reportedError;
     private volatile H264Encoder h264;
+    private volatile Messages.VideoConfig lastActual;
 
     /** 启动采集（异步，结果通过回调返回）。 */
     public void start(Context ctx, String cameraId, Messages.VideoConfig request, SurfaceHolder holder, CameraCallback callback) {
@@ -404,6 +405,7 @@ public class Camera2Streamer {
             startH264IfRequested(req, width, height);
             Messages.VideoConfig actual = new Messages.VideoConfig(width, height, req.fps, rotation, mirror);
             actual.format = (h264 != null && h264.isRunning()) ? "h264" : "mjpeg";
+            lastActual = actual.copy();
             started = true;
             log("已开启 cameraId=" + cameraId + " " + actual + " preview=" + previewIncluded);
             CameraCallback c = cb;
@@ -596,12 +598,24 @@ public class Camera2Streamer {
             @Override
             public void onEncoded(byte[] annexB, long timestampUs, boolean keyframe) {
                 CameraCallback c = cb;
-                if (!stopped && c != null) c.onH264Frame(annexB, timestampUs, keyframe);
+                if (!stopped && h264 == enc && c != null) c.onH264Frame(annexB, timestampUs, keyframe);
             }
 
             @Override
             public void onError(String message) {
-                Log.w(TAG, "H.264 编码异常: " + message);
+                // 编码器线程死亡或卡死：自动回落 MJPEG 并通知引擎更新 videoActual.format，避免只开相机不出帧
+                if (stopped || h264 != enc) return;
+                Log.w(TAG, "H.264 编码异常，自动回退 MJPEG: " + message);
+                h264 = null;
+                try { enc.stop(); } catch (Throwable ignore) { }
+                Messages.VideoConfig prev = lastActual;
+                if (prev != null && !stopped) {
+                    Messages.VideoConfig mjpeg = prev.copy();
+                    mjpeg.format = "mjpeg";
+                    lastActual = mjpeg;
+                    CameraCallback c = cb;
+                    if (c != null) c.onStarted(mjpeg, ENGINE);
+                }
             }
         });
         if (ok) {

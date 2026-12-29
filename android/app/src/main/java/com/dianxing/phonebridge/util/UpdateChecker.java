@@ -554,7 +554,8 @@ public final class UpdateChecker {
             if (code < 200 || code >= 300) {
                 throw new IOException("下载失败（HTTP " + code + "）");
             }
-            total = conn.getContentLengthLong();
+            String cl = conn.getHeaderField("Content-Length");
+            try { total = cl != null ? Long.parseLong(cl.trim()) : -1L; } catch (NumberFormatException ignore) { total = -1L; }
             InputStream in = new BufferedInputStream(conn.getInputStream());
             FileOutputStream out = new FileOutputStream(part);
             try {

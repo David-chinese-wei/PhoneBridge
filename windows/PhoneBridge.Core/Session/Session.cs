@@ -227,6 +227,8 @@ public sealed class Session
     public event Action<Session, StatsMessage>? RemoteStatsReceived;
 
     public event Action<Session, ControlMessage>? ControlReceived;
+    /// <summary>手机触控板原始触点帧（MessageTypes.Touchpad = 0x61），在读帧线程上同步分发以保证触点顺序。</summary>
+    public event Action<Session, byte[]>? TouchpadFrameReceived;
 
     public event Action<Session, ErrorMessage>? ErrorReceived;
 
@@ -394,6 +396,12 @@ public sealed class Session
         Width = width,
         Height = height,
         Fps = fps,
+    });
+
+    /// <summary>请求手机立即输出 H.264 IDR 关键帧（用于丢帧/换链路/解码器复位后恢复参考链）。</summary>
+    public bool SendRequestKeyFrame() => SendControl(new ControlMessage
+    {
+        Command = "request_keyframe",
     });
 
     public bool SendSetMicConfig(int sampleRate) => SendControl(new ControlMessage
@@ -1066,6 +1074,17 @@ public sealed class Session
                 else
                 {
                     AppLog.Warn($"[会话 {SessionShortId}] CONTROL JSON 解析失败");
+                }
+
+                break;
+            case MessageTypes.Touchpad:
+                try
+                {
+                    TouchpadFrameReceived?.Invoke(this, frame.Payload);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"[会话 {SessionShortId}] 触控板帧处理异常: {ex.Message}");
                 }
 
                 break;

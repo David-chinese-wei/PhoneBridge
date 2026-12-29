@@ -333,11 +333,12 @@ public sealed class PhoneBridgeServer : IDisposable
                     return;
                 }
 
-                // 识别链路：优先 HELLO 声明；未声明时本机回环与 USB RNDIS 子网推断为 usb，其余为 wifi。
+                // 识别链路：优先 forcedLink（蓝牙 RFCOMM 等外部明确传入）；TCP 下 HELLO.link 与远端地址交叉校验，
+                // 防止非 USB 地址误报 usb 把真正的 USB 主会话挤掉（link_replaced）。
                 string endpointLink = InferLinkFromEndPoint(remote);
-                string link = forcedLink ?? (string.IsNullOrWhiteSpace(hello.Link)
-                    ? endpointLink
-                    : LinkKinds.Normalize(hello.Link));
+                string declaredLink = string.IsNullOrWhiteSpace(hello.Link) ? endpointLink : LinkKinds.Normalize(hello.Link);
+                string link = forcedLink
+                    ?? (declaredLink == LinkKinds.Usb && endpointLink != LinkKinds.Usb ? endpointLink : declaredLink);
 
                 string expectedPin = _options.Pin ?? string.Empty;
                 if (expectedPin.Length > 0)
@@ -387,6 +388,27 @@ public sealed class PhoneBridgeServer : IDisposable
                     };
                     session.ApplyRemoteHello(hello);
                     session.Link = link; // 始终以服务端识别出的物理链路为准
+
+                    // 必须在放入 _sessions 并替换旧会话“之前”继承当前通道开关/配置：
+                    // 1) 防止 OnSessionClosed 把尚未同步的默认全 off 槽位当成状态源；
+                    // 2) 保证 SessionStarted 里 _session 切换后槽位已是真实状态，Run() 也不会广播默认全 off。
+                    Session? inheritedFrom = null;
+                    try { inheritedFrom = SyncSourceProvider?.Invoke(session); }
+                    catch (Exception ex) { AppLog.Warn($"SyncSourceProvider 异常: {ex.Message}"); }
+                    if (inheritedFrom == null || ReferenceEquals(inheritedFrom, session) || inheritedFrom.IsClosed)
+                    {
+                        inheritedFrom = _sessions.Values
+                            .Where(s => !ReferenceEquals(s, session) && !s.IsClosed)
+                            .OrderByDescending(s => LinkPriority(s.Link))
+                            .FirstOrDefault();
+                    }
+                    inheritedFrom ??= replaced;
+                    if (inheritedFrom != null && !ReferenceEquals(inheritedFrom, session) && !inheritedFrom.IsClosed)
+                    {
+                        session.SyncChannelSlotsFrom(inheritedFrom);
+                        AppLog.Info($"新链路 {link} 会话已继承现有会话 {inheritedFrom.Link} 的通道开关/配置");
+                    }
+
                     _sessions[link] = session;
                 }
 
@@ -441,25 +463,12 @@ public sealed class PhoneBridgeServer : IDisposable
                 session.Closed += OnSessionClosed;
                 try
                 {
+                    // 先完成状态继承并挂接事件订阅，再 Run() 启动发送/接收循环，杜绝事件漏挂与默认 off 抢跑
                     SessionStarted?.Invoke(session);
                 }
                 catch (Exception ex)
                 {
                     AppLog.Error("SessionStarted 处理异常", ex);
-                }
-
-                // 新链路接入时继承当前已有会话的通道开关/配置，避免默认 off 把运行中的麦克风/扬声器误关
-                Session? syncSource = SyncSourceProvider?.Invoke(session);
-                if (syncSource == null)
-                {
-                    lock (_gate)
-                    {
-                        syncSource = _sessions.Values.FirstOrDefault(s => !ReferenceEquals(s, session) && !s.IsClosed);
-                    }
-                }
-                if (syncSource != null && !syncSource.IsClosed)
-                {
-                    session.SyncChannelSlotsFrom(syncSource);
                 }
 
                 session.Run();
@@ -501,6 +510,14 @@ public sealed class PhoneBridgeServer : IDisposable
             StateChanged?.Invoke();
         }
     }
+
+    private static int LinkPriority(string? link) => LinkKinds.Normalize(link) switch
+    {
+        LinkKinds.Usb => 3,
+        LinkKinds.Wifi => 2,
+        LinkKinds.Bt => 1,
+        _ => 0,
+    };
 
     private static string InferLinkFromEndPoint(string remote)
     {

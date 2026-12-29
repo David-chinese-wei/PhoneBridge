@@ -29,6 +29,7 @@ public partial class SettingsPage : UserControl
     public SettingsPage(BridgeEngine engine)
     {
         InitializeComponent();
+        AboutVersionText.Text = "PhoneBridge " + PhoneBridge.Core.Protocol.ProtocolConstants.AppVersion + " · 点星科技";
         _engine = engine;
         ResolutionCombo.ItemsSource = new[] { "640 × 480", "1280 × 720", "1920 × 1080" };
         FpsCombo.ItemsSource = new[] { "15 fps", "24 fps", "30 fps", "60 fps" };
@@ -75,6 +76,7 @@ public partial class SettingsPage : UserControl
             VcamEnabledToggle.IsChecked = s.VirtualCameraEnabled;
             AdbPathBox.Text = s.AdbPath;
             MinimizeToTrayCheck.IsChecked = s.MinimizeToTrayOnClose;
+            TouchpadEnabledCheck.IsChecked = s.TouchpadEnabled;
             StartWithWindowsCheck.IsChecked = StartupManager.IsEnabled();
             DataDirText.Text = $"数据目录：{AppPaths.DataDirectory} · 日志：{AppPaths.LogsDirectory}";
             RefreshVmicDeviceCombo(s.VirtualMicDevice);
@@ -440,6 +442,16 @@ public partial class SettingsPage : UserControl
         {
             SetStatus(SystemStatusText, "adb 路径已保存；当前未找到可用的 adb（设备页每 2s 会按新路径重试）", error: true);
         }
+    }
+
+    private void TouchpadCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool value = TouchpadEnabledCheck.IsChecked == true;
+        if (_engine.Settings.TouchpadEnabled == value) return;
+        _engine.Settings.TouchpadEnabled = value;
+        _engine.Touchpad.UpdateSettings(value);
+        try { _engine.SettingsStore.Save(_engine.Settings); } catch { }
     }
 
     private void MinimizeCheck_Changed(object sender, RoutedEventArgs e)

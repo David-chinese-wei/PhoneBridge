@@ -63,6 +63,7 @@ public class Camera1Streamer {
     private volatile boolean stopped;
     private volatile boolean torchOn;
     private volatile H264Encoder h264;
+    private volatile Messages.VideoConfig lastActual;
 
     /** 启动采集（异步，结果通过回调返回）。 */
     public void start(Context ctx, int cameraId, final Messages.VideoConfig req, SurfaceHolder holder, CameraCallback callback) {
@@ -262,6 +263,7 @@ public class Camera1Streamer {
             startH264IfRequested(req, previewWidth, previewHeight);
             Messages.VideoConfig actual = new Messages.VideoConfig(previewWidth, previewHeight, req.fps, rot, front);
             actual.format = (h264 != null && h264.isRunning()) ? "h264" : "mjpeg";
+            lastActual = actual.copy();
             log("已开启 cameraId=" + cameraId + " " + actual);
             CameraCallback ccb = cb;
             if (!stopped && ccb != null) {
@@ -275,7 +277,7 @@ public class Camera1Streamer {
     private static String mapOpenError(Throwable t) {
         String m = t.getMessage();
         if (m != null) {
-            String low = m.toLowerCase();
+            String low = m.toLowerCase(java.util.Locale.ROOT);
             if (low.contains("in use") || low.contains("being used") || low.contains("disabled")) {
                 return "camera_in_use";
             }
@@ -455,12 +457,24 @@ public class Camera1Streamer {
             @Override
             public void onEncoded(byte[] annexB, long timestampUs, boolean keyframe) {
                 CameraCallback c = cb;
-                if (!stopped && c != null) c.onH264Frame(annexB, timestampUs, keyframe);
+                if (!stopped && h264 == enc && c != null) c.onH264Frame(annexB, timestampUs, keyframe);
             }
 
             @Override
             public void onError(String message) {
-                Log.w(TAG, "H.264 编码异常: " + message);
+                // 编码线程异常或 2.5s 无输出：立即摘除 h264 引用并回退 MJPEG，保证后续相机帧走 JPEG 持续输出
+                if (stopped || h264 != enc) return;
+                Log.w(TAG, "H.264 编码异常，自动回退 MJPEG: " + message);
+                h264 = null;
+                try { enc.stop(); } catch (Throwable ignore) { }
+                Messages.VideoConfig prev = lastActual;
+                if (prev != null && !stopped) {
+                    Messages.VideoConfig mjpeg = prev.copy();
+                    mjpeg.format = "mjpeg";
+                    lastActual = mjpeg;
+                    CameraCallback c = cb;
+                    if (c != null) c.onStarted(mjpeg, ENGINE);
+                }
             }
         });
         if (ok) {

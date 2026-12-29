@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     {
         _engine = engine;
         InitializeComponent();
+        VersionText.Text = "版本 " + PhoneBridge.Core.Protocol.ProtocolConstants.AppVersion;
 
         _overviewPage = new OverviewPage(engine);
         _devicesPage = new DevicesPage(engine);

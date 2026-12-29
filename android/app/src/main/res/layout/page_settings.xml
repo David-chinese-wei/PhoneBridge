@@ -285,7 +285,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
                     android:lineSpacingExtra="2dp"
-                    android:text="PhoneBridge Android Client 1.2.1\n开发团队：点星科技 · 开发者：small-star-wei\nCore Protocol v1 · 最低 Android 6.0 (API 23)"
+                    android:text="PhoneBridge Android Client 1.2.3\n开发团队：点星科技 · 开发者：small-star-wei\nCore Protocol v1 · 最低 Android 6.0 (API 23)"
                     android:textColor="@color/pb_muted"
                     android:textSize="10sp" />
 

@@ -11,7 +11,7 @@ public static class ProtocolConstants
     public const string Magic = "PBRG";
     public const string ProductName = "PhoneBridge";
     public const string CompanyName = "点星科技";
-    public const string AppVersion = "1.2.0";
+    public const string AppVersion = "1.2.3";
 }
 
 /// <summary>消息类型（帧头 type 字段）。</summary>
@@ -29,6 +29,7 @@ public static class MessageTypes
     public const byte Heartbeat = 0x50;
     public const byte HeartbeatAck = 0x51;
     public const byte Error = 0x60;
+    public const byte Touchpad = 0x61;
     public const byte Bye = 0x7F;
 }
 

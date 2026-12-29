@@ -100,6 +100,28 @@ public class ChannelScheduler {
         void onVideoRouteChanged();
     }
 
+    public interface PrimaryLinkProvider {
+        String getPrimaryLink();
+    }
+
+    private PrimaryLinkProvider primaryLinkProvider;
+    public void setPrimaryLinkProvider(PrimaryLinkProvider p) { this.primaryLinkProvider = p; }
+
+    private String getPreferredPrimaryLink() {
+        PrimaryLinkProvider p = primaryLinkProvider;
+        return p == null ? null : p.getPrimaryLink();
+    }
+
+    private boolean linkAllowedOrFallbackLocked(String channel, String link) {
+        ChannelState cs = channels.get(channel);
+        if (cs == null || cs.allowed.isEmpty() || cs.allowed.contains(link)) return true;
+        // 若白名单中没有任何 ACTIVE 链路，允许回退到其它在线链路
+        for (LinkState st : links.values()) {
+            if (st.conn.getState() == BridgeConnection.STATE_ACTIVE && cs.allowed.contains(st.link)) return false;
+        }
+        return true;
+    }
+
     private VideoRouteListener videoRouteListener;
     public void setVideoRouteListener(VideoRouteListener l) { this.videoRouteListener = l; }
     private String videoStickyLink;
@@ -107,7 +129,7 @@ public class ChannelScheduler {
 
     public static String normalize(String link) {
         if (link == null) return LINK_WIFI;
-        String s = link.trim().toLowerCase();
+        String s = link.trim().toLowerCase(java.util.Locale.ROOT);
         if ("adb".equals(s) || "wire".equals(s) || "usb".equals(s)) return LINK_USB;
         if ("bluetooth".equals(s) || "rfcomm".equals(s) || "bt".equals(s)) return LINK_BT;
         return LINK_WIFI;
@@ -259,18 +281,32 @@ public class ChannelScheduler {
         boolean dropped = false;
         boolean routeChanged = false;
         synchronized (lock) {
+            String preferredPrimary = getPreferredPrimaryLink();
             if (isH264) {
-                // H.264 P 帧依赖参考链：必须固定在同一条链路发送；仅在拥塞/断线时切换并请求 IDR
-                LinkState sticky = null;
-                if (videoStickyLink != null) {
-                    LinkState cand = links.get(videoStickyLink);
-                    if (cand != null && cand.conn.getState() == BridgeConnection.STATE_ACTIVE
-                            && cand.conn.pendingVideo() < 4 && cand.conn.currentRttMs() < 600) {
-                        sticky = cand;
+                // H.264 P 帧依赖参考链：优先固定走主连接所在链路（PC 主会话直接接收/解码/统计）；
+                // 主链路拥塞或不在线时才粘性切到副链路，切换时请求 IDR 防止参考帧断裂。
+                LinkState chosen = null;
+                if (preferredPrimary != null) {
+                    LinkState prim = links.get(preferredPrimary);
+                    if (isHealthyVideoLink(prim) && linkAllowedOrFallbackLocked(CH_VIDEO, prim.link)) {
+                        chosen = prim;
                     }
                 }
-                if (sticky != null) {
-                    st = sticky;
+                if (chosen == null && videoStickyLink != null) {
+                    LinkState cand = links.get(videoStickyLink);
+                    if (isHealthyVideoLink(cand) && linkAllowedOrFallbackLocked(CH_VIDEO, cand.link)) {
+                        // 若指定了更健康的主链路候选但当前主链路暂不可用，优先保持已建立的参考链粘性
+                        chosen = cand;
+                    }
+                }
+                if (chosen != null) {
+                    st = chosen;
+                    String prev = videoStickyLink;
+                    videoStickyLink = st.link;
+                    if (!st.link.equals(prev)) {
+                        routeChanged = true;
+                        videoNeedKeyframe = true;
+                    }
                 } else {
                     String prev = videoStickyLink;
                     st = pickLocked(CH_VIDEO);
@@ -287,7 +323,7 @@ public class ChannelScheduler {
 
             // 音频优先只针对“所选中的这条链路”，且只在音频已明显积压(>=8块)时暂停新视频帧
             if (audioPriority && st.conn.getState() == BridgeConnection.STATE_ACTIVE
-                    && st.conn.pendingAudio() >= 8) {
+                    && st.conn.pendingAudioForLink(st.link) >= 8) {
                 if (!isH264 || keyframe) {
                     if (isH264) { videoNeedKeyframe = true; requestVideoKeyframeLocked(); }
                     st.droppedVideo++;
@@ -356,6 +392,11 @@ public class ChannelScheduler {
         return true;
     }
 
+    private boolean isHealthyVideoLink(LinkState st) {
+        return st != null && st.conn.getState() == BridgeConnection.STATE_ACTIVE
+                && st.conn.pendingVideoForLink(st.link) < 4 && st.conn.currentRttMs() < 600;
+    }
+
     private void requestVideoKeyframeLocked() {
         final VideoRouteListener l = videoRouteListener;
         if (l != null) {
@@ -398,21 +439,27 @@ public class ChannelScheduler {
     }
 
     private LinkState pickLocked(String channel) {
+        LinkState best = pickScoredLocked(channel, true);
+        if (best == null) best = pickScoredLocked(channel, false);
+        return best;
+    }
+
+    private LinkState pickScoredLocked(String channel, boolean respectAllowed) {
         if (links.isEmpty()) return null;
         ChannelState cs = "control".equals(channel) ? null : channels.get(channel);
         boolean audio = CH_MIC.equals(channel) || CH_SPEAKER.equals(channel);
         int quota = cs == null ? 100 : cs.quota;
-        Set<String> allowed = cs == null || cs.allowed.isEmpty() ? null : cs.allowed;
+        Set<String> allowed = !respectAllowed || cs == null || cs.allowed.isEmpty() ? null : cs.allowed;
+        String preferredPrimary = getPreferredPrimaryLink();
 
-        if (audio) {
+        if (audio && respectAllowed) {
             String sticky = audioSticky.get(channel);
             if (sticky != null) {
                 for (LinkState st : links.values()) {
                     if (!sticky.equals(st.link)) continue;
                     if (st.conn.getState() != BridgeConnection.STATE_ACTIVE) continue;
                     if (allowed != null && !allowed.contains(st.link)) break;
-                    // 拥塞逃逸：粘性链路音频积压或 RTT 过高时不再死磕，允许重选其它链路
-                    boolean congested = st.conn.pendingAudio() >= 8 || st.conn.currentRttMs() > 450;
+                    boolean congested = st.conn.pendingAudioForLink(st.link) >= 8 || st.conn.currentRttMs() > 450;
                     if (!congested) return st;
                     break;
                 }
@@ -420,7 +467,7 @@ public class ChannelScheduler {
         }
 
         // 视频未显式指定蓝牙时，若存在其它可用链路则避开 1.2Mbps 蓝牙（防视频挤死同链路音频）
-        boolean avoidBt = CH_VIDEO.equals(channel) && (allowed == null || !allowed.contains(LINK_BT));
+        boolean avoidBt = respectAllowed && CH_VIDEO.equals(channel) && (allowed == null || !allowed.contains(LINK_BT));
         if (avoidBt) {
             avoidBt = false;
             for (LinkState st : links.values()) {
@@ -438,17 +485,17 @@ public class ChannelScheduler {
             if (allowed != null && !allowed.contains(st.link)) continue;
             if (avoidBt && LINK_BT.equals(st.link)) continue;
             double mbps = referenceMbps(st.link);
-            int pending = st.conn.pendingTotal();
-            double load = (st.conn.pendingVideo() * 20000.0 + st.conn.pendingAudio() * 1800.0)
+            int pending = st.conn.pendingVideoForLink(st.link) + st.conn.pendingAudioForLink(st.link);
+            double load = (st.conn.pendingVideoForLink(st.link) * 20000.0 + st.conn.pendingAudioForLink(st.link) * 1800.0)
                     / Math.max(1.0, mbps * 125000.0);
-            // 速度基罚：空闲时不会随机挑中 1.2Mbps 的蓝牙来发 720p 视频（以前 pending=0 时所有链路 score=0，
-            // HashMap 遍历先遇到蓝牙就把视频塞进蓝牙 → 整个发送队列卡死）。速度越快基罚越小。
             double score = "control".equals(channel)
                     ? pending * 0.1 + st.txKbps / 1000.0
                     : audio
                         ? pending * 2.0 + (LINK_BT.equals(st.link) ? 0.6 : 0) + 30.0 / Math.max(1.0, mbps)
                         : (load * 10.0 + pending * 0.35) / Math.max(0.05, quota / 100.0) + 600.0 / Math.max(1.0, mbps);
             if (audio && cs != null && cs.used.contains(st.link)) score *= 0.85;
+            // 优先主连接所在链路：与 PC 主会话一致，确保控制/音频/视频汇聚到 PC 的 _session 上
+            if (preferredPrimary != null && preferredPrimary.equals(st.link)) score *= 0.65;
             if (score < bestScore) {
                 bestScore = score;
                 best = st;
@@ -496,7 +543,7 @@ public class ChannelScheduler {
                 s.totalBytes = st.totalBytes;
                 s.droppedVideo = st.droppedVideo;
                 s.droppedAudio = st.droppedAudio;
-                s.rttMs = Math.round(st.conn.getStats().rttMs * 10) / 10.0;
+                s.rttMs = Math.round(st.conn.currentRttMs() * 10) / 10.0;
                 out.add(s);
             }
         }

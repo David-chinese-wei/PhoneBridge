@@ -56,7 +56,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.1.0";
+        public String appVersion = "1.2.3";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -148,6 +148,24 @@ public class BridgeConnection {
     private final java.util.List<Session> listenerSessions = new java.util.ArrayList<Session>();
     private ServerSocket serverSocket;
     private Thread acceptThread;
+
+    private volatile android.content.Context appContext;
+
+    public void setAppContext(android.content.Context ctx) {
+        this.appContext = ctx != null ? ctx.getApplicationContext() : null;
+    }
+
+    private boolean hasBtScanPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return true;
+        return appContext != null && appContext.checkSelfPermission("android.permission.BLUETOOTH_SCAN")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasBtConnectPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return true;
+        return appContext != null && appContext.checkSelfPermission("android.permission.BLUETOOTH_CONNECT")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
 
     public BridgeConnection(Callback cb) {
         this.cb = cb;
@@ -293,6 +311,7 @@ public class BridgeConnection {
         });
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     private void bluetoothConnect(String initialPin) {
         if (!running || role != ROLE_DIALER) {
             return;
@@ -301,6 +320,9 @@ public class BridgeConnection {
         Closeable sock = null;
         java.util.concurrent.ExecutorService connectExec = null;
         try {
+            if (!hasBtConnectPermission() || !hasBtScanPermission()) {
+                throw new IOException("bluetooth_permission_denied: 缺少蓝牙连接/扫描权限，请在系统设置授权");
+            }
             android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
             if (adapter == null || !adapter.isEnabled()) {
                 throw new IOException("蓝牙未开启");
@@ -739,6 +761,14 @@ public class BridgeConnection {
         return s;
     }
 
+    /** 发送一帧触控板原始触点数据；只发本 BridgeConnection 当前活动会话一次，避免多链路重复注入。 */
+    public boolean sendTouchpadFrame(byte[] payload) {
+        Session s = activeSession();
+        if (s == null || payload == null || payload.length == 0) return false;
+        s.enqueueControl(new Frame(Protocol.TYPE_TOUCHPAD, Protocol.CH_CONTROL, 0, 0, payload));
+        return true;
+    }
+
     public boolean sendStreamState(Messages.StreamState st) {
         java.util.List<Session> targets = activeTargetSessions();
         for (Session s : targets) s.sendJson(Protocol.TYPE_STREAM_STATE, st.toJson());
@@ -795,7 +825,14 @@ public class BridgeConnection {
     }
 
     private Session resolveSessionForLink(String linkKind) {
-        if (role != ROLE_LISTENER) return activeSession();
+        if (role != ROLE_LISTENER) {
+            // 拨号模式下本对象只代表一条物理链路：若调度器指定了其它链路标签，拒绝错投（返回 false 让调度器重选）
+            if (linkKind != null) {
+                String target = normalizeLinkKind(linkKind, link);
+                if (!target.equals(link)) return null;
+            }
+            return activeSession();
+        }
         String target = linkKind == null ? null : normalizeLinkKind(linkKind, linkKind);
         synchronized (lock) {
             if (target != null) {
@@ -844,6 +881,18 @@ public class BridgeConnection {
         synchronized (s.qLock) { return s.videoQ.size(); }
     }
 
+    public int pendingVideoForLink(String linkKind) {
+        Session s = resolveSessionForLink(linkKind);
+        if (s == null) return 0;
+        synchronized (s.qLock) { return s.videoQ.size(); }
+    }
+
+    public int pendingAudioForLink(String linkKind) {
+        Session s = resolveSessionForLink(linkKind);
+        if (s == null) return 0;
+        synchronized (s.qLock) { return s.micQ.size() + s.speakerQ.size(); }
+    }
+
     public int pendingAudio() {
         Session s = activeSession();
         if (s == null) return 0;
@@ -860,7 +909,8 @@ public class BridgeConnection {
 
     public StatsSnapshot getStats() {
         Session s = activeSession();
-        return s == null ? new StatsSnapshot() : s.computeStats(System.currentTimeMillis());
+        // 只读快照：外部 UI/诊断读取绝不能清零发送统计窗口，否则每秒帧率/码率被反复归零导致偏低甚至为 0
+        return s == null ? new StatsSnapshot() : s.computeStats(System.currentTimeMillis(), false);
     }
 
     /** 零分配读取当前 RTT（供调度器高频选路使用）。 */
@@ -1320,7 +1370,11 @@ public class BridgeConnection {
                     JSONObject o = Messages.parseQuietly(f.payload);
                     String reason = Messages.parseByeReason(o);
                     log("收到 BYE: " + reason);
-                    nonRetryable = true;
+                    // 只有明确终止性 BYE 才不自动重连；link_replaced / server_restart / 刷新连接等属于可恢复替换，必须重连
+                    nonRetryable = "user_disconnect".equals(reason)
+                            || "pin_failed".equals(reason)
+                            || "version_unsupported".equals(reason)
+                            || "protocol_error".equals(reason);
                     cb.onBye(reason);
                     abort("remote_bye");
                     break;
@@ -1548,7 +1602,7 @@ public class BridgeConnection {
             }
             if (now - lastStatsSentMs >= 1000) {
                 lastStatsSentMs = now;
-                StatsSnapshot snap = computeStats(now);
+                StatsSnapshot snap = computeStats(now, true);
                 enqueueControl(new Frame(Protocol.TYPE_STATS, Protocol.CH_CONTROL, Protocol.FLAG_JSON, 0,
                         Messages.toBytes(Messages.buildStats(snap.fps, snap.videoKbps, snap.audioKbps,
                                 snap.droppedVideo, snap.droppedAudio, snap.rttMs, snap.mediaQueueMs))));
@@ -1556,7 +1610,7 @@ public class BridgeConnection {
             }
         }
 
-        StatsSnapshot computeStats(long now) {
+        StatsSnapshot computeStats(long now, boolean resetWindow) {
             StatsSnapshot snap = new StatsSnapshot();
             synchronized (qLock) {
                 double elapsed = Math.max(0.001, (now - winStartMs) / 1000.0);
@@ -1570,10 +1624,12 @@ public class BridgeConnection {
                 snap.mediaQueueMs = videoQ.size() * 33.0 + (micQ.size() + speakerQ.size()) * 20.0;
                 snap.bytesSent = bytesSent;
                 snap.bytesReceived = bytesReceived;
-                winStartMs = now;
-                winVideoFrames = 0;
-                winVideoBytes = 0;
-                winAudioBytes = 0;
+                if (resetWindow) {
+                    winStartMs = now;
+                    winVideoFrames = 0;
+                    winVideoBytes = 0;
+                    winAudioBytes = 0;
+                }
             }
             snap.uptimeMs = activeSinceMs > 0 ? now - activeSinceMs : 0;
             return snap;

@@ -17,6 +17,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Android 11+ 包可见性：允许解析系统安装器（下载更新后调起安装） -->
@@ -66,6 +67,13 @@
             android:screenOrientation="landscape" />
 
         <!-- 音乐播放器模块（横屏，参考网易云音乐横版播放页） -->
+        <!-- 触控板模块（横屏全屏触控面） -->
+        <activity
+            android:name=".ui.TrackpadActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="landscape" />
+
         <activity
             android:name=".ui.PlayerActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"

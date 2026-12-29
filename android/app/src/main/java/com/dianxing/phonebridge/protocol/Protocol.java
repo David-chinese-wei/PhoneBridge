@@ -40,6 +40,7 @@ public final class Protocol {
     public static final int TYPE_HEARTBEAT = 0x50;
     public static final int TYPE_HEARTBEAT_ACK = 0x51;
     public static final int TYPE_ERROR = 0x60;
+    public static final int TYPE_TOUCHPAD = 0x61;
     public static final int TYPE_BYE = 0x7F;
 
     // ports
@@ -76,6 +77,7 @@ public final class Protocol {
             case TYPE_HEARTBEAT: return "HEARTBEAT";
             case TYPE_HEARTBEAT_ACK: return "HEARTBEAT_ACK";
             case TYPE_ERROR: return "ERROR";
+            case TYPE_TOUCHPAD: return "TOUCHPAD";
             case TYPE_BYE: return "BYE";
             default: return "0x" + Integer.toHexString(type);
         }
