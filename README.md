@@ -7,16 +7,16 @@
 
 | 文件 | 版本 | 说明 |
 |---|---|---|
-| `PhoneBridge-1.2.1.apk` | **1.2.1（最新）** | 白色开关头、三链路状态卡重排、顶栏「关于」+ 点星商标 + 在线检查更新；含 1.2.0 全部性能改造（H.264 硬编、UDP+Opus 音频、多链路并发与自动发现）。支持 Android 6.0+ |
-| `PhoneBridge-1.2.0.apk` | 1.2.0 | H.264 硬编 + UDP Opus 音频首版（无关于页/在线更新） |
+| `PhoneBridge-1.2.3.apk` | **1.2.1（最新）** | 白色开关头、三链路状态卡重排、顶栏「关于」+ 点星商标 + 在线检查更新；含 1.2.0 全部性能改造（H.264 硬编、UDP+Opus 音频、多链路并发与自动发现）。支持 Android 6.0+ |
+| `PhoneBridge-1.2.3.apk` | 1.2.0 | H.264 硬编 + UDP Opus 音频首版（无关于页/在线更新） |
 | `PhoneBridge-1.1.0.apk` | 1.1.0 | 历史版本存档 |
 
 ## windows/（Windows 安装程序）
 
 | 文件 | 版本 | 说明 |
 |---|---|---|
-| `PhoneBridge-Setup-1.2.0.exe` | **1.2.0（最新）** | Inno Setup 安装包（约 87MB），自包含 .NET 运行时、H.264 解码库（FFmpeg + pbh264）、官方 ADB、虚拟麦/虚拟摄像头驱动、自动写入防火墙规则 |
-| `PhoneBridge-Setup-1.1.0.exe` | 1.1.0 | 历史版本存档 |
+| `PhoneBridge-Setup-1.2.3.exe` | **1.2.0（最新）** | Inno Setup 安装包（约 87MB），自包含 .NET 运行时、H.264 解码库（FFmpeg + pbh264）、官方 ADB、虚拟麦/虚拟摄像头驱动、自动写入防火墙规则 |
+| `PhoneBridge-Setup-1.2.3.exe` | 1.1.0 | 历史版本存档 |
 
 ## 安装提示
 
