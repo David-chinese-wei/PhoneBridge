@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 总览页（定高不纵向滚动）：左列 PC 监控 / 系统状态（可左右滑动）/ 桌面小工具（可左右滑动）；右列 连接电脑 -->
+<!-- 总览页（定高不纵向滚动）：左列 PC 监控 / 系统状态（可左右滑动）/ 桌面小工具（可左右滑动）；右列 连接电脑（四方式统一标签 + 定高面板） -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/pageHome"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:orientation="vertical"
+    android:paddingLeft="10dp"
+    android:paddingTop="2dp"
+    android:paddingRight="10dp"
+    android:paddingBottom="4dp">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:paddingLeft="10dp"
-        android:paddingTop="0dp"
-        android:paddingRight="10dp"
-        android:paddingBottom="4dp">
+        android:layout_height="match_parent"
+        android:orientation="horizontal">
 
         <!-- 左列 -->
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_marginRight="6dp"
             android:layout_weight="1.18"
             android:orientation="vertical">
@@ -42,7 +42,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:letterSpacing="0.08"
-                        android:text="▣ 电脑 · LIVE MONITOR"
+                        android:text="电脑 · 实时监控"
                         android:textColor="@color/pb_muted"
                         android:textSize="10sp" />
 
@@ -178,7 +178,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="手机连接方式"
+                            android:text="在线链路"
                             android:textColor="@color/pb_muted"
                             android:textSize="9sp" />
 
@@ -200,8 +200,9 @@
             <!-- 系统状态：卡片内左右滑动查看全部指标 -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="0dp"
                 android:layout_marginTop="4dp"
+                android:layout_weight="1"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="7dp">
@@ -235,206 +236,214 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="左右滑动 ›"
+                        android:text="左右滑动查看 ›"
                         android:textColor="#6F7D71"
                         android:textSize="9sp" />
                 </LinearLayout>
 
-                <HorizontalScrollView
+                <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:overScrollMode="never"
-                    android:scrollbars="none">
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:gravity="center_vertical"
+                    android:orientation="vertical">
 
-                    <LinearLayout
-                        android:layout_width="wrap_content"
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal">
+                        android:overScrollMode="never"
+                        android:scrollbars="none">
 
                         <LinearLayout
-                            android:layout_width="88dp"
+                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:orientation="vertical">
+                            android:orientation="horizontal">
 
-                            <TextView
-                                android:layout_width="wrap_content"
+                            <LinearLayout
+                                android:layout_width="88dp"
                                 android:layout_height="wrap_content"
-                                android:text="内存占用率"
-                                android:textColor="@color/pb_muted"
-                                android:textSize="9sp" />
+                                android:orientation="vertical">
 
-                            <TextView
-                                android:id="@+id/tvStatMem"
-                                android:layout_width="wrap_content"
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="内存占用率"
+                                    android:textColor="@color/pb_muted"
+                                    android:textSize="9sp" />
+
+                                <TextView
+                                    android:id="@+id/tvStatMem"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:singleLine="true"
+                                    android:text="—"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="88dp"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:fontFamily="sans-serif-medium"
-                                android:singleLine="true"
-                                android:text="—"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="内存已用 / 总量"
+                                    android:textColor="@color/pb_muted"
+                                    android:textSize="9sp" />
+
+                                <TextView
+                                    android:id="@+id/tvStatMemUsed"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:singleLine="true"
+                                    android:text="—"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="88dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="网络下行"
+                                    android:textColor="@color/pb_muted"
+                                    android:textSize="9sp" />
+
+                                <TextView
+                                    android:id="@+id/tvStatDown"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:singleLine="true"
+                                    android:text="—"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="88dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="网络上行"
+                                    android:textColor="@color/pb_muted"
+                                    android:textSize="9sp" />
+
+                                <TextView
+                                    android:id="@+id/tvStatUp"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:singleLine="true"
+                                    android:text="—"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="88dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="系统盘可用"
+                                    android:textColor="@color/pb_muted"
+                                    android:textSize="9sp" />
+
+                                <TextView
+                                    android:id="@+id/tvStatDisk"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:singleLine="true"
+                                    android:text="—"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="88dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="CPU 运行频率"
+                                    android:textColor="@color/pb_muted"
+                                    android:textSize="9sp" />
+
+                                <TextView
+                                    android:id="@+id/tvStatFreq"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:singleLine="true"
+                                    android:text="—"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="88dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="逻辑处理器"
+                                    android:textColor="@color/pb_muted"
+                                    android:textSize="9sp" />
+
+                                <TextView
+                                    android:id="@+id/tvStatCores"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:singleLine="true"
+                                    android:text="—"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
                         </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="88dp"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="内存已用 / 总量"
-                                android:textColor="@color/pb_muted"
-                                android:textSize="9sp" />
-
-                            <TextView
-                                android:id="@+id/tvStatMemUsed"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:fontFamily="sans-serif-medium"
-                                android:singleLine="true"
-                                android:text="—"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="88dp"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="网络下行"
-                                android:textColor="@color/pb_muted"
-                                android:textSize="9sp" />
-
-                            <TextView
-                                android:id="@+id/tvStatDown"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:fontFamily="sans-serif-medium"
-                                android:singleLine="true"
-                                android:text="—"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="88dp"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="网络上行"
-                                android:textColor="@color/pb_muted"
-                                android:textSize="9sp" />
-
-                            <TextView
-                                android:id="@+id/tvStatUp"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:fontFamily="sans-serif-medium"
-                                android:singleLine="true"
-                                android:text="—"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="88dp"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="系统盘可用"
-                                android:textColor="@color/pb_muted"
-                                android:textSize="9sp" />
-
-                            <TextView
-                                android:id="@+id/tvStatDisk"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:fontFamily="sans-serif-medium"
-                                android:singleLine="true"
-                                android:text="—"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="88dp"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="CPU 运行频率"
-                                android:textColor="@color/pb_muted"
-                                android:textSize="9sp" />
-
-                            <TextView
-                                android:id="@+id/tvStatFreq"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:fontFamily="sans-serif-medium"
-                                android:singleLine="true"
-                                android:text="—"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="88dp"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="逻辑处理器"
-                                android:textColor="@color/pb_muted"
-                                android:textSize="9sp" />
-
-                            <TextView
-                                android:id="@+id/tvStatCores"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:fontFamily="sans-serif-medium"
-                                android:singleLine="true"
-                                android:text="—"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-                    </LinearLayout>
-                </HorizontalScrollView>
+                    </HorizontalScrollView>
+                </LinearLayout>
             </LinearLayout>
 
             <!-- 桌面小工具：卡片内左右滑动 -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="0dp"
                 android:layout_marginTop="4dp"
+                android:layout_weight="1"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="7dp">
@@ -458,172 +467,179 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="左右滑动查看全部 ›"
+                        android:text="左右滑动查看 ›"
                         android:textColor="#6F7D71"
                         android:textSize="9sp" />
                 </LinearLayout>
 
-                <HorizontalScrollView
+                <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:overScrollMode="never"
-                    android:scrollbars="none">
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:gravity="center_vertical"
+                    android:orientation="vertical">
 
-                    <LinearLayout
-                        android:layout_width="wrap_content"
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal">
+                        android:overScrollMode="never"
+                        android:scrollbars="none">
 
                         <LinearLayout
-                            android:id="@+id/tileClock"
-                            android:layout_width="98dp"
+                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:background="@drawable/bg_tile"
-                            android:orientation="vertical"
-                            android:padding="8dp">
+                            android:orientation="horizontal">
 
-                            <TextView
-                                android:layout_width="wrap_content"
+                            <LinearLayout
+                                android:id="@+id/tileClock"
+                                android:layout_width="98dp"
                                 android:layout_height="wrap_content"
-                                android:text="翻页时钟"
-                                android:textColor="@color/pb_text"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
+                                android:background="@drawable/bg_tile"
+                                android:orientation="vertical"
+                                android:padding="8dp">
 
-                            <TextView
-                                android:id="@+id/tvClockMini"
-                                android:layout_width="wrap_content"
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="翻页时钟"
+                                    android:textColor="@color/pb_text"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvClockMini"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:ellipsize="end"
+                                    android:fontFamily="monospace"
+                                    android:singleLine="true"
+                                    android:text="--:--:--"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/tilePlayer"
+                                android:layout_width="98dp"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:ellipsize="end"
-                                android:fontFamily="monospace"
-                                android:singleLine="true"
-                                android:text="--:--:--"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="14sp"
-                                android:textStyle="bold" />
+                                android:layout_marginLeft="8dp"
+                                android:background="@drawable/bg_tile"
+                                android:orientation="vertical"
+                                android:padding="8dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="音乐播放器"
+                                    android:textColor="@color/pb_text"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvPlayerMini"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:ellipsize="end"
+                                    android:singleLine="true"
+                                    android:text="未连接"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/tileRemote"
+                                android:layout_width="98dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginLeft="8dp"
+                                android:background="@drawable/bg_tile"
+                                android:orientation="vertical"
+                                android:padding="8dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="反控电脑"
+                                    android:textColor="@color/pb_text"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="点击进入 ›"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/tileMonitor"
+                                android:layout_width="98dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginLeft="8dp"
+                                android:background="@drawable/bg_tile"
+                                android:orientation="vertical"
+                                android:padding="8dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="性能监控"
+                                    android:textColor="@color/pb_text"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="趋势 ↗"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/tileApps"
+                                android:layout_width="98dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginLeft="8dp"
+                                android:background="@drawable/bg_tile"
+                                android:orientation="vertical"
+                                android:padding="8dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="应用启动"
+                                    android:textColor="@color/pb_text"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="快捷 ›"
+                                    android:textColor="@color/pb_lime"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
                         </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/tilePlayer"
-                            android:layout_width="98dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginLeft="8dp"
-                            android:background="@drawable/bg_tile"
-                            android:orientation="vertical"
-                            android:padding="8dp">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="音乐播放器"
-                                android:textColor="@color/pb_text"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tvPlayerMini"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:ellipsize="end"
-                                android:singleLine="true"
-                                android:text="未连接"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/tileRemote"
-                            android:layout_width="98dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginLeft="8dp"
-                            android:background="@drawable/bg_tile"
-                            android:orientation="vertical"
-                            android:padding="8dp">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="反控电脑"
-                                android:textColor="@color/pb_text"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="›››"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="14sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/tileMonitor"
-                            android:layout_width="98dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginLeft="8dp"
-                            android:background="@drawable/bg_tile"
-                            android:orientation="vertical"
-                            android:padding="8dp">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="性能监控"
-                                android:textColor="@color/pb_text"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="趋势 ↗"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/tileApps"
-                            android:layout_width="98dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginLeft="8dp"
-                            android:background="@drawable/bg_tile"
-                            android:orientation="vertical"
-                            android:padding="8dp">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="应用启动"
-                                android:textColor="@color/pb_text"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="快捷 ›"
-                                android:textColor="@color/pb_lime"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-                    </LinearLayout>
-                </HorizontalScrollView>
+                    </HorizontalScrollView>
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 右列：连接电脑 -->
+        <!-- 右列：连接电脑（定高卡片：标题 + 四方式标签 + 定高面板 + 固定连接按钮与状态） -->
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_weight="1"
             android:background="@drawable/bg_card"
             android:orientation="vertical"
@@ -646,20 +662,20 @@
                     android:textStyle="bold" />
 
                 <TextView
-                    android:id="@+id/btnModeListenRole"
+                    android:id="@+id/tvConnModeBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_option"
-                    android:gravity="center"
-                    android:paddingLeft="8dp"
-                    android:paddingTop="3dp"
-                    android:paddingRight="8dp"
-                    android:paddingBottom="3dp"
-                    android:text="监听"
+                    android:background="@drawable/bg_pill_idle"
+                    android:paddingLeft="7dp"
+                    android:paddingRight="7dp"
+                    android:paddingTop="2dp"
+                    android:paddingBottom="2dp"
+                    android:text="Wi-Fi"
                     android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
+                    android:textSize="9sp" />
             </LinearLayout>
 
+            <!-- 四种连接方式统一在一行 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -679,7 +695,7 @@
                     android:paddingBottom="6dp"
                     android:text="Wi-Fi"
                     android:textColor="@color/pb_dark_text"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -692,7 +708,19 @@
                     android:paddingBottom="6dp"
                     android:text="USB"
                     android:textColor="@color/pb_muted"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/btnModeBt"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
+                    android:text="蓝牙"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/btnModeListen"
@@ -702,228 +730,237 @@
                     android:gravity="center"
                     android:paddingTop="6dp"
                     android:paddingBottom="6dp"
-                    android:text="蓝牙"
+                    android:text="监听"
                     android:textColor="@color/pb_muted"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- Wi-Fi -->
-            <LinearLayout
-                android:id="@+id/boxWifi"
+            <!-- 定高面板容器：切换标签时仅内部内容变化，底部连接按钮与状态行位置恒定 -->
+            <FrameLayout
+                android:id="@+id/homePanelBox"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical">
+                android:layout_height="0dp"
+                android:layout_marginTop="4dp"
+                android:layout_weight="1">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="发现的电脑（局域网 UDP 47810）"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
-
+                <!-- Wi-Fi -->
                 <LinearLayout
-                    android:id="@+id/peerList"
+                    android:id="@+id/boxWifi"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:orientation="vertical" />
-
-                <TextView
-                    android:id="@+id/tvPeersEmpty"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:text="正在搜索局域网内的电脑…"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="5dp"
-                    android:orientation="horizontal">
-
-                    <EditText
-                        android:id="@+id/etHost"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_input"
-                        android:hint="电脑 IP 地址"
-                        android:inputType="text"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="8dp"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:singleLine="true"
-                        android:textColor="@color/pb_text"
-                        android:textColorHint="#6F7D71"
-                        android:textSize="12sp" />
-
-                    <EditText
-                        android:id="@+id/etPort"
-                        android:layout_width="62dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginLeft="4dp"
-                        android:background="@drawable/bg_input"
-                        android:hint="端口"
-                        android:inputType="number"
-                        android:paddingLeft="6dp"
-                        android:paddingRight="6dp"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:singleLine="true"
-                        android:textColor="@color/pb_text"
-                        android:textColorHint="#6F7D71"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:orientation="horizontal">
-
-                    <EditText
-                        android:id="@+id/etPin"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_input"
-                        android:hint="连接 PIN（如 1234，可留空）"
-                        android:inputType="text"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="8dp"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:singleLine="true"
-                        android:textColor="@color/pb_text"
-                        android:textColorHint="#6F7D71"
-                        android:textSize="12sp" />
+                    android:layout_height="match_parent"
+                    android:orientation="vertical">
 
                     <TextView
-                        android:id="@+id/btnScan"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginLeft="4dp"
-                        android:background="@drawable/bg_btn_ghost"
-                        android:gravity="center"
-                        android:paddingLeft="10dp"
-                        android:paddingRight="10dp"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="扫码配对"
-                        android:textColor="@color/pb_text"
-                        android:textSize="12sp" />
+                        android:text="发现的电脑（局域网 UDP 47810）"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="10sp" />
+
+                    <FrameLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_marginTop="3dp"
+                        android:layout_weight="1">
+
+                        <ScrollView
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:overScrollMode="never"
+                            android:scrollbars="none">
+
+                            <LinearLayout
+                                android:id="@+id/peerList"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical" />
+                        </ScrollView>
+
+                        <TextView
+                            android:id="@+id/tvPeersEmpty"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="center_vertical"
+                            android:gravity="center"
+                            android:text="正在搜索局域网内的电脑…"
+                            android:textColor="@color/pb_muted"
+                            android:textSize="10sp" />
+                    </FrameLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/etHost"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="电脑 IP 地址"
+                            android:inputType="text"
+                            android:paddingLeft="8dp"
+                            android:paddingRight="8dp"
+                            android:paddingTop="6dp"
+                            android:paddingBottom="6dp"
+                            android:singleLine="true"
+                            android:textColor="@color/pb_text"
+                            android:textColorHint="#6F7D71"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/etPort"
+                            android:layout_width="62dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginLeft="4dp"
+                            android:background="@drawable/bg_input"
+                            android:hint="端口"
+                            android:inputType="number"
+                            android:paddingLeft="6dp"
+                            android:paddingRight="6dp"
+                            android:paddingTop="6dp"
+                            android:paddingBottom="6dp"
+                            android:singleLine="true"
+                            android:textColor="@color/pb_text"
+                            android:textColorHint="#6F7D71"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/etPin"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="连接 PIN（如 1234，可留空）"
+                            android:inputType="text"
+                            android:paddingLeft="8dp"
+                            android:paddingRight="8dp"
+                            android:paddingTop="6dp"
+                            android:paddingBottom="6dp"
+                            android:singleLine="true"
+                            android:textColor="@color/pb_text"
+                            android:textColorHint="#6F7D71"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/btnScan"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginLeft="4dp"
+                            android:background="@drawable/bg_btn_ghost"
+                            android:gravity="center"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:paddingTop="6dp"
+                            android:paddingBottom="6dp"
+                            android:text="扫码配对"
+                            android:textColor="@color/pb_text"
+                            android:textSize="12sp" />
+                    </LinearLayout>
                 </LinearLayout>
-            </LinearLayout>
 
-            <!-- USB -->
-            <LinearLayout
-                android:id="@+id/boxUsb"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <TextView
-                    android:id="@+id/tvUsbHint"
+                <!-- USB -->
+                <LinearLayout
+                    android:id="@+id/boxUsb"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:lineSpacingExtra="1dp"
-                    android:text="USB 连接说明（adb reverse）\n1. 数据线连接手机与电脑并开启“USB 调试”\n2. 电脑端 PhoneBridge 自动执行 adb reverse tcp:47811 tcp:47811\n3. 点击下方按钮连接 127.0.0.1:47811"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
-            </LinearLayout>
+                    android:layout_height="match_parent"
+                    android:orientation="vertical"
+                    android:visibility="gone">
 
-            <!-- 蓝牙链路面板（不再复用监听容器，切换时只在本 App 内完成） -->
-            <LinearLayout
-                android:id="@+id/boxBt"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
+                    <TextView
+                        android:id="@+id/tvUsbHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:lineSpacingExtra="1dp"
+                        android:text="USB 连接说明（adb reverse）\n1. 数据线连接手机与电脑并开启“USB 调试”\n2. 电脑端 PhoneBridge 自动执行 adb reverse tcp:47811 tcp:47811\n3. 点击下方「连接」连接 127.0.0.1:47811"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="10sp" />
+                </LinearLayout>
 
-                <TextView
-                    android:id="@+id/btnBtEnable"
+                <!-- 蓝牙链路面板 -->
+                <LinearLayout
+                    android:id="@+id/boxBt"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:background="@drawable/bg_option"
-                    android:gravity="center"
-                    android:padding="6dp"
-                    android:text="蓝牙链路：未启用"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:layout_height="match_parent"
+                    android:orientation="vertical"
+                    android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/btnBtPick"
+                    <TextView
+                        android:id="@+id/btnBtEnable"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_option"
+                        android:gravity="center"
+                        android:padding="6dp"
+                        android:text="○ 蓝牙链路：未启用"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnBtPick"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center"
+                        android:padding="6dp"
+                        android:text="选择已配对的电脑蓝牙"
+                        android:textColor="@color/pb_text"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/tvBtHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:lineSpacingExtra="1dp"
+                        android:text="先在手机系统蓝牙中配对电脑，再选择设备并点下方「连接」。"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="10sp" />
+
+                    <TextView
+                        android:id="@+id/btnBtPair"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="end"
+                        android:layout_marginTop="4dp"
+                        android:paddingTop="2dp"
+                        android:text="去系统设置配对新设备 ›"
+                        android:textColor="@color/pb_lime"
+                        android:textSize="10sp" />
+                </LinearLayout>
+
+                <!-- 监听 -->
+                <LinearLayout
+                    android:id="@+id/boxListen"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:background="@drawable/bg_input"
-                    android:gravity="center"
-                    android:padding="6dp"
-                    android:text="选择已配对的电脑蓝牙"
-                    android:textColor="@color/pb_text"
-                    android:textSize="11sp" />
+                    android:layout_height="match_parent"
+                    android:orientation="vertical"
+                    android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/btnBtConnectOnly"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:background="@drawable/bg_btn_primary"
-                    android:gravity="center"
-                    android:padding="7dp"
-                    android:text="仅用蓝牙连接电脑"
-                    android:textColor="@color/pb_dark_text"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvBtHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:lineSpacingExtra="1dp"
-                    android:text="开启蓝牙链路后，点「连接」会与当前主连接并行建立。"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
-
-                <TextView
-                    android:id="@+id/btnBtPair"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="end"
-                    android:layout_marginTop="2dp"
-                    android:paddingTop="2dp"
-                    android:text="去系统设置配对新设备 ›"
-                    android:textColor="@color/pb_lime"
-                    android:textSize="10sp" />
-            </LinearLayout>
-
-            <!-- 监听 -->
-            <LinearLayout
-                android:id="@+id/boxListen"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <TextView
-                    android:id="@+id/tvListenHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:lineSpacingExtra="1dp"
-                    android:text="监听模式：本机在 47811 端口等待电脑连接。"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
-            </LinearLayout>
+                    <TextView
+                        android:id="@+id/tvListenHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:lineSpacingExtra="1dp"
+                        android:text="监听模式：本机在 47811 端口等待电脑连接。"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="10sp" />
+                </LinearLayout>
+            </FrameLayout>
 
             <TextView
                 android:id="@+id/btnConnect"
@@ -941,8 +978,10 @@
                 android:id="@+id/tvSession"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
                 android:lineSpacingExtra="1dp"
+                android:maxLines="3"
                 android:text="未连接 · 选择发现的电脑，或输入 IP / 扫码配对"
                 android:textColor="@color/pb_muted"
                 android:textSize="10sp" />

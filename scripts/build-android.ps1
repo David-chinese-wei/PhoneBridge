@@ -105,8 +105,8 @@ try {
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 $debugApk = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
 $releaseApk = Join-Path $androidDir "app\build\outputs\apk\release\app-release.apk"
-if (Test-Path $debugApk) { Copy-Item $debugApk (Join-Path $distDir "PhoneBridge-1.2.9-debug.apk") -Force }
-if (Test-Path $releaseApk) { Copy-Item $releaseApk (Join-Path $distDir "PhoneBridge-1.2.9-release.apk") -Force }
+if (Test-Path $debugApk) { Copy-Item $debugApk (Join-Path $distDir "PhoneBridge-1.2.10-debug.apk") -Force }
+if (Test-Path $releaseApk) { Copy-Item $releaseApk (Join-Path $distDir "PhoneBridge-1.2.10-release.apk") -Force }
 
 Get-ChildItem $distDir -Filter "*.apk" | ForEach-Object {
     Write-Host ("APK: {0}  ({1:N1} MB)" -f $_.FullName, ($_.Length / 1MB))
