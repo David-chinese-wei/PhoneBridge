@@ -30,6 +30,8 @@ public sealed class AppSettings
     public double TouchpadCursorSensitivity { get; set; } = 1.5;
     public double TouchpadScrollSensitivity { get; set; } = 1.0;
     public double TouchpadPinchSensitivity { get; set; } = 1.0;
+    /// <summary>手机电脑键盘模块：允许已连接手机调用默认输入法向电脑注入文本与快捷键。</summary>
+    public bool KeyboardEnabled { get; set; } = true;
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
 

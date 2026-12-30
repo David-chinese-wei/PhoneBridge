@@ -68,6 +68,8 @@ PhoneBridge Core Protocol（以下简称 PBCP）是 PhoneBridge Android Client �
 | 0x50 | HEARTBEAT | HEARTBEAT | 二进制 8 字节 | 双向 | 心跳（发送方 Unix 毫秒时间戳，int64 BE） |
 | 0x51 | HEARTBEAT_ACK | HEARTBEAT | 二进制 8 字节 | 双向 | 原样回显心跳负载 |
 | 0x60 | ERROR | CONTROL | JSON | 双向 | 错误通知 |
+| 0x61 | TOUCHPAD | CONTROL | 二进制（触点帧） | 手机 → 电脑 | 手机触控板触点流（见 §6.3） |
+| 0x62 | KEYBOARD | CONTROL | 二进制（键盘帧） | 手机 → 电脑 | 电脑键盘文本/按键事件（见 §6.4） |
 | 0x7F | BYE | CONTROL | JSON | 双向 | 优雅关闭连接 |
 
 所有 CONTROL 类消息的 `channel` 字段填 `0`，`timestamp` 填 `0`（HEARTBEAT 的 `timestamp` 也填 0，时间戳在负载里）。
@@ -122,7 +124,7 @@ PhoneBridge Core Protocol（以下简称 PBCP）是 PhoneBridge Android Client �
   "model": "Redmi Note 9",
   "osVersion": "6.0.1",
   "sdk": 23,
-  "appVersion": "1.2.3",
+  "appVersion": "1.2.4",
   "pin": "1234",
   "capabilities": { "video": ["mjpeg"], "mic": true, "speaker": true },
   "config": {
@@ -299,6 +301,44 @@ ON/STARTING --(通道出错，如相机被占用)--> OFF，并发送 ERROR 与 S
 
 收到未知 command：忽略并记日志。收到参数不合法的 command：回 `ERROR{code:"bad_command"}`。
 
+
+### 6.3 触控板（TOUCHPAD, type=0x61，channel=0，timestamp=0）
+
+负载为版本 1 小端二进制触点帧（总长 `3 + 8 * count`）：
+
+| 偏移 | 长度 | 字段 | 说明 |
+|---|---|---|---|
+| 0 | 1 | version | 固定 `1` |
+| 1 | 1 | kind | 固定 `1`（触点帧） |
+| 2 | 1 | count | 当前触点数 `0..5`（抬起全部手指时发送 `count=0` 的空帧） |
+| 3.. | 8×count | contacts | 每项：`int32 LE id` + `uint16 LE x` + `uint16 LE y`，其中 `x, y` 为 `0..65535` 对应归一化坐标 `0..1` |
+
+电脑端 `TouchpadEngine` 按以下优先级自动识别并降级（无需用户手动选模式）：
+
+1. **Windows 10（Build ≥ 19041）/ Windows 11 虚拟精确触控板驱动模式**：优先连接本安装包自带的 UMDF2 + 系统 VHF 驱动 `PhoneBridgeTP.dll`（`IOCTL_PBTP_ATTACH` 挂载归属当前句柄的虚拟触控板），将原始归一化坐标封装为 35 字节 PTP Input Report（Report ID 1）经 `IOCTL_PBTP_SUBMIT` 提交，原生支持五指触控、双指滚动/捏合缩放、轻点点击与系统手势。
+2. **Windows 11 原生注入模式**（无驱动且 `Build ≥ 22000`）：调用 `CreateSyntheticPointerDevice2(PT_TOUCHPAD)` + `InjectSyntheticPointerInput`（Windows 10 不支持该 API，自动跳过）。
+3. **鼠标模拟回退**（Windows 10 无驱动或上述失败）：`SendInput` 鼠标相对移动、滚轮与左/右键点击。
+4. **Linux**：优先 `/dev/uinput` 虚拟鼠标（Wayland/X11 通用），无权限时降级 X11 XTest。
+5. **macOS**：本期明确不支持，直接忽略触控帧，不报错不闪退。
+
+### 6.4 电脑键盘（KEYBOARD, type=0x62，channel=0，timestamp=0）
+
+负载为版本 1 小端键盘帧（固定 8 字节头 + 可选 UTF-8 文本）：
+
+| 偏移 | 长度 | 字段 | 说明 |
+|---|---|---|---|
+| 0 | 1 | version | 固定 `1` |
+| 1 | 1 | kind | `1`=Text（UTF-8 提交文本）、`2`=KeyDown、`3`=KeyUp、`4`=KeyTap（按下并立即抬起） |
+| 2 | 1 | mods | 修饰键位掩码：bit0 Ctrl(1)、bit1 Shift(2)、bit2 Alt(4)、bit3 Win(8)（KeyTap 时先按下 mods → 主键 → 逆序释放） |
+| 3 | 1 | reserved | 固定 `0` |
+| 4 | 4 | vkCode | `int32 LE` Windows 虚拟键码 VK（如 `VK_BACK=0x08`、`VK_RETURN=0x0D`、`0x43`='C'；Text 帧填 `0`） |
+| 8 | N | textUtf8 | 仅 `kind=1`：UTF-8 编码文本，单帧 ≤ 2048 字节，长文本由发送端按 Unicode 码点安全分片（不拆代理对） |
+
+- 中文/emoji 文本通过 Windows `SendInput` 的 `KEYEVENTF_UNICODE` 逐 UTF-16 code unit 注入，无需切换电脑输入法；换行符 `\r`/`\n` 自动转为 `VK_RETURN`。
+- 手机键盘页直接调用系统默认输入法，只发送 IME `commitText` 确认的文本，候选组合过程不上屏电脑。
+- Linux 键盘同样走 `uinput` → `X11 XTest` 降级；macOS 不支持。
+- 配置命令：`{"command":"touchpad_config","enabled":true,"cursorSensitivity":1.5,"scrollSensitivity":1.0,"pinchSensitivity":1.0}` 与 `{"command":"keyboard_config","enabled":true}`。
+
 ---
 
 ## 7. 错误与关闭
@@ -336,7 +376,7 @@ ON/STARTING --(通道出错，如相机被占用)--> OFF，并发送 ERROR 与 S
   "ip": "192.168.1.20",
   "tcpPort": 47811,
   "pinRequired": true,
-  "appVersion": "1.2.3"
+  "appVersion": "1.2.4"
 }
 ```
 

@@ -38,7 +38,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.3";
+    public static final String APP_VERSION = "1.2.4";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -1989,6 +1989,54 @@ public class BridgeEngine {
         BridgeConnection c = conn;
         if (c == null) return false;
         return c.sendTouchpadFrame(payload);
+    }
+
+    /** 电脑键盘模块：发送一帧已编码的键盘数据包（0x62）。 */
+    public boolean sendKeyboardPacket(byte[] payload) {
+        BridgeConnection c = conn;
+        if (c == null) return false;
+        return c.sendKeyboardFrame(payload);
+    }
+
+    /** 电脑键盘模块：发送 Unicode 文本（自动按码点分片，保护 emoji 代理对不被截断）。 */
+    public boolean sendKeyboardText(String text) {
+        BridgeConnection c = conn;
+        if (c == null || text == null || text.length() == 0) return false;
+        java.util.List<String> chunks = com.dianxing.phonebridge.trackpad.KeyboardPacket.splitUtf8(text, 1024);
+        for (String chunk : chunks) {
+            if (!c.sendKeyboardFrame(com.dianxing.phonebridge.trackpad.KeyboardPacket.encodeText(chunk))) {
+                return false;
+            }
+        }
+        return !chunks.isEmpty();
+    }
+
+    /** 电脑键盘模块：发送一次组合/普通按键（KeyTap，可携带 Ctrl/Shift/Alt/Win mods 位掩码）。 */
+    public boolean sendKeyboardTap(int vkCode, int mods) {
+        BridgeConnection c = conn;
+        if (c == null) return false;
+        return c.sendKeyboardFrame(com.dianxing.phonebridge.trackpad.KeyboardPacket.encodeKey(
+                com.dianxing.phonebridge.trackpad.KeyboardPacket.KIND_KEY_TAP, vkCode, mods));
+    }
+
+    public boolean sendKeyboardKey(int kind, int vkCode, int mods) {
+        BridgeConnection c = conn;
+        if (c == null) return false;
+        return c.sendKeyboardFrame(com.dianxing.phonebridge.trackpad.KeyboardPacket.encodeKey(kind, vkCode, mods));
+    }
+
+    /** 电脑键盘模块：下发键盘开关配置（走 PC keyboard_config 分支）。 */
+    public boolean sendKeyboardConfig(boolean enabled) {
+        BridgeConnection c = conn;
+        if (c == null) return false;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("command", "keyboard_config");
+            o.put("enabled", enabled);
+            return c.sendControl(o);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 触控板模块：向当前主链路下发开关与灵敏度配置（走 PC touchpad_config 处理分支）。 */

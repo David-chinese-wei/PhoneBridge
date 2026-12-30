@@ -191,28 +191,38 @@ internal sealed class GestureScaler
 }
 
 /// <summary>
-/// Windows 触控板输入注入器：
-/// 1) Windows 10/11 优先使用 user32 CreateSyntheticPointerDevice2 + InjectSyntheticPointerInput（PT_TOUCHPAD 原生系统手势，无需安装任何驱动）；
-/// 2) 不可用时自动回退 Win32 SendInput 相对鼠标移动/左右键点击/滚轮（兼容旧系统）。
+/// 手机触控板电脑端引擎（自动识别系统与已安装驱动，自动切换与降级）：
+/// 1. Windows 10/11（Build ≥ 19041）：优先使用 PhoneBridge 虚拟精确式触控板驱动（PhoneBridgeTP.dll + 系统 VHF，支持五指手势/捏合缩放/轻点点击）；
+/// 2. 驱动未安装且为 Windows 11（Build ≥ 22000）→ 系统原生 CreateSyntheticPointerDevice2(PT_TOUCHPAD) 注入（Win10 不支持该 API，已严格规避）；
+/// 3. Windows 10/11 兼容回退 → Win32 SendInput 鼠标移动、滚轮、左/右键点击模拟；
+/// 4. Linux → 优先 /dev/uinput 虚拟鼠标（Wayland/X11 通用），无权限时降级 X11 XTest；
+/// 5. macOS → 本期明确不支持（Mode = ModeUnsupported），安全忽略所有输入，不报错不闪退。
 /// 所有公共方法内部串行加锁，保证触点帧顺序与线程安全。
 /// </summary>
 public sealed class TouchpadEngine : IDisposable
 {
+    public const string ModeDriver = "driver-ptp";
     public const string ModeNativeTouchpad = "touchpad-native";
     public const string ModeSendInput = "sendinput-mouse";
+    public const string ModeLinuxUinput = "linux-uinput";
+    public const string ModeLinuxXTest = "linux-xtest";
+    public const string ModeUnsupported = "unsupported";
 
     private readonly object _sync = new();
     private readonly GestureScaler _scaler = new();
     private IntPtr _device = IntPtr.Zero;
+    private TouchpadDriverClient? _driver;
+    private LinuxInputBackend? _linux;
     private string _mode = ModeSendInput;
+    private string _lastError = "";
     private bool _disposed;
 
     // 触点槽位与原生注入位置（用于合成释放帧）
-    private readonly Dictionary<int, int> _slots = new();          // 源触点 id -> 槽位 0..4
-    private readonly Dictionary<int, (int X, int Y)> _positions = new(); // 源触点 id -> 上次位置
-    private long _lastClockMs = Stopwatch.GetTimestamp();
+    private readonly Dictionary<int, int> _slots = new();                 // 源触点 id -> 槽位 0..4
+    private readonly Dictionary<int, (int X, int Y)> _positions = new();  // 源触点 id -> 上次位置
+    private readonly Dictionary<int, int> _driverSlots = new();           // 驱动 PTP 模式下稳定的槽位分配
 
-    // SendInput 回退状态
+    // SendInput / Linux 鼠标回退状态
     private readonly Dictionary<int, (float X, float Y)> _lastRawNorm = new();
     private int _fallbackDownCount;
     private long _fallbackDownTickMs;
@@ -228,15 +238,120 @@ public sealed class TouchpadEngine : IDisposable
         CursorSensitivity = cursorSensitivity;
         ScrollSensitivity = scrollSensitivity;
         PinchSensitivity = pinchSensitivity;
-        _mode = TryCreateNativeDevice();
-        if (_mode == ModeSendInput && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            TryLog("CreateSyntheticPointerDevice2 不可用，触控板回退到 SendInput 鼠标模式");
-        }
+        _mode = SelectModeLocked();
     }
 
     public bool Enabled { get; private set; }
-    public string Mode => _mode;
+    public string Mode { get { lock (_sync) return _mode; } }
+    public string LastError { get { lock (_sync) return _lastError; } }
+
+    public string ModeDisplayName
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _mode switch
+                {
+                    ModeDriver => "驱动模式：虚拟精确式触控板（多指手势原生支持）",
+                    ModeNativeTouchpad => "原生模式：Windows 11 系统触控注入（无需驱动）",
+                    ModeSendInput => "兼容模式：SendInput 鼠标模拟（支持光标/点击/滚轮）",
+                    ModeLinuxUinput => "Linux uinput 鼠标模拟（Wayland / X11 通用）",
+                    ModeLinuxXTest => "Linux X11 XTest 鼠标模拟（无 uinput 权限降级）",
+                    _ => OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst()
+                        ? "不支持 macOS（未做签名与系统适配）"
+                        : "触控板不可用：" + _lastError,
+                };
+            }
+        }
+    }
+
+    /// <summary>驱动安装完成后或手动刷新时重新探测可用输入后端，无需重启主程序。</summary>
+    public string Reinitialize()
+    {
+        lock (_sync)
+        {
+            if (_disposed) return _mode;
+            CleanupBackendsLocked();
+            _mode = SelectModeLocked();
+            LogMessage("触控板重新探测模式：" + ModeDisplayName);
+            return _mode;
+        }
+    }
+
+    private string SelectModeLocked()
+    {
+        _lastError = "";
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst())
+        {
+            _lastError = "macOS 本期不支持";
+            return ModeUnsupported;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            int build = GetWindowsBuildNumber();
+            // 1. 优先尝试虚拟精确式触控板驱动（Win10 19041+ 与 Win11）
+            var drv = new TouchpadDriverClient();
+            if (drv.OpenAndAttach(out string drvErr))
+            {
+                _driver = drv;
+                return ModeDriver;
+            }
+            _driver = null;
+            LogMessage("未启用虚拟触控板驱动，尝试下一级模式：" + drvErr);
+
+            // 2. 仅 Windows 11（Build ≥ 22000）支持 CreateSyntheticPointerDevice2(PT_TOUCHPAD)
+            string nativeErr = "";
+            if (build >= 22000 && TryCreateNativeDevice(out IntPtr h, out nativeErr))
+            {
+                _device = h; // 修复旧版未给 _device 赋值导致原生模式从未生效的 bug
+                return ModeNativeTouchpad;
+            }
+            if (build < 22000)
+                LogMessage($"当前 Windows Build={build}（Windows 10 不支持 PT_TOUCHPAD 原生注入），使用鼠标模拟回退。");
+            else
+                LogMessage("Win11 原生触控板创建失败，回退鼠标模拟：" + nativeErr);
+
+            return ModeSendInput;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            _linux = LinuxInputBackend.CreateAndInitialize(out string backend, out string err);
+            if (_linux != null)
+            {
+                _lastError = err;
+                return backend == LinuxInputBackend.BackendUinput ? ModeLinuxUinput : ModeLinuxXTest;
+            }
+            _lastError = err;
+            return ModeUnsupported;
+        }
+
+        _lastError = "未识别的操作系统";
+        return ModeUnsupported;
+    }
+
+    private void CleanupBackendsLocked()
+    {
+        ReleaseInternal();
+        _slots.Clear();
+        _positions.Clear();
+        _driverSlots.Clear();
+        if (_driver != null)
+        {
+            try { _driver.DetachAndClose(); } catch { }
+            _driver.Dispose();
+            _driver = null;
+        }
+        SafeDestroyDevice();
+        if (_linux != null)
+        {
+            try { _linux.Dispose(); } catch { }
+            _linux = null;
+        }
+    }
+
     public double CursorSensitivity
     {
         get { lock (_sync) return _scaler.CursorSensitivity; }
@@ -270,11 +385,10 @@ public sealed class TouchpadEngine : IDisposable
     public void HandleWirePacket(byte[] payload)
     {
         if (payload == null) return;
-        List<TouchContact> contacts;
-        if (!TouchpadWire.TryDecode(payload, out contacts)) return;
+        if (!TouchpadWire.TryDecode(payload, out List<TouchContact> contacts)) return;
         lock (_sync)
         {
-            if (!Enabled || _disposed)
+            if (!Enabled || _disposed || _mode == ModeUnsupported)
             {
                 ReleaseInternal();
                 return;
@@ -290,35 +404,151 @@ public sealed class TouchpadEngine : IDisposable
 
     private void ApplyContactsLocked(List<TouchContact> contacts)
     {
-        var scaled = _scaler.Convert(contacts);
-        if (_mode == ModeNativeTouchpad)
+        switch (_mode)
         {
-            try { ApplyNative(scaled); }
-            catch (Exception ex)
-            {
-                TryLog($"原生触控注入失败，切换 SendInput 回退: {ex.Message}");
-                SafeDestroyDevice();
-                _mode = ModeSendInput;
+            case ModeDriver:
+                try
+                {
+                    ApplyDriver(contacts);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    TryLogSafe("触控板驱动提交失败，自动降级：" + ex.Message);
+                    FallbackToNextAfterDriverFailure();
+                    ApplyContactsLocked(contacts);
+                    return;
+                }
+
+            case ModeNativeTouchpad:
+                try
+                {
+                    var scaled = _scaler.Convert(contacts);
+                    ApplyNative(scaled);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    TryLogSafe("Win11 原生触控注入失败，切换鼠标模拟: " + ex.Message);
+                    SafeDestroyDevice();
+                    _mode = OperatingSystem.IsWindows() ? ModeSendInput : ModeUnsupported;
+                    ReleaseFallbackState();
+                    ApplyFallback(contacts);
+                    return;
+                }
+
+            case ModeSendInput:
+            case ModeLinuxUinput:
+            case ModeLinuxXTest:
                 ApplyFallback(contacts);
-            }
+                return;
+        }
+    }
+
+    private void FallbackToNextAfterDriverFailure()
+    {
+        if (_driver != null)
+        {
+            try { _driver.DetachAndClose(); } catch { }
+            _driver.Dispose();
+            _driver = null;
+        }
+        _driverSlots.Clear();
+        int build = OperatingSystem.IsWindows() ? GetWindowsBuildNumber() : 0;
+        if (build >= 22000 && TryCreateNativeDevice(out IntPtr h, out _))
+        {
+            _device = h;
+            _mode = ModeNativeTouchpad;
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            _mode = ModeSendInput;
         }
         else
         {
-            ApplyFallback(contacts);
+            _mode = ModeUnsupported;
         }
     }
+
+    // ---------------- 虚拟触控板驱动模式（PTP 报告 ID 1，原始归一化坐标 0..1 交给系统手势栈） ----------------
+
+    private void ApplyDriver(List<TouchContact> raw)
+    {
+        if (_driver == null || !_driver.IsAttached)
+            throw new InvalidOperationException("驱动句柄未挂载");
+
+        var activeIds = new HashSet<int>();
+        foreach (var c in raw)
+        {
+            if (c.Id < 0 || activeIds.Count >= TouchpadDriverClient.MaxContacts) continue;
+            activeIds.Add(c.Id);
+        }
+
+        foreach (int gone in _driverSlots.Keys.Where(id => !activeIds.Contains(id)).ToList())
+        {
+            _driverSlots.Remove(gone);
+        }
+
+        foreach (int id in activeIds)
+        {
+            if (!_driverSlots.ContainsKey(id))
+            {
+                for (int s = 0; s < TouchpadDriverClient.MaxContacts; s++)
+                {
+                    if (!_driverSlots.ContainsValue(s))
+                    {
+                        _driverSlots[id] = s;
+                        break;
+                    }
+                }
+            }
+        }
+
+        var frame = new List<(int Slot, float X, float Y)>();
+        var emitted = new HashSet<int>();
+        foreach (var c in raw)
+        {
+            if (emitted.Add(c.Id) && _driverSlots.TryGetValue(c.Id, out int slot) && frame.Count < TouchpadDriverClient.MaxContacts)
+                frame.Add((slot, Math.Clamp(c.X, 0f, 1f), Math.Clamp(c.Y, 0f, 1f)));
+        }
+
+        if (!_driver.SubmitContacts(frame))
+            throw new InvalidOperationException("IOCTL_PBTP_SUBMIT 失败，Win32=" + Marshal.GetLastWin32Error());
+    }
+
+    private void ReleaseDriver()
+    {
+        if (_driver != null && _driver.IsOpen)
+        {
+            try { _driver.ReleaseContacts(); } catch { }
+        }
+        _driverSlots.Clear();
+    }
+
+    // ---------------- 鼠标回退（Windows SendInput 与 Linux uinput/XTest 共用同一套手势状态机） ----------------
 
     private void ReleaseInternal()
     {
         try
         {
-            if (_mode == ModeNativeTouchpad) ApplyNative(new List<TouchContact>());
-            else ReleaseFallbackAll();
+            if (_mode == ModeDriver) ReleaseDriver();
+            else if (_mode == ModeNativeTouchpad && _device != IntPtr.Zero)
+            {
+                ApplyNative(new List<TouchContact>());
+                _slots.Clear();
+                _positions.Clear();
+            }
+            ReleaseFallbackAll();
         }
         catch (Exception ex)
         {
-            TryLog($"触控板释放异常: {ex.Message}");
+            TryLogSafe("触控板释放异常: " + ex.Message);
         }
+        ReleaseFallbackState();
+    }
+
+    private void ReleaseFallbackState()
+    {
         _lastRawNorm.Clear();
         _fallbackDownCount = 0;
         _wheelAccum = 0;
@@ -326,126 +556,26 @@ public sealed class TouchpadEngine : IDisposable
         _twoFingerGesture = false;
     }
 
-    private int NextTimeStampMs()
+    private void TryLogSafe(string msg)
     {
-        long now = Stopwatch.GetTimestamp();
-        long elapsedMs = (now - _lastClockMs) * 1000L / Stopwatch.Frequency;
-        _lastClockMs = now;
-        return (int)Math.Max(1, Math.Min(elapsedMs, 10000));
+        try { LogMessage(msg); } catch { }
     }
-
-    private void ApplyNative(List<TouchContact> incomingScaled)
-    {
-        // 源触点 id -> 缩放后归一化位置
-        var incoming = new Dictionary<int, (int X, int Y)>();
-        foreach (var c in incomingScaled)
-        {
-            if (!incoming.ContainsKey(c.Id) && incoming.Count < TouchpadWire.MaxContacts)
-                incoming[c.Id] = (Round(c.X * 10000.0), Round(c.Y * 6000.0));
-        }
-
-        var oldIds = new HashSet<int>(_slots.Keys);
-        var newIds = new HashSet<int>(incoming.Keys);
-        var gone = oldIds.Where(id => !newIds.Contains(id)).ToList();
-        var added = newIds.Where(id => !_slots.ContainsKey(id)).ToList();
-        int before = oldIds.Count;
-
-        if (gone.Count > 0)
-        {
-            var releaseFrame = new List<(int Slot, (int X, int Y) Pos, bool Down)>();
-            foreach (int src in _slots.Keys)
-                if (incoming.TryGetValue(src, out var pos))
-                    releaseFrame.Add((_slots[src], pos, true));
-            foreach (int src in gone)
-                if (_positions.TryGetValue(src, out var lastPos))
-                    releaseFrame.Add((_slots[src], lastPos, false));
-            SendNativeFrame(releaseFrame);
-            foreach (int src in gone)
-            {
-                _slots.Remove(src);
-                _positions.Remove(src);
-            }
-            foreach (var kv in incoming)
-                if (_slots.ContainsKey(kv.Key))
-                    _positions[kv.Key] = kv.Value;
-        }
-
-        foreach (var kv in incoming)
-        {
-            int src = kv.Key;
-            if (!_slots.ContainsKey(src))
-            {
-                int slot = Enumerable.Range(0, TouchpadWire.MaxContacts).First(s => !_slots.ContainsValue(s));
-                _slots[src] = slot;
-                _positions[src] = kv.Value;
-            }
-        }
-
-        if (added.Count > 0 || (gone.Count == 0 && incoming.Count > 0))
-        {
-            var frame = _slots
-                .Where(kv => incoming.ContainsKey(kv.Key))
-                .Select(kv => (kv.Value, incoming[kv.Key], true))
-                .ToList();
-            SendNativeFrame(frame);
-            foreach (var kv in incoming) _positions[kv.Key] = kv.Value;
-        }
-    }
-
-    private void SendNativeFrame(List<(int Slot, (int X, int Y) Pos, bool Down)> entries)
-    {
-        if (entries.Count == 0) return;
-        var arr = new SYNTH_INPUT[entries.Count];
-        for (int i = 0; i < entries.Count; i++)
-        {
-            var (slot, pos, down) = entries[i];
-            arr[i] = new SYNTH_INPUT
-            {
-                Type = PT_TOUCHPAD,
-                Data = new TOUCH_INFO
-                {
-                    pointerInfo = new POINTER_INFO
-                    {
-                        pointerType = PT_TOUCHPAD,
-                        pointerId = (uint)slot,
-                        pointerFlags = down ? FLAG_ACTIVE : FLAG_RELEASE,
-                        ptHimetricLocation = new POINT { X = pos.X, Y = pos.Y },
-                        dwTime = (uint)(Environment.TickCount),
-                    },
-                },
-            };
-        }
-        // 使用单调递增时间戳（同帧所有触点共享同一时间戳，逐帧保证递增）
-        uint stamp = (uint)(Environment.TickCount + (int)_timeOffset);
-        _timeOffset += 2; // 同毫秒内多帧也不会时间戳回退
-        for (int i = 0; i < arr.Length; i++) arr[i].Data.pointerInfo.dwTime = stamp;
-        int ok = InjectSyntheticPointerInput(_device, arr, (uint)arr.Length);
-        if (ok == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    }
-
-    private int _timeOffset;
-    private static int Round(double v) => (int)Math.Round(v);
-
-    // ---------------- SendInput 回退 ----------------
 
     private void ApplyFallback(List<TouchContact> raw)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
+        if (_mode == ModeSendInput && !OperatingSystem.IsWindows()) return;
+
         int count = raw.Count;
         if (count == 0)
         {
             if (_fallbackDownCount > 0 && Environment.TickCount64 - _fallbackDownTickMs < 220 && !_fallbackMoved)
             {
                 if (_twoFingerGesture || _twoFingerMaxCount >= 2)
-                    MouseEvent(MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_RIGHTUP, 0, 0, 0);
+                    MouseButtonEvent(0, right: true, clickTap: true);
                 else
-                    MouseEvent(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0);
+                    MouseButtonEvent(0, right: false, clickTap: true);
             }
-            _lastRawNorm.Clear();
-            _fallbackDownCount = 0;
-            _wheelAccum = 0;
-            _twoFingerMaxCount = 0;
-            _twoFingerGesture = false;
+            ReleaseFallbackAll();
             return;
         }
 
@@ -481,7 +611,7 @@ public sealed class TouchpadEngine : IDisposable
         if (count == 1)
         {
             double cursorGain = _scaler.CursorSensitivity;
-            int screenW = GetSystemMetrics(0);
+            int screenW = OperatingSystem.IsWindows() ? GetSystemMetrics(0) : 1920;
             if (screenW <= 0) screenW = 1920;
             double pixelFactor = screenW / 7000.0 * cursorGain;
             int mx = (int)Math.Round(sx / count * pixelFactor);
@@ -493,12 +623,12 @@ public sealed class TouchpadEngine : IDisposable
             _wheelAccum += sy / count * _scaler.ScrollSensitivity;
             while (_wheelAccum >= 140)
             {
-                MouseEvent(MOUSEEVENTF_WHEEL, 0, 0, 120);
+                MouseWheel(120);
                 _wheelAccum -= 140;
             }
             while (_wheelAccum <= -140)
             {
-                MouseEvent(MOUSEEVENTF_WHEEL, 0, 0, -120);
+                MouseWheel(-120);
                 _wheelAccum += 140;
             }
         }
@@ -507,15 +637,30 @@ public sealed class TouchpadEngine : IDisposable
 
     private void ReleaseFallbackAll()
     {
-        if (_fallbackDownCount > 0) MouseEvent(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP, 0, 0, 0);
-        _fallbackDownCount = 0;
+        if (_fallbackDownCount > 0)
+        {
+            if (OperatingSystem.IsWindows() && _mode == ModeSendInput)
+            {
+                // 左右键分别发送抬起事件
+                var inputs = new[]
+                {
+                    new WIN_INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP } },
+                    new WIN_INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_RIGHTUP } },
+                };
+                SendInput(2, inputs, Marshal.SizeOf<WIN_INPUT>());
+            }
+            else if (_linux != null)
+            {
+                _linux.ReleaseAllMouse();
+            }
+        }
     }
 
     // ---------------- Win32 原生接口声明 ----------------
 
     private const uint PT_TOUCHPAD = 5;
-    private const uint FLAG_ACTIVE = 0x00004006;  // CONFIDENCE | INRANGE | INCONTACT
-    private const uint FLAG_RELEASE = 0x00004000; // CONFIDENCE
+    private const uint FLAG_ACTIVE = 0x00004006;  // INRANGE(0x2) | INCONTACT(0x4) | CONFIDENCE(0x4000)
+    private const uint FLAG_RELEASE = 0x00004000; // CONFIDENCE（清除 INRANGE/INCONTACT 表示抬起）
 
     private const uint MOUSEEVENTF_MOVE = 0x0001;
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
@@ -600,6 +745,21 @@ public sealed class TouchpadEngine : IDisposable
         public MOUSEINPUT mi;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct RTL_OSVERSIONINFOEX
+    {
+        public uint dwOSVersionInfoSize;
+        public uint dwMajorVersion;
+        public uint dwMinorVersion;
+        public uint dwBuildNumber;
+        public uint dwPlatformId;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szCSDVersion;
+    }
+
+    [DllImport("ntdll.dll", CharSet = CharSet.Unicode)]
+    private static extern int RtlGetVersion(ref RTL_OSVERSIONINFOEX lpVersionInformation);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr CreateSyntheticPointerDevice2(ref PARAMS pParams);
 
@@ -615,12 +775,32 @@ public sealed class TouchpadEngine : IDisposable
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
 
-    private string TryCreateNativeDevice()
+    public static int GetWindowsBuildNumber()
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || !Environment.Is64BitProcess) return ModeSendInput;
-        // 验证结构体尺寸与 x64 原生布局完全一致（96/144/152）
+        if (!OperatingSystem.IsWindows()) return 0;
+        try
+        {
+            var info = new RTL_OSVERSIONINFOEX { dwOSVersionInfoSize = (uint)Marshal.SizeOf<RTL_OSVERSIONINFOEX>(), szCSDVersion = "" };
+            if (RtlGetVersion(ref info) == 0) return (int)info.dwBuildNumber;
+        }
+        catch { }
+        return Environment.OSVersion.Version.Build;
+    }
+
+    private bool TryCreateNativeDevice(out IntPtr handle, out string error)
+    {
+        handle = IntPtr.Zero;
+        error = "";
+        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
+        {
+            error = "非 Windows 或非 x64 进程";
+            return false;
+        }
         if (Marshal.SizeOf<POINTER_INFO>() != 96 || Marshal.SizeOf<TOUCH_INFO>() != 144 || Marshal.SizeOf<SYNTH_INPUT>() != 152)
-            return ModeSendInput;
+        {
+            error = "POINTER_INFO 结构体布局尺寸不匹配";
+            return false;
+        }
         try
         {
             var p = new PARAMS
@@ -634,13 +814,105 @@ public sealed class TouchpadEngine : IDisposable
                 options = 1,
             };
             IntPtr h = CreateSyntheticPointerDevice2(ref p);
-            return h != IntPtr.Zero ? ModeNativeTouchpad : ModeSendInput;
+            if (h != IntPtr.Zero)
+            {
+                handle = h;
+                return true;
+            }
+            error = "CreateSyntheticPointerDevice2 返回空句柄，Win32=" + Marshal.GetLastWin32Error();
+            return false;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return ModeSendInput;
+            error = ex.Message;
+            return false;
         }
     }
+
+    private void ApplyNative(List<TouchContact> incomingScaled)
+    {
+        var incoming = new Dictionary<int, (int X, int Y)>();
+        foreach (var c in incomingScaled)
+        {
+            if (!incoming.ContainsKey(c.Id) && incoming.Count < TouchpadWire.MaxContacts)
+                incoming[c.Id] = (Round(c.X * 10000.0), Round(c.Y * 6000.0));
+        }
+
+        var oldIds = new HashSet<int>(_slots.Keys);
+        var gone = oldIds.Where(id => !incoming.ContainsKey(id)).ToList();
+
+        if (gone.Count > 0)
+        {
+            var releaseFrame = new List<(int Slot, (int X, int Y) Pos, bool Down)>();
+            foreach (int src in _slots.Keys)
+                if (incoming.TryGetValue(src, out var pos))
+                    releaseFrame.Add((_slots[src], pos, true));
+            foreach (int src in gone)
+                if (_positions.TryGetValue(src, out var lastPos))
+                    releaseFrame.Add((_slots[src], lastPos, false));
+            SendNativeFrame(releaseFrame);
+            foreach (int src in gone)
+            {
+                _slots.Remove(src);
+                _positions.Remove(src);
+            }
+        }
+
+        foreach (var kv in incoming)
+        {
+            int src = kv.Key;
+            if (!_slots.ContainsKey(src))
+            {
+                int slot = Enumerable.Range(0, TouchpadWire.MaxContacts).First(s => !_slots.ContainsValue(s));
+                _slots[src] = slot;
+                _positions[src] = kv.Value;
+            }
+        }
+
+        if (incoming.Count > 0)
+        {
+            var frame = _slots
+                .Where(kv => incoming.ContainsKey(kv.Key))
+                .Select(kv => (kv.Value, incoming[kv.Key], true))
+                .ToList();
+            SendNativeFrame(frame);
+            foreach (var kv in incoming) _positions[kv.Key] = kv.Value;
+        }
+    }
+
+    private void SendNativeFrame(List<(int Slot, (int X, int Y) Pos, bool Down)> entries)
+    {
+        if (entries.Count == 0) return;
+        if (_device == IntPtr.Zero) throw new InvalidOperationException("原生触控设备句柄为空");
+
+        uint stamp = (uint)(Environment.TickCount + _timeOffset);
+        _timeOffset += 2; // 保证同毫秒内多帧时间戳严格递增
+        var arr = new SYNTH_INPUT[entries.Count];
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var (slot, pos, down) = entries[i];
+            arr[i] = new SYNTH_INPUT
+            {
+                Type = PT_TOUCHPAD,
+                Data = new TOUCH_INFO
+                {
+                    pointerInfo = new POINTER_INFO
+                    {
+                        pointerType = PT_TOUCHPAD,
+                        pointerId = (uint)(slot + 1),
+                        pointerFlags = down ? FLAG_ACTIVE : FLAG_RELEASE,
+                        ptHimetricLocation = new POINT { X = pos.X, Y = pos.Y },
+                        dwTime = stamp,
+                    },
+                },
+            };
+        }
+        int ok = InjectSyntheticPointerInput(_device, arr, (uint)arr.Length);
+        if (ok == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    private int _timeOffset;
+    private static int Round(double v) => (int)Math.Round(v);
 
     private void SafeDestroyDevice()
     {
@@ -651,33 +923,61 @@ public sealed class TouchpadEngine : IDisposable
         }
     }
 
-    private static void SendMouseMove(int dx, int dy)
+    private void SendMouseMove(int dx, int dy)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
+        if (_mode == ModeLinuxUinput || _mode == ModeLinuxXTest)
+        {
+            _linux?.MouseMoveRelative(dx, dy);
+            return;
+        }
+        if (!OperatingSystem.IsWindows()) return;
         var input = new WIN_INPUT { type = 0, mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = MOUSEEVENTF_MOVE } };
         SendInput(1, new[] { input }, Marshal.SizeOf<WIN_INPUT>());
     }
 
-    private static void MouseEvent(uint flags, int dx, int dy, int data)
+    private void MouseButtonEvent(uint winFlags, bool right, bool clickTap)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
-        var input = new WIN_INPUT { type = 0, mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = flags, mouseData = (uint)data } };
+        if (_mode == ModeLinuxUinput || _mode == ModeLinuxXTest)
+        {
+            if (_linux == null) return;
+            if (clickTap) { _linux.MouseButton(right ? 3 : 1, true); _linux.MouseButton(right ? 3 : 1, false); }
+            else if (!right && (winFlags & MOUSEEVENTF_LEFTDOWN) != 0) _linux.MouseButton(1, true);
+            else if (!right && (winFlags & MOUSEEVENTF_LEFTUP) != 0) _linux.MouseButton(1, false);
+            else if (right && (winFlags & MOUSEEVENTF_RIGHTDOWN) != 0) _linux.MouseButton(3, true);
+            return;
+        }
+        if (!OperatingSystem.IsWindows()) return;
+        uint flag = clickTap ? (right ? (MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_RIGHTUP) : (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP)) : winFlags;
+        var input = new WIN_INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = flag } };
+        SendInput(1, new[] { input }, Marshal.SizeOf<WIN_INPUT>());
+    }
+
+    private void MouseWheel(int data)
+    {
+        if (_mode == ModeLinuxUinput || _mode == ModeLinuxXTest)
+        {
+            _linux?.MouseWheel(data / 120);
+            return;
+        }
+        if (!OperatingSystem.IsWindows()) return;
+        var input = new WIN_INPUT { type = 0, mi = new MOUSEINPUT { mouseData = unchecked((uint)data), dwFlags = MOUSEEVENTF_WHEEL } };
         SendInput(1, new[] { input }, Marshal.SizeOf<WIN_INPUT>());
     }
 
     private static Action<string>? _logSink;
     /// <summary>可选日志回调（由上层注入 AppLog），Core 自身不依赖桌面日志器。</summary>
     public static void SetLogger(Action<string> sink) => _logSink = sink;
-    private static void TryLog(string msg) => _logSink?.Invoke(msg);
+    internal static void LogMessage(string msg) => _logSink?.Invoke(msg);
+    private static void TryLog(string msg) => LogMessage(msg);
 
     public void Dispose()
     {
         lock (_sync)
         {
             if (_disposed) return;
-            _disposed = true;
             try { ReleaseInternal(); } catch { }
-            SafeDestroyDevice();
+            CleanupBackendsLocked();
+            _disposed = true;
         }
     }
 }

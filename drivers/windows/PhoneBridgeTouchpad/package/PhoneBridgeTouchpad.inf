@@ -1,0 +1,98 @@
+;
+; PhoneBridgeTouchpad.inf - UMDF2 Virtual Precision Touchpad control driver.
+;
+; Root-enumerated UMDF2 driver (PhoneBridgeTP.dll, user mode) publishing a Precision
+; Touchpad HID device via the inbox VHF service (hidvhf.inf, vhfservice, VhfMode=2).
+; INF section wiring adapted from WinUHidDriver.inf (MIT, Cameron Gutman) and
+; NexusHid.inf (Apache-2.0, Nexus contributors). See third-party/notices.txt.
+;
+; Declarative only (no DelReg/DelFiles/BitReg): keeps Driver Store package configurable.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = PhoneBridgeTouchpad.cat
+DriverVer   =
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = PhoneBridge, NT$ARCH$.10.0...19041, NT$ARCH$.10.0...22000
+
+[PhoneBridge.NT$ARCH$.10.0...19041]
+%DeviceName% = PhoneBridgeTP_Win10, Root\PhoneBridgeTouchpad
+
+[PhoneBridge.NT$ARCH$.10.0...22000]
+%DeviceName% = PhoneBridgeTP_Win11, Root\PhoneBridgeTouchpad
+
+[SourceDisksFiles]
+PhoneBridgeTP.dll = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[DestinationDirs]
+UMDriverCopy = 13 ; Driver Store
+
+; ========================= Windows 11 and later =========================
+
+[PhoneBridgeTP_Win11.NT]
+CopyFiles = UMDriverCopy
+Include   = wudfrd.inf, hidvhf.inf
+Needs     = WUDFRD_UpperFilter.NT, vhfservice.NT
+
+[PhoneBridgeTP_Win11.NT.HW]
+Include   = wudfrd.inf, hidvhf.inf
+Needs     = WUDFRD_UpperFilter.NT.HW, vhfservice.NT.HW
+AddReg    = PhoneBridgeSecurity_AddReg
+
+[PhoneBridgeTP_Win11.NT.Services]
+Include   = wudfrd.inf, hidvhf.inf
+Needs     = WUDFRD_UpperFilter.NT.Services, vhfservice.NT.Services
+
+[PhoneBridgeTP_Win11.NT.Filters]
+Include   = wudfrd.inf
+Needs     = WUDFRD_UpperFilter.NT.Filters
+
+[PhoneBridgeTP_Win11.NT.Wdf]
+UmdfService      = PhoneBridgeTP, PhoneBridgeTP_Install
+UmdfServiceOrder = PhoneBridgeTP
+
+; ============================== Windows 10 ==============================
+
+[PhoneBridgeTP_Win10.NT]
+CopyFiles = UMDriverCopy
+Include   = hidvhf.inf
+Needs     = vhfservice.NT
+
+[PhoneBridgeTP_Win10.NT.HW]
+Include   = hidvhf.inf
+Needs     = vhfservice.NT.HW
+AddReg    = PhoneBridgeSecurity_AddReg
+
+[PhoneBridgeTP_Win10.NT.Services]
+Include   = hidvhf.inf
+Needs     = vhfservice.NT.Services
+
+[PhoneBridgeTP_Win10.NT.Wdf]
+UmdfService      = PhoneBridgeTP, PhoneBridgeTP_Install
+UmdfServiceOrder = PhoneBridgeTP
+
+; ================================ Shared ================================
+
+[PhoneBridgeTP_Install]
+UmdfLibraryVersion = 2.15.0
+ServiceBinary      = %13%\PhoneBridgeTP.dll
+UmdfExtensions     = HidVhf
+
+[PhoneBridgeSecurity_AddReg]
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;BU)"
+
+[UMDriverCopy]
+PhoneBridgeTP.dll
+
+[Strings]
+ManufacturerName = "PhoneBridge"
+DiskName         = "PhoneBridge Virtual Touchpad Installation Disk"
+DeviceName       = "PhoneBridge Virtual Precision Touchpad"

@@ -5,7 +5,7 @@
 .DESCRIPTION
     - 自动定位 .NET 8 SDK（优先 E:\phonebridge-tools\dotnet\dotnet.exe）
     - 发布自包含 win-x64 到 dist\PhoneBridge-win-x64
-    - 生成 dist\PhoneBridge-1.2.3-win-x64-portable.zip
+    - 生成 dist\PhoneBridge-1.2.4-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
 
 .PARAMETER Proxy
     可选 HTTP 代理（如 http://127.0.0.1:7890），用于 NuGet 还原。
@@ -29,6 +29,8 @@ $distRoot = Join-Path $root "dist"
 $publishDir = Join-Path $distRoot "PhoneBridge-win-x64"
 
 $dotnetCandidates = @("E:\phonebridge-tools\dotnet\dotnet.exe", "C:\Program Files\dotnet\dotnet.exe")
+$pathDotnet = Get-Command dotnet -ErrorAction SilentlyContinue
+if ($pathDotnet) { $dotnetCandidates += $pathDotnet.Source }
 $dotnet = $null
 foreach ($c in $dotnetCandidates) {
     if (Test-Path $c) {
@@ -97,6 +99,49 @@ $desktopProj = Join-Path $winDir "PhoneBridge.Desktop\PhoneBridge.Desktop.csproj
 & $dotnet publish $desktopProj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false --nologo -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "Windows 发布失败（exit $LASTEXITCODE）" }
 
+# 驱动自动安装工具（发布到同一目录，复用自包含运行时 DLL，主程序设置页也可直接调用）
+$driverToolProj = Join-Path $winDir "PhoneBridge.TouchpadDriver\PhoneBridge.TouchpadDriver.csproj"
+& $dotnet publish $driverToolProj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false --nologo -o $publishDir
+if ($LASTEXITCODE -ne 0) { throw "驱动安装工具发布失败（exit $LASTEXITCODE）" }
+
+# 触控板驱动包四件套（INF / DLL / CAT / CER），安装包自带，安装时自动安装、卸载时自动清理
+$driverPrebuilt = Join-Path $root "drivers\windows\PhoneBridgeTouchpad\prebuilt"
+$driverTarget = Join-Path $publishDir "touchpad-driver"
+New-Item -ItemType Directory -Force -Path $driverTarget | Out-Null
+foreach ($f in @("PhoneBridgeTouchpad.inf", "PhoneBridgeTP.dll", "PhoneBridgeTouchpad.cat", "PhoneBridgeTouchpad.cer")) {
+    $src = Join-Path $driverPrebuilt $f
+    if (-not (Test-Path $src)) { throw "缺少预编译驱动文件：$src（请先在 Linux/WSL 运行 drivers/windows/PhoneBridgeTouchpad/tools/build-driver.sh）" }
+    Copy-Item $src $driverTarget -Force
+}
+
+# 便携版一键安装/卸载驱动脚本（用于不使用安装包的用户）
+$installBat = @"
+@echo off
+chcp 65001 >nul
+echo 正在安装 PhoneBridge 虚拟触控板驱动（请在弹出 UAC 提示时允许）...
+"%~dp0PhoneBridge.TouchpadDriver.exe" --install
+if errorlevel 1 (
+    echo 安装失败，退出码 %errorlevel%。详细日志见 %ProgramData%\PhoneBridge\Logs\
+) else (
+    echo 安装成功！请重新连接手机触控板即可使用精确式触控板手势。
+)
+pause
+"@
+$uninstallBat = @"
+@echo off
+chcp 65001 >nul
+echo 正在卸载 PhoneBridge 虚拟触控板驱动（请在弹出 UAC 提示时允许）...
+"%~dp0PhoneBridge.TouchpadDriver.exe" --uninstall
+if errorlevel 1 (
+    echo 卸载失败，退出码 %errorlevel%。
+) else (
+    echo 卸载完成。
+)
+pause
+"@
+Set-Content -Path (Join-Path $publishDir "install-touchpad-driver.bat") -Value $installBat -Encoding UTF8
+Set-Content -Path (Join-Path $publishDir "uninstall-touchpad-driver.bat") -Value $uninstallBat -Encoding UTF8
+
 # 附带协议与许可证文档
 foreach ($doc in @("README.md", "LICENSE", "protocol\protocol.md", "protocol\message-schema.json")) {
     $src = Join-Path $root $doc
@@ -107,7 +152,7 @@ if (Test-Path $licDir) { Copy-Item $licDir (Join-Path $publishDir "third-party-l
 $docsDir = Join-Path $root "docs"
 if (Test-Path $docsDir) { Copy-Item $docsDir (Join-Path $publishDir "docs") -Recurse -Force }
 
-$zip = Join-Path $distRoot "PhoneBridge-1.2.3-win-x64-portable.zip"
+$zip = Join-Path $distRoot "PhoneBridge-1.2.4-win-x64-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zip -CompressionLevel Optimal
 

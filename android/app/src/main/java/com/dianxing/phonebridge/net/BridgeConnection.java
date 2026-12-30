@@ -56,7 +56,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.3";
+        public String appVersion = "1.2.4";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -766,6 +766,14 @@ public class BridgeConnection {
         Session s = activeSession();
         if (s == null || payload == null || payload.length == 0) return false;
         s.enqueueControl(new Frame(Protocol.TYPE_TOUCHPAD, Protocol.CH_CONTROL, 0, 0, payload));
+        return true;
+    }
+
+    /** 发送一帧键盘文本/按键数据；同样只发当前活动会话一次，避免多链路重复输入。 */
+    public boolean sendKeyboardFrame(byte[] payload) {
+        Session s = activeSession();
+        if (s == null || payload == null || payload.length == 0) return false;
+        s.enqueueControl(new Frame(Protocol.TYPE_KEYBOARD, Protocol.CH_CONTROL, 0, 0, payload));
         return true;
     }
 

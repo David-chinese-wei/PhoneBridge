@@ -70,9 +70,10 @@
         <!-- 触控板模块（横屏全屏触控面） -->
         <activity
             android:name=".ui.TrackpadActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
             android:exported="false"
-            android:screenOrientation="landscape" />
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
 
         <activity
             android:name=".ui.PlayerActivity"

@@ -140,11 +140,14 @@ public sealed class BridgeEngine : IDisposable
         _serverId = IdentityStore.GetOrCreateServerId();
         TouchpadEngine.SetLogger(msg => AppLog.Info(msg));
         _touchpad = new TouchpadEngine(Settings.TouchpadEnabled, Settings.TouchpadCursorSensitivity, Settings.TouchpadScrollSensitivity, Settings.TouchpadPinchSensitivity);
+        _keyboard = new KeyboardEngine(Settings.KeyboardEnabled);
         RefreshNetworkInfo();
     }
 
     private readonly TouchpadEngine _touchpad;
+    private readonly KeyboardEngine _keyboard;
     public TouchpadEngine Touchpad => _touchpad;
+    public KeyboardEngine Keyboard => _keyboard;
 
     public AppSettings Settings { get; }
     public SettingsStore SettingsStore => _settingsStore;
@@ -602,6 +605,8 @@ public sealed class BridgeEngine : IDisposable
         {
             // ignore
         }
+        try { _touchpad.Dispose(); } catch { }
+        try { _keyboard.Dispose(); } catch { }
     }
 
     // ------------------------------------------------------------------
@@ -686,6 +691,7 @@ public sealed class BridgeEngine : IDisposable
         session.ChannelChanged += OnChannelChanged;
         session.ControlReceived += OnSessionControlReceived;
         session.TouchpadFrameReceived += OnSessionTouchpadFrame;
+        session.KeyboardFrameReceived += OnSessionKeyboardFrame;
         session.ErrorReceived += (_, err) => AppLog.Warn($"手机端 ERROR: {err.Code} {err.Message}");
         session.Closed += OnSessionClosed;
 
@@ -777,6 +783,18 @@ public sealed class BridgeEngine : IDisposable
                     break;
                 }
 
+            case "keyboard_config":
+                {
+                    bool en = Settings.KeyboardEnabled;
+                    if (control.On.HasValue) en = control.On.Value;
+                    else if (control.Extra != null && control.Extra.TryGetValue("enabled", out JsonElement enEl) && enEl.ValueKind is JsonValueKind.True or JsonValueKind.False) en = enEl.GetBoolean();
+                    Settings.KeyboardEnabled = en;
+                    _keyboard.UpdateSettings(en);
+                    try { _settingsStore.Save(Settings); } catch (Exception ex) { AppLog.Warn($"键盘设置保存失败: {ex.Message}"); }
+                    AppLog.Info($"电脑键盘设置更新: enabled={en}");
+                    break;
+                }
+
             case "link_plan":
                 _scheduler.ApplyPlan(control);
                 AppLog.Info($"多链路分流计划已应用: {_scheduler.Plan.ToJson()}");
@@ -822,6 +840,13 @@ public sealed class BridgeEngine : IDisposable
         _touchpad.HandleWirePacket(payload);
     }
 
+    private void OnSessionKeyboardFrame(Session session, byte[] payload)
+    {
+        Session? current = _session;
+        if (current != null && !ReferenceEquals(current, session)) return; // 只处理主会话输入，避免多链路重复输入
+        _keyboard.HandleWirePacket(payload);
+    }
+
     private void OnSessionClosed(Session session, string reason)
     {
         AppLog.Info($"链路 {session.Link} 已断开: {session.RemoteName}，原因={reason}");
@@ -832,7 +857,9 @@ public sealed class BridgeEngine : IDisposable
         session.ChannelChanged -= OnChannelChanged;
         session.ControlReceived -= OnSessionControlReceived;
         session.TouchpadFrameReceived -= OnSessionTouchpadFrame;
+        session.KeyboardFrameReceived -= OnSessionKeyboardFrame;
         _touchpad.ReleaseAll();
+        _keyboard.ReleaseAll();
         session.Closed -= OnSessionClosed;
         ChannelState[] previousStates = session.GetAllChannelStates();
         PostWork(() =>

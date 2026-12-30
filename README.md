@@ -9,14 +9,17 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.3`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.4`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
 - 📷 **摄像头**：手机摄像头 → 电脑实时预览 + 虚拟摄像头（可在 OBS / Zoom / Teams / 浏览器中选择）
 - 🎤 **麦克风**：手机麦克风 → 电脑虚拟麦克风（配合免费驱动 VB-CABLE，系统应用可直接选用）
 - 🔊 **扬声器**：电脑系统声音（WASAPI Loopback）→ 手机扬声器/耳机实时回放
-- 🖱️ **触控板**（v1.2.3 新增）：手机全屏触控面板控制电脑光标，支持原生 Windows 多指手势（单指移动、点按、双指滚动/缩放/右键、三/四指系统手势），复用现有连接链路，Windows 10/11 **无需安装任何驱动**
+- 🖱️ **触控板 + ⌨️ 电脑键盘**（v1.2.4 大改版）：
+  - **触控板**：参考虚拟触控板界面重制，深色触控区 + 左侧快捷工具栏（剪贴板直发粘贴、Ctrl+X、Ctrl+Z、后退/前进 Alt+←/→）+ 右上灵敏度/旋转/键盘按钮 + 左/右键小按钮，支持多指触控与系统手势；安装包自带并**自动安装虚拟精确式触控板驱动**（也可无驱动降级）。
+  - **电脑键盘**：与触控板同一模块内的独立分页，**直接调用手机默认输入法**打字上屏电脑（支持中文候选、英文、符号、emoji），附 Ctrl/Shift/Alt/Win 粘滞修饰键和 Esc/Tab/方向/F1–F12 特殊键条。
+  - **跨系统识别与自动降级**：Windows 优先虚拟触控板驱动 → Win11 原生触控注入（`Build ≥ 22000`）→ `SendInput` 鼠标模拟；Linux 优先 `/dev/uinput` → X11 XTest；macOS 本期明确不支持（界面显示不支持，不报错不闪退）。
 
 免费、开源、无账号、无云服务、无 Root、不依赖厂商云、不收集个人数据。双端均为原生应用（Android Java 原生 / Windows WPF .NET 8），**不是网页套壳**。
 
@@ -30,12 +33,23 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 | 视频 | Camera1（全设备兼容）+ Camera2（非 LEGACY 增强）、前后摄切换、闪光灯、480p/720p/1080p、15/24/30 fps、MJPEG | 实时预览（旋转/镜像校正）、虚拟摄像头输出（softcam DirectShow）、FPS/码率显示 |
 | 麦克风 | AudioRecord 16k/44.1k/48k 单声道 PCM16 | 接收 → 虚拟麦克风（NAudio WasapiOut → `CABLE Input`）、电平监测、真实设备状态 |
 | 扬声器 | AudioTrack 48k/44.1k 立体声播放、音量调节 | WASAPI Loopback 捕获系统输出 → 重采样 PCM16 → 回传手机、电平监测 |
-| 触控板 | 顶栏触控板图标进入独立全屏触控页、最多 5 触点采集、光标/滚动/缩放灵敏度调节并实时同步 | `PT_TOUCHPAD` 原生合成指针注入（`CreateSyntheticPointerDevice2`），旧系统回退 `SendInput`；可在设置页开关 |
+| 触控板 | 独立模块「触控板」分页：最多 5 触点采集、左侧快捷工具栏、折叠灵敏度面板、屏幕方向切换、左/右键轻点 | 驱动模式（自带 UMDF2 + 系统 VHF 精确触控板驱动，`0x61` → PTP Report）→ Win11 原生注入（修复句柄赋值）→ `SendInput` / Linux uinput / XTest |
+| 电脑键盘 | 同一模块「键盘」分页：调用系统默认输入法（中文候选确认后上屏）+ 粘滞修饰键 + 电脑特殊键条（`0x62`） | Windows `SendInput` Unicode + 快捷键组合（支持中文/emoji）；Linux uinput/XTest；macOS 不支持 |
 | 控制与状态 | 三通道独立开关、参数设置、运行状态、日志、权限引导 | 三模块开关、设置中心、实时性能（FPS/码率/RTT/丢帧/CPU/内存）、日志、系统托盘、开机启动、最小化到托盘 |
 
 协议：**PhoneBridge Core Protocol v1**（`protocol/protocol.md`），帧版本化、通道复用、心跳/超时/自动重连、PIN 配对、幂等状态同步。
 
 ---
+
+## 1.2.4 更新摘要
+
+- **虚拟触控板驱动 + 自动安装器 + 安装包自带**：
+  - 自研 UMDF2 用户态驱动 `PhoneBridgeTP.dll` 配合 Windows 内置 VHF（`vhf.sys`）模拟标准 Precision Touchpad，**无需内核 `.sys`、无需关 Secure Boot、无需开启测试签名**；INF 已修复纯声明式并通过微软官方 `Inf2Cat` 校验（Errors: None），`.dll` 与 `.cat` 由项目自签名证书签名（私钥仅存开发机，仓库只放公钥 `.cer`）。
+  - 新增独立自动安装程序 `PhoneBridge.TouchpadDriver.exe`：支持图形窗口与 `--install`/`--uninstall`/`--repair`/`--status`/`--silent` 命令行，非管理员自动 UAC 提权，自动导入证书到 `LocalMachine\Root` 和 `TrustedPublisher`、创建/复用 root 设备并绑定驱动；卸载时自动移除设备节点、`oem*.inf` 驱动包与精确匹配指纹的证书。
+  - Inno 安装包新增默认勾选的「安装虚拟触控板驱动」任务（安装时自动执行、卸载时自动清理），开始菜单附带「触控板驱动管理」；便携包同样附带 `touchpad-driver/` 四件套与一键安装/卸载 `.bat`。
+  - 电脑端 `TouchpadEngine` 重写自动降级链并修复两个关键 bug：旧版 `CreateSyntheticPointerDevice2(PT_TOUCHPAD)` 句柄未赋给 `_device` 导致原生模式失效、以及 Windows 10 未按 `Build >= 22000` 拦截误用 Win11 原生 API。
+- **原生输入法电脑键盘**：新增协议消息 `0x62 KEYBOARD`（8 字节小端头 + UTF-8 文本或 VK 键码 + mods），双端按码点安全分片；`ImeEditText` 拦截 `InputConnection` 只把 `commitText` 已提交文本发到电脑，不重复、不丢字。断开连接自动 `ReleaseAll` 防卡键。
+- 双端协议/应用版本统一升级 **1.2.4**（Android `versionCode 7`，APK 证书指纹与 1.2.3 完全一致，可直接覆盖安装）。
 
 ## 1.2.3 更新摘要
 
@@ -65,8 +79,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.3.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.3.exe`（含内置 ADB、H.264 解码库与虚拟设备驱动，自包含 .NET 运行时）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.4.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.4.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 

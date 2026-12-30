@@ -1,0 +1,8 @@
+build/
+obj/
+*.log
+package/PhoneBridgeTouchpad.cat
+package/PhoneBridgeTouchpad.cer
+package/*.pdb
+package/*.exp
+package/*.lib

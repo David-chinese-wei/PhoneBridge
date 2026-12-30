@@ -77,6 +77,8 @@ public partial class SettingsPage : UserControl
             AdbPathBox.Text = s.AdbPath;
             MinimizeToTrayCheck.IsChecked = s.MinimizeToTrayOnClose;
             TouchpadEnabledCheck.IsChecked = s.TouchpadEnabled;
+            KeyboardEnabledCheck.IsChecked = s.KeyboardEnabled;
+            RefreshInputModeTexts();
             StartWithWindowsCheck.IsChecked = StartupManager.IsEnabled();
             DataDirText.Text = $"数据目录：{AppPaths.DataDirectory} · 日志：{AppPaths.LogsDirectory}";
             RefreshVmicDeviceCombo(s.VirtualMicDevice);
@@ -452,6 +454,106 @@ public partial class SettingsPage : UserControl
         _engine.Settings.TouchpadEnabled = value;
         _engine.Touchpad.UpdateSettings(value);
         try { _engine.SettingsStore.Save(_engine.Settings); } catch { }
+        RefreshInputModeTexts();
+    }
+
+    private void KeyboardCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool value = KeyboardEnabledCheck.IsChecked == true;
+        if (_engine.Settings.KeyboardEnabled == value) return;
+        _engine.Settings.KeyboardEnabled = value;
+        _engine.Keyboard.UpdateSettings(value);
+        try { _engine.SettingsStore.Save(_engine.Settings); } catch { }
+        RefreshInputModeTexts();
+    }
+
+    private void RefreshInputModeTexts()
+    {
+        if (TouchpadModeText == null || KeyboardModeText == null) return;
+        TouchpadModeText.Text = "触控板当前模式：" + _engine.Touchpad.ModeDisplayName;
+        KeyboardModeText.Text = "键盘当前模式：" + _engine.Keyboard.ModeDisplayName;
+    }
+
+    private string? FindDriverToolPath()
+    {
+        var candidates = new[]
+        {
+            System.IO.Path.Combine(AppContext.BaseDirectory, "PhoneBridge.TouchpadDriver.exe"),
+            System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "PhoneBridge.TouchpadDriver", "bin", "Release", "net8.0-windows10.0.19041.0", "win-x64", "PhoneBridge.TouchpadDriver.exe")),
+        };
+        foreach (var p in candidates)
+        {
+            try { if (System.IO.File.Exists(p)) return p; } catch { }
+        }
+        return null;
+    }
+
+    private async Task RunDriverToolAsync(string flag, string label)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            MessageBox.Show( "虚拟触控板驱动仅适用于 Windows 10 19041+ / Windows 11。", "触控板驱动", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        string? exe = FindDriverToolPath();
+        if (exe == null)
+        {
+            MessageBox.Show( "未找到驱动安装工具 PhoneBridge.TouchpadDriver.exe。请确认安装包/便携包文件完整。", "触控板驱动", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        SetStatus(SystemStatusText, $"正在{label}触控板驱动（请在弹出 UAC 权限提示时允许）…", error: false);
+        int exitCode = await Task.Run(() =>
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo(exe, flag) { UseShellExecute = true, WorkingDirectory = System.IO.Path.GetDirectoryName(exe)! });
+                if (p == null) return -1;
+                p.WaitForExit(120000);
+                return p.ExitCode;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return 1223; // 用户取消 UAC
+            }
+            catch
+            {
+                return -2;
+            }
+        });
+
+        // 安装/卸载后重连输入后端，无需重启软件
+        await Task.Run(() => _engine.Touchpad.Reinitialize());
+        RefreshInputModeTexts();
+
+        if (exitCode == 0)
+        {
+            SetStatus(SystemStatusText, $"触控板驱动{label}完成。当前模式：{_engine.Touchpad.ModeDisplayName}", error: false);
+            MessageBox.Show( $"触控板驱动{label}完成！\n\n当前工作模式：{_engine.Touchpad.ModeDisplayName}", "PhoneBridge 触控板驱动", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        else if (exitCode == 1223)
+        {
+            SetStatus(SystemStatusText, $"已取消{label}（未授予管理员权限）。", error: true);
+        }
+        else
+        {
+            SetStatus(SystemStatusText, $"驱动{label}未完成（退出码 {exitCode}），日志见 %ProgramData%\\PhoneBridge\\Logs\\", error: true);
+            MessageBox.Show( $"驱动{label}未完成（退出码 {exitCode}）。\n详细日志：%ProgramData%\\PhoneBridge\\Logs\\touchpad-driver-*.log\n您也可以手动运行开始菜单中的「触控板驱动管理」查看状态并修复。", "PhoneBridge 触控板驱动", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void InstallTouchpadDriverButton_Click(object sender, RoutedEventArgs e) => _ = RunDriverToolAsync("--install", "安装");
+
+    private void UninstallTouchpadDriverButton_Click(object sender, RoutedEventArgs e) => _ = RunDriverToolAsync("--uninstall", "卸载");
+
+    private async void RefreshTouchpadModeButton_Click(object sender, RoutedEventArgs e)
+    {
+        SetStatus(SystemStatusText, "正在重新探测触控板模式…", error: false);
+        string mode = await Task.Run(() => _engine.Touchpad.Reinitialize());
+        RefreshInputModeTexts();
+        SetStatus(SystemStatusText, "当前触控板模式：" + mode, error: false);
     }
 
     private void MinimizeCheck_Changed(object sender, RoutedEventArgs e)

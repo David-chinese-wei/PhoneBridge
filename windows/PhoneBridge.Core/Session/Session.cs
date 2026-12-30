@@ -229,6 +229,8 @@ public sealed class Session
     public event Action<Session, ControlMessage>? ControlReceived;
     /// <summary>手机触控板原始触点帧（MessageTypes.Touchpad = 0x61），在读帧线程上同步分发以保证触点顺序。</summary>
     public event Action<Session, byte[]>? TouchpadFrameReceived;
+    /// <summary>手机键盘输入帧（MessageTypes.Keyboard = 0x62），在读帧线程上同步分发以保证按键顺序。</summary>
+    public event Action<Session, byte[]>? KeyboardFrameReceived;
 
     public event Action<Session, ErrorMessage>? ErrorReceived;
 
@@ -1085,6 +1087,17 @@ public sealed class Session
                 catch (Exception ex)
                 {
                     AppLog.Warn($"[会话 {SessionShortId}] 触控板帧处理异常: {ex.Message}");
+                }
+
+                break;
+            case MessageTypes.Keyboard:
+                try
+                {
+                    KeyboardFrameReceived?.Invoke(this, frame.Payload);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"[会话 {SessionShortId}] 键盘帧处理异常: {ex.Message}");
                 }
 
                 break;

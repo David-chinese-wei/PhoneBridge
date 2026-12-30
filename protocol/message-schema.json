@@ -298,7 +298,9 @@
             "set_torch",
             "set_video_config",
             "switch_camera",
-            "volume_key"
+            "volume_key",
+            "touchpad_config",
+            "keyboard_config"
           ]
         },
         "width": {
@@ -465,6 +467,18 @@
         },
         "statsSource": {
           "$ref": "#/definitions/pcStats/properties/statsSource"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "cursorSensitivity": {
+          "type": "number"
+        },
+        "scrollSensitivity": {
+          "type": "number"
+        },
+        "pinchSensitivity": {
+          "type": "number"
         }
       }
     },
