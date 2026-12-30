@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.9`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.10`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -41,18 +41,34 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 
 ---
 
-## 1.2.9 更新摘要
+## 更新日志
+
+> 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.10（2026-12-31）
+
+- **总览页整理，消除混乱与跳动**：
+  - Wi-Fi / USB / 蓝牙 / 监听四种连接方式统一放在同一行标签中，不再把「监听」单独放在右上角；标签文字固定、样式仅在选中状态变化时更新。
+  - 右列「连接电脑」改为定高卡片：标题、标签、面板、底部「连接」按钮与状态行位置恒定；切换标签只改变中间面板内容，发现电脑列表限高并内部滚动，不再把底部按钮顶上顶下。
+  - 左列三张卡片（电脑实时监控 / 系统状态 / 桌面小工具）随屏高填充并垂直居中，左右两列对齐；统一「电脑 · 实时监控」「在线链路」等中文文案。
+- **连接状态与模式显示纠错**：
+  - 修正纯蓝牙模式在监控页被误显示为「监听」的问题（`MODE_TEXTS` 补齐蓝牙项并修正索引上限）。
+  - 总览右上角新增在线方式胶囊，「在线链路」与胶囊实时同步所有在线链路组合（如 `Wi-Fi + USB`），不再依赖 PC 统计包更新。
+- **统一连接操作**：蓝牙面板移除与底部重复的绿色主连接按钮，Wi-Fi / USB / 蓝牙均由底部「连接」执行；切到「蓝牙」标签且未选设备时自动弹出已配对设备选择器，同时保留「蓝牙附加链路」开关以与 Wi-Fi/USB 并行。
+- **更新日志补全**：补齐 1.0.0 ~ 1.2.10 每个版本的更新摘要；补写 GitHub Release `v1.2.9` 的空日志，并修正 App 内残留的旧版本号文本。
+
+### 1.2.9（2026-12-30）
 
 - **修复蓝牙链路「直接不可用」（Windows 11 + Android 6.0 重点兼容）**：
   - 电脑端 `BluetoothRfcommServer` 重写：绑定保护级别回退时重建 `StreamSocketListener`（旧版在同一半绑定 listener 上重试导致整个蓝牙服务启动失败）；同时注册 **PhoneBridge 自定义 UUID + 标准 SPP UUID `00001101-...`** 两套 SDP 服务，并开启无线电可被发现广播；启动前检查本机蓝牙适配器与开关状态。
   - 手机端 `BridgeConnection.bluetoothConnect()` 重写：改为按需逐个创建候选 socket，依次尝试加密/非加密（`createInsecureRfcommSocketToServiceRecord`）的自定义 UUID 与 SPP UUID，最后反射通道 1~4 兜底；Android 6.0 上无输入/显示能力的 Windows 蓝牙适配器不再因 secure link key 认证失败而连不上；单候选超时从 8s 降为 5s，蓝牙失败退避拉长避免线程堆积；提前校验系统配对状态并给出明确原因。
-  - 新增「仅用蓝牙连接电脑」入口：蓝牙面板可一键以纯蓝牙主链路连接（不再被 Wi-Fi 主机地址校验拦截），也可把蓝牙作为 Wi-Fi/USB 之外的并行附加链路。
+  - 新增蓝牙主链路模式：蓝牙面板可一键以纯蓝牙主链路连接（不再被 Wi-Fi 主机地址校验拦截），也可把蓝牙作为 Wi-Fi/USB 之外的并行附加链路。
 - **消除「蓝牙静默不可用」与多链路只显示一个的排查盲区**：
   - 电脑端概览页「设备与连接」新增 **蓝牙服务状态行**，直接显示就绪 / 部分就绪 / 启动失败原因（如未开蓝牙、无适配器、SDP 绑定失败）。
   - 手机端蓝牙面板显示最近一次蓝牙失败原因与配对提示；连接失败弹窗改为蓝牙专属文案，不再误报「请检查 IP、端口与网络」。
   - 双端版本统一升级 **1.2.9**（Android `versionCode 12`，APK 签名指纹不变可覆盖安装；Windows Setup exe / 便携包同步更新）。
 
-## 1.2.8 更新摘要
+### 1.2.8（2026-12-30）
 
 - **修复帧率从初代约 20fps 掉到 3~4fps 的核心瓶颈**（重点适配 Windows 11 + Android 6.0 / API 23 老机，如红米 Pro）：
   - 根因 1：Camera2 在采集回调线程逐字节调用 `ByteBuffer.get()` 做 UV 交错（720p 每帧约 46 万次 JNI 调用），单帧转换耗时约 200ms；H.264 编码器又用逐字节 `ByteBuffer.put()` 给 MediaCodec 喂帧（每帧上百万次 JNI 调用）。现已全部改为「整行批量读写 + 纯 Java 数组处理」。
@@ -61,10 +77,70 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
   - 背压控制：手机端 Socket 发送缓冲从 2MB 降为 256KB，MJPEG 发送队列限 2 帧最新优先，编码器开启 100ms 自动补帧（`REPEAT_PREVIOUS_FRAME_AFTER`），GOP 2s 并支持按需 IDR。
 - **修复多通道卡顿与连接方式显示**：
   - 电脑端「设备与连接」新增 **Wi-Fi / USB / 蓝牙 三路状态徽标**（绿色为在线、标注主链路），「连接方式」同时显示所有在线链路组合（如 `Wi-Fi + USB`），不再只显示单一连接方式。
-  - 手机总览「连接电脑」卡片重做：Wi-Fi / USB / 蓝牙 按钮固定文字只切换面板，不再因文字变化跳动、不再点击就自动断开重连或清掉对方链路组合、不再一点蓝牙就跳到系统设置；蓝牙面板提供链路开关、App 内已配对设备选择与显式「去系统设置配对」小按钮；标题栏右侧恢复独立「监听」入口。
+  - 手机总览「连接电脑」卡片重做：Wi-Fi / USB / 蓝牙 按钮固定文字只切换面板，不再因文字变化跳动、不再点击就自动断开重连或清掉对方链路组合、不再一点蓝牙就跳到系统设置；蓝牙面板提供链路开关、App 内已配对设备选择与显式「去系统设置配对」小按钮。
 - **键盘与触控板借鉴开源项目增强兼容性**：
   - 键盘（参考 KDE Connect `KeyInputConnection` 与开源远程输入实践）：补 `finishComposingText` 语音/手写输入兜底；`IME_FLAG_NO_FULLSCREEN` 横屏不强制全屏输入框；Windows 端注入 `SendInput` Unicode 时临时 `ImmAssociateContext` 解绑前台窗口中文输入法上下文并在结束后恢复，避免中文被输入法吞字/改写，部分发送失败自动补发。
   - 触控板：确认触控事件已按最新状态单帧合并 + 定间隔发送（与 `galaxy-trackpad` 一致），电脑端优先 VHF 用户态精确触控板驱动（`VhfUm.dll` 桥接 `vhf.sys`，非内核直调），降级 Win11 原生注入 / SendInput。
+
+### 1.2.7（2026-12-30）
+
+- **应用内更新日志可读性**：`formatNotes` 自动把 Markdown 排成干净的中文格式（去掉 `#`、`*` 等符号），新增「完整日志」按钮，点击或直接点击日志正文可打开大窗口滚动查看全部内容，并可直接点「下载更新」。
+- **全新应用图标**：改为墨绿黑底 + 荧光绿「触控板 + 鼠标指针」图标，含圆角/圆形/自适应图标适配。
+- **主页入口更显眼**：顶栏新增荧光绿文字按钮「触控板 / 键盘」，点一下直接打开触控板与键盘模块。
+- **键盘点击才弹出**：进入键盘分页默认不弹软键盘，点中间提示卡片才调出手机默认输入法，点「收起键盘」或按返回键立即收起，不再一直挂着。
+- **字体兼容**：修复键盘图标字符在部分手机字体下显示为小方框的问题（`versionCode 10`；Windows 端继续配合 1.2.4）。
+
+### 1.2.6（2026-12-30）
+
+- **更换全新应用图标**：由蓝色「手机连显示器」图标换成墨绿黑 + 荧光绿「触控板 + 鼠标指针」新图标（含圆角、圆形与自适应图标适配）。
+- **顶栏新增显眼入口按钮「触控板 / 键盘」**：取代原先无文字的小圆图标，一眼可见、一点直达。
+- 包含 1.2.5 的全部键盘修复（`versionCode 9`）；附手机当电脑触控板 + 键盘的完整上手说明。
+
+### 1.2.5（2026-12-30）
+
+- **手机端热修复：键盘改为点击才弹出**（`versionCode 8`），解决 1.2.4 进入键盘分页一直挂软键盘的问题：
+  - 进入「键盘」分页不再自动弹软键盘，方便直接使用 Esc / Ctrl 组合 / 方向键 / F1–F12 功能键。
+  - 点击中间提示卡片、右上角「调出键盘」或底部候选框才调出手机默认输入法；点「收起键盘」或按返回键立即收起，并清掉输入框焦点与未提交拼音候选，切页、旋转、切后台回来不会自动弹回。
+  - 返回键顺序：先收键盘 → 再回触控板分页 → 再退出；切回触控板或前台时自动收起键盘并释放触点与修饰键防卡键。
+- Windows 端无需重装，继续配合 1.2.4。
+
+### 1.2.4（2026-12-30）
+
+- **虚拟触控板驱动 + 自动安装器 + 安装包自带**：
+  - 自研 UMDF2 用户态驱动 `PhoneBridgeTP.dll` 配合 Windows 内置 VHF（`vhf.sys`）模拟标准 Precision Touchpad，**无需内核 `.sys`、无需关 Secure Boot、无需开启测试签名**；INF 已修复纯声明式并通过微软官方 `Inf2Cat` 校验（Errors: None），`.dll` 与 `.cat` 由项目自签名证书签名（私钥仅存开发机，仓库只放公钥 `.cer`）。
+  - 新增独立自动安装程序 `PhoneBridge.TouchpadDriver.exe`：支持图形窗口与 `--install`/`--uninstall`/`--repair`/`--status`/`--silent` 命令行，非管理员自动 UAC 提权，自动导入证书到 `LocalMachine\Root` 和 `TrustedPublisher`、创建/复用 root 设备并绑定驱动；卸载时自动移除设备节点、`oem*.inf` 驱动包与精确匹配指纹的证书。
+  - Inno 安装包新增默认勾选的「安装虚拟触控板驱动」任务（安装时自动执行、卸载时自动清理），开始菜单附带「触控板驱动管理」；便携包同样附带 `touchpad-driver/` 四件套与一键安装/卸载 `.bat`。
+  - 电脑端 `TouchpadEngine` 重写自动降级链并修复两个关键 bug：旧版 `CreateSyntheticPointerDevice2(PT_TOUCHPAD)` 句柄未赋给 `_device` 导致原生模式失效、以及 Windows 10 未按 `Build >= 22000` 拦截误用 Win11 原生 API。
+- **原生输入法电脑键盘**：新增协议消息 `0x62 KEYBOARD`（8 字节小端头 + UTF-8 文本或 VK 键码 + mods），双端按码点安全分片；`ImeEditText` 拦截 `InputConnection` 只把 `commitText` 已提交文本发到电脑，不重复、不丢字。断开连接自动 `ReleaseAll` 防卡键。
+- 双端协议/应用版本统一升级 **1.2.4**（Android `versionCode 7`，APK 证书指纹与 1.2.3 完全一致，可直接覆盖安装）。
+
+### 1.2.3（2026-12-30）
+
+- **修复「已连接但零数据 / 手机开硬件开关电脑不响应」核心回归**（详情见提交说明与测试）。
+- **修复 Lint 检出的真机隐患**：补充 `BLUETOOTH_SCAN` 权限声明与运行时权限检查（Android 12+ 蓝牙连接不再因权限抛 SecurityException）；修复 Android 6.0（API 23）上 APK 更新下载调用 API 24 `getContentLengthLong` 崩溃的问题；修复 Turkish 等系统语言下 `toLowerCase()` 区域化导致链路名解析异常。
+- **修复 PC 选择 60 fps 被手机拒绝**的问题（`set_video_config` 帧率校验放宽到 5–120 fps）。
+- **修复 H.264 解码误判**：SPS/PPS 参数集包不再计为解码失败，等待关键帧期间丢弃孤立 P 帧并主动请求 IDR。
+- **新增触控板模块**：实现与算法参考并移植自开源项目 [Galaxy Trackpad](https://github.com/sansiuchicom/galaxy-trackpad)（MIT License，原版权保留于 `third-party/LICENSES/MIT-galaxy-trackpad.txt`），网络传输与 UI 为本项目原生集成。
+
+### 1.2.1（2026-12-29，含 1.2.0 性能与连接改造）
+
+- **Android 1.2.1 UI 修复**：开关改为白色圆头更清晰；多链路并行状态卡改为三张等宽卡片同屏显示，按真实连接状态显示「已连接 / 连接中 / 重连中 / 等待接入 / 未连接 / 未启用」，修复速率重复累加与「○ 连接中」误报。
+- **顶栏新增「关于」入口**：内置点星科技商标、版本号、开发者信息（开发者 small-star-wei · 邮箱 xwei88390@gmail.com · 开发团队 点星科技）、在线检查更新 + 一键下载安装（GitHub Releases API 自动限流兜底网页通道，无更新不误报）。
+- **视频（1.2.0）**：MediaCodec H.264 硬件编码替代 JPEG 软压（自动回退 MJPEG），Windows 端 FFmpeg 解码 + 并行旋转/镜像；调度器 USB 参考带宽 200Mbps / Wi-Fi 80Mbps，支持 60fps。
+- **音频（1.2.0）**：Wi-Fi 独立 UDP + Opus 音频通道（端口 47812）消除 TCP 队头阻塞，虚拟麦水位迟滞缓冲消除断字。
+- **多链路（1.2.0）**：修复监听模式 Wi-Fi 链路被主会话抢占、拒绝第 2 条连接的问题；补齐蓝牙权限与自动配对设备选择；Wi-Fi 发现改用真实来源 IP；安装包自动配置 Windows 防火墙规则与内置官方 ADB。
+- 附件：`PhoneBridge-1.2.1.apk` + `PhoneBridge-Setup-1.2.0.exe`；全部安装包统一放在 `binaries` 分支。
+
+### 1.0.0（2026-12-27，公开测试版 v1.0.0-beta.1）
+
+- 首个公开测试版（半成品 / WIP，commit `1e91367`）：Android 6.0+（API 23）与 Windows 10/11 本地互联原型，手机摄像头 / 麦克风 / 扬声器共享给电脑，含反控与多链路调度（Wi-Fi / USB / 蓝牙）。
+- **多链路并行**：Wi-Fi、USB（adb reverse）、蓝牙 RFCOMM 可同时在线；`HELLO.link`、`link_plan`、`link_status` 见 [protocol/protocol.md](protocol/protocol.md) §13。Android 端已配对电脑蓝牙可在「分流」页点击 MAC 框选择。
+- **通道 × 链路调度**：video / microphone / speaker 可各自选择允许链路，相机可分配更高额度；`audio_priority` 过载时优先音频。默认视频只走 Wi-Fi+USB，不把 720p 视频塞进蓝牙。
+- **双向音量同步**：手机/电脑任一端调音量都会同步另一端；手机物理音量键与 Windows 键盘音量键（Ctrl+Shift+↑/↓/M）均可映射。
+- **性能指标**：优先使用 Windows PDH 计数器（与任务管理器同源）：CPU、内存、GPU、磁盘、网络；失败时回退 Win32。
+- **虚拟摄像头**：Windows 端 DirectShow Softcam，可在 OBS / Zoom / Teams / 浏览器中选用；Windows 11 虚拟摄像头需在设置页点击注册。
+- 手机端「分流」页重做为三通道激活中心，六页布局压缩为一屏不裁切。
+- 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、多链路分流仍在调试；不提供任何明示或默示担保。
 
 ## 开源参考与致谢
 
@@ -75,24 +151,6 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 - [google/grafika](https://github.com/google/grafika) / [googlesamples/android-Camera2Video](https://github.com/googlesamples/android-Camera2Video)（Apache-2.0）：Camera2 多 target 会话与 Surface 输入配置顺序。
 - [KDE/kdeconnect-android](https://github.com/KDE/kdeconnect-android)（GPL-2.0+，仅参考 `InputConnection` 回调交互行为）：手机调起系统输入法转发已提交文本的边界处理。
 - [cameron-gutman/WinUHid](https://github.com/cameron-gutman/WinUHid)（MIT）与 [melih3774/Nexus](https://github.com/melih3774/Nexus)（Apache-2.0）：用户态 VHF（`VhfUm.dll`）精确触控板驱动架构参考（详见 `third-party` 驱动源码声明）。
-
-## 1.2.4 更新摘要
-
-- **虚拟触控板驱动 + 自动安装器 + 安装包自带**：
-  - 自研 UMDF2 用户态驱动 `PhoneBridgeTP.dll` 配合 Windows 内置 VHF（`vhf.sys`）模拟标准 Precision Touchpad，**无需内核 `.sys`、无需关 Secure Boot、无需开启测试签名**；INF 已修复纯声明式并通过微软官方 `Inf2Cat` 校验（Errors: None），`.dll` 与 `.cat` 由项目自签名证书签名（私钥仅存开发机，仓库只放公钥 `.cer`）。
-  - 新增独立自动安装程序 `PhoneBridge.TouchpadDriver.exe`：支持图形窗口与 `--install`/`--uninstall`/`--repair`/`--status`/`--silent` 命令行，非管理员自动 UAC 提权，自动导入证书到 `LocalMachine\Root` 和 `TrustedPublisher`、创建/复用 root 设备并绑定驱动；卸载时自动移除设备节点、`oem*.inf` 驱动包与精确匹配指纹的证书。
-  - Inno 安装包新增默认勾选的「安装虚拟触控板驱动」任务（安装时自动执行、卸载时自动清理），开始菜单附带「触控板驱动管理」；便携包同样附带 `touchpad-driver/` 四件套与一键安装/卸载 `.bat`。
-  - 电脑端 `TouchpadEngine` 重写自动降级链并修复两个关键 bug：旧版 `CreateSyntheticPointerDevice2(PT_TOUCHPAD)` 句柄未赋给 `_device` 导致原生模式失效、以及 Windows 10 未按 `Build >= 22000` 拦截误用 Win11 原生 API。
-- **原生输入法电脑键盘**：新增协议消息 `0x62 KEYBOARD`（8 字节小端头 + UTF-8 文本或 VK 键码 + mods），双端按码点安全分片；`ImeEditText` 拦截 `InputConnection` 只把 `commitText` 已提交文本发到电脑，不重复、不丢字。断开连接自动 `ReleaseAll` 防卡键。
-- 双端协议/应用版本统一升级 **1.2.4**（Android `versionCode 7`，APK 证书指纹与 1.2.3 完全一致，可直接覆盖安装）。
-
-## 1.2.3 更新摘要
-
-- **修复「已连接但零数据 / 手机开硬件开关电脑不响应」核心回归**（详情见提交说明与测试）。
-- **修复 Lint 检出的真机隐患**：补充 `BLUETOOTH_SCAN` 权限声明与运行时权限检查（Android 12+ 蓝牙连接不再因权限抛 SecurityException）；修复 Android 6.0（API 23）上 APK 更新下载调用 API 24 `getContentLengthLong` 崩溃的问题；修复 Turkish 等系统语言下 `toLowerCase()` 区域化导致链路名解析异常。
-- **修复 PC 选择 60 fps 被手机拒绝**的问题（`set_video_config` 帧率校验放宽到 5–120 fps）。
-- **修复 H.264 解码误判**：SPS/PPS 参数集包不再计为解码失败，等待关键帧期间丢弃孤立 P 帧并主动请求 IDR。
-- **新增触控板模块**：实现与算法参考并移植自开源项目 [Galaxy Trackpad](https://github.com/sansiuchicom/galaxy-trackpad)（MIT License，原版权保留于 `third-party/LICENSES/MIT-galaxy-trackpad.txt`），网络传输与 UI 为本项目原生集成。
 
 ## 仓库结构
 
@@ -114,8 +172,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.9.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.9.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.10.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.10.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 
@@ -171,16 +229,6 @@ PhoneBridge/
 本项目以 **MIT License** 开源（见 [`LICENSE`](LICENSE)）。第三方组件与许可证见 [`docs/LICENSE_AUDIT.md`](docs/LICENSE_AUDIT.md) 与 [`third-party/LICENSES/`](third-party/LICENSES)。
 
 ---
-
-## 2026-12-27 更新摘要
-
-- **多链路并行**：Wi-Fi、USB（adb reverse）、蓝牙 RFCOMM 可同时在线；`HELLO.link`、`link_plan`、`link_status` 见 [protocol/protocol.md](protocol/protocol.md) §13。Android 端本机已配对电脑蓝牙可在「分流」页点击 MAC 框选择（显示名称+地址）。
-- **通道 × 链路调度**：video / microphone / speaker 可各自选择允许链路，相机可分配更高额度；`audio_priority` 过载时优先音频。默认视频只走 Wi-Fi+USB，不把 720p 视频塞进 1.2Mbps 的蓝牙。
-- **双向音量同步**：手机/电脑任一端调音量都会同步另一端；手机物理音量键与 Windows 键盘音量键（以及 Ctrl+Shift+↑/↓/M）均可映射。
-- **性能指标**：优先使用 Windows PDH 计数器（与任务管理器同源）：CPU、内存、GPU、磁盘、网络；失败时回退 Win32。`pc_stats` 新字段见 protocol.md §13.3。
-- **Windows 11 虚拟摄像头**：Media Foundation 虚拟摄像头 `PhoneBridge Camera`，可在 Windows 相机里选择（Win10 仍用 DirectShow softcam）；需在设置页点击注册。
-- **手机端**：分流页重做为三通道激活中心（选通道 → 一键激活 → 显示真实状态）、链路卡片可横滑；六页布局压缩为一屏不裁切。
-
 
 ## 仓库分支结构
 
