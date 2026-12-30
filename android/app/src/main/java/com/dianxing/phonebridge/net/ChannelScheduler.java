@@ -126,6 +126,9 @@ public class ChannelScheduler {
     public void setVideoRouteListener(VideoRouteListener l) { this.videoRouteListener = l; }
     private String videoStickyLink;
     private boolean videoNeedKeyframe;
+    private long lastSchedulerKeyReqMs;
+    private final java.util.concurrent.atomic.AtomicBoolean keyframeReqInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public static String normalize(String link) {
         if (link == null) return LINK_WIFI;
@@ -283,20 +286,19 @@ public class ChannelScheduler {
         synchronized (lock) {
             String preferredPrimary = getPreferredPrimaryLink();
             if (isH264) {
-                // H.264 P 帧依赖参考链：优先固定走主连接所在链路（PC 主会话直接接收/解码/统计）；
-                // 主链路拥塞或不在线时才粘性切到副链路，切换时请求 IDR 防止参考帧断裂。
+                // H.264 参考链敏感：视频强粘滞在同一条健康链路，只有该链路断线或深度积压/高 RTT 持续不可用时才切换。
+                // 绝不因瞬间 pendingVideo>=4 就换链路（跨 TCP 换路会让 PC 端解码器 flush 并卡到下一个 IDR，表现为多通道狂卡）。
                 LinkState chosen = null;
-                if (preferredPrimary != null) {
-                    LinkState prim = links.get(preferredPrimary);
-                    if (isHealthyVideoLink(prim) && linkAllowedOrFallbackLocked(CH_VIDEO, prim.link)) {
-                        chosen = prim;
+                if (videoStickyLink != null) {
+                    LinkState sticky = links.get(videoStickyLink);
+                    if (isUsableH264Link(sticky) && linkAllowedOrFallbackLocked(CH_VIDEO, sticky.link)) {
+                        chosen = sticky;
                     }
                 }
-                if (chosen == null && videoStickyLink != null) {
-                    LinkState cand = links.get(videoStickyLink);
-                    if (isHealthyVideoLink(cand) && linkAllowedOrFallbackLocked(CH_VIDEO, cand.link)) {
-                        // 若指定了更健康的主链路候选但当前主链路暂不可用，优先保持已建立的参考链粘性
-                        chosen = cand;
+                if (chosen == null && preferredPrimary != null) {
+                    LinkState prim = links.get(preferredPrimary);
+                    if (isUsableH264Link(prim) && linkAllowedOrFallbackLocked(CH_VIDEO, prim.link)) {
+                        chosen = prim;
                     }
                 }
                 if (chosen != null) {
@@ -321,15 +323,13 @@ public class ChannelScheduler {
             }
             if (st == null) return false;
 
-            // 音频优先只针对“所选中的这条链路”，且只在音频已明显积压(>=8块)时暂停新视频帧
+            // 音频优先只针对“所选中的这条链路”，且只在音频已明显积压(>=8块)时暂停新视频 P 帧；IDR 始终放行以尽快恢复画面
             if (audioPriority && st.conn.getState() == BridgeConnection.STATE_ACTIVE
-                    && st.conn.pendingAudioForLink(st.link) >= 8) {
-                if (!isH264 || keyframe) {
-                    if (isH264) { videoNeedKeyframe = true; requestVideoKeyframeLocked(); }
-                    st.droppedVideo++;
-                    channels.get(CH_VIDEO).dropped++;
-                    return true;
-                }
+                    && st.conn.pendingAudioForLink(st.link) >= 8 && !keyframe) {
+                if (isH264) videoNeedKeyframe = true;
+                st.droppedVideo++;
+                channels.get(CH_VIDEO).dropped++;
+                return true;
             }
 
             double rtt = st.conn.currentRttMs();
@@ -338,13 +338,14 @@ public class ChannelScheduler {
             } else if (rtt > 700) {
                 st.latencyDropping = true;
             }
-            if (st.latencyDropping) {
-                if (isH264 && keyframe) {
-                    // 关键帧尽量保活，但已在滞回中则仍需等恢复
-                }
+            if (st.latencyDropping && !keyframe) {
                 st.droppedVideo++;
                 channels.get(CH_VIDEO).dropped++;
-                if (isH264) { videoNeedKeyframe = true; requestVideoKeyframeLocked(); }
+                if (isH264) {
+                    boolean first = !videoNeedKeyframe;
+                    videoNeedKeyframe = true;
+                    if (first) requestVideoKeyframeLocked();
+                }
                 return true;
             }
 
@@ -384,28 +385,36 @@ public class ChannelScheduler {
                 st.droppedVideo++;
                 if (cs != null) cs.dropped++;
                 if (isH264) {
+                    boolean first = !videoNeedKeyframe;
                     videoNeedKeyframe = true;
                     videoStickyLink = null;
+                    if (first) requestVideoKeyframeLocked();
                 }
             }
         }
         return true;
     }
 
-    private boolean isHealthyVideoLink(LinkState st) {
+    private boolean isUsableH264Link(LinkState st) {
         return st != null && st.conn.getState() == BridgeConnection.STATE_ACTIVE
-                && st.conn.pendingVideoForLink(st.link) < 4 && st.conn.currentRttMs() < 600;
+                && st.conn.pendingVideoForLink(st.link) < 16 && st.conn.currentRttMs() < 900;
     }
 
+    /** 合并并限频关键帧请求：500ms 内最多触发一次，且同一时刻最多只有一个请求线程在跑，杜绝线程风暴。 */
     private void requestVideoKeyframeLocked() {
         final VideoRouteListener l = videoRouteListener;
-        if (l != null) {
-            new Thread(new Runnable() {
-                @Override public void run() {
-                    try { l.onVideoRouteChanged(); } catch (Throwable ignore) { }
-                }
-            }, "h264-keyframe-req").start();
-        }
+        if (l == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastSchedulerKeyReqMs < 500) return;
+        if (!keyframeReqInFlight.compareAndSet(false, true)) return;
+        lastSchedulerKeyReqMs = now;
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try { l.onVideoRouteChanged(); } catch (Throwable ignore) { }
+                finally { keyframeReqInFlight.set(false); }
+            }
+        }, "h264-keyframe-req");
+        t.start();
     }
 
     public boolean sendMicAudio(byte[] pcm, long timestampUs) {

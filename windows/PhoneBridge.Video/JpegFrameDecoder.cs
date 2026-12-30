@@ -99,6 +99,23 @@ public static class JpegFrameDecoder
     /// <summary>
     /// BGRA32 变换：先顺时针旋转 rotation（0/90/180/270），再按显示方向做水平镜像（mirror）。
     /// </summary>
+    public static byte[] TransformBgra32(byte[] source, int width, int height, int rotation, bool mirror, out int outWidth, out int outHeight)
+    {
+        int rot = NormalizeRotation(rotation);
+        bool swap = rot == 90 || rot == 270;
+        int ow = swap ? height : width;
+        int oh = swap ? width : height;
+        outWidth = ow;
+        outHeight = oh;
+        byte[] dst = new byte[ow * oh * 4];
+        if (rot == 0 && !mirror)
+        {
+            Buffer.BlockCopy(source, 0, dst, 0, dst.Length);
+            return dst;
+        }
+        return TransformCore(source, dst, width, height, rot, mirror, ow, oh);
+    }
+
     public static byte[] TransformBgra32(ReadOnlySpan<byte> source, int width, int height, int rotation, bool mirror, out int outWidth, out int outHeight)
     {
         if (width <= 0) throw new ArgumentOutOfRangeException(nameof(width));
@@ -121,6 +138,11 @@ public static class JpegFrameDecoder
         }
 
         byte[] srcBytes = source.ToArray();
+        return TransformCore(srcBytes, dst, width, height, rot, mirror, outWidth, outHeight);
+    }
+
+    private static byte[] TransformCore(byte[] srcBytes, byte[] dst, int width, int height, int rot, bool mirror, int outWidth, int outHeight)
+    {
         int ow = outWidth, oh = outHeight;
         int srcStride = width * 4;
         // 预计算源像素行/列偏移并做行级并行：1080p 旋转/镜像由 ~25ms 降到 ~2ms，消除解码后二次瓶颈

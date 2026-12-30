@@ -4,7 +4,9 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.Image;
+import android.os.Build;
 import android.os.Bundle;
+import android.view.Surface;
 
 import com.dianxing.phonebridge.util.Log;
 
@@ -18,11 +20,12 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
- * MediaCodec H.264 硬件编码器（参考 scrcpy 编码思路，兼容 Android 6.0 / API 23+）：
- * - 输入 NV21 字节帧（Camera1 回调 / Camera2 YUV→NV21 直接复用，无需 Surface 权限）；
- * - 非阻塞入队（队列容量 2，满则丢帧），硬编耗时通常 <5ms/帧，720p/1080p 轻松跑满 30/60fps；
- * - Baseline 主码流（无 B 帧延迟），IDR 前自动补齐 SPS/PPS（Annex-B），新连接/丢包后可立即恢复解码；
- * - 失败时上层自动回退 MJPEG，保证任何老设备可用。
+ * MediaCodec H.264 硬件编码器（参考 scrcpy / Grafika 编码思路，兼容 Android 6.0 / API 23+）：
+ * - 两种输入模式：
+ *   1) Surface 零拷贝模式（startWithSurface）：相机画面直接进编码器输入 Surface，无 CPU YUV 拷贝（API 18+）；
+ *   2) ByteBuffer 模式（start）：NV21 帧以“批量 put”写入编码器（严禁逐字节 ByteBuffer.put，旧实现单帧上百万次 JNI 调用导致 3~4fps）。
+ * - 非阻塞入队（队列容量 2，满则丢帧且不额外复制数组），Baseline 无 B 帧，IDR 前补齐 SPS/PPS（Annex-B）。
+ * - Android 6.0（API 23）老编码器对 Flexible YUV 支持不稳，字节模式优先显式 NV12 再回退 I420/Flexible。
  */
 public class H264Encoder {
     private static final String TAG = "H264Encoder";
@@ -45,6 +48,8 @@ public class H264Encoder {
     }
 
     private MediaCodec codec;
+    private Surface inputSurface;
+    private boolean surfaceMode;
     private Thread thread;
     private volatile boolean running;
     private int width;
@@ -53,12 +58,15 @@ public class H264Encoder {
     private int colorFormat;
     private byte[] sps;
     private byte[] pps;
+    private byte[] uvScratch;
     private final ArrayBlockingQueue<Task> inputQ = new ArrayBlockingQueue<Task>(2);
     private final Map<Long, Long> ptsToWallUs = new HashMap<Long, Long>();
     private volatile long encodedFrames;
     private volatile long droppedInputs;
     private volatile long lastOutputMs;
+    private volatile long lastInputQueuedMs;
     private volatile long startedAtMs;
+    private volatile long lastKeyFrameReqMs;
     private volatile boolean errorNotified;
     private Listener listener;
 
@@ -74,22 +82,35 @@ public class H264Encoder {
         return running;
     }
 
+    public Surface getInputSurface() {
+        return inputSurface;
+    }
+
     public static int chooseBitrate(int width, int height, int fps) {
-        // 经验码率：720p30 ≈ 5Mbps，1080p30 ≈ 10Mbps，1080p60 ≈ 18Mbps（远低于 MJPEG 40-80Mbps）
         long pxPerSec = (long) width * height * Math.max(10, fps);
         int bps = (int) (pxPerSec * 0.20);
         return Math.max(1_500_000, Math.min(24_000_000, bps));
     }
 
-    /** 同步启动硬编编码器；成功返回 true，任何异常都会释放资源并返回 false（调用方回退 MJPEG）。 */
+    /** 字节缓冲输入模式启动（兼容老设备 / Camera1 回退路径）。 */
     public boolean start(int width, int height, int fps, int bitrateBps, Listener listener) {
+        return startInternal(width, height, fps, bitrateBps, listener, false);
+    }
+
+    /** Surface 零拷贝输入模式启动（必须先 startWithSurface 再 getInputSurface 交给相机会话）。 */
+    public boolean startWithSurface(int width, int height, int fps, int bitrateBps, Listener listener) {
+        return startInternal(width, height, fps, bitrateBps, listener, true);
+    }
+
+    private boolean startInternal(int width, int height, int fps, int bitrateBps, Listener listener, boolean useSurface) {
         stop();
         if (width <= 0 || height <= 0) return false;
-        // 编码宽高按 16 对齐会导致部分设备拉伸，这里直接用相机真实输出尺寸（MediaCodec 自行处理 stride）
         this.width = width;
         this.height = height;
         this.bitrateBps = bitrateBps > 0 ? bitrateBps : chooseBitrate(width, height, fps);
         this.listener = listener;
+        this.surfaceMode = useSurface;
+        this.uvScratch = new byte[(width * height) / 2];
         inputQ.clear();
         synchronized (ptsToWallUs) {
             ptsToWallUs.clear();
@@ -100,16 +121,31 @@ public class H264Encoder {
             c = MediaCodec.createEncoderByType(MIME);
             MediaCodecInfo info = c.getCodecInfo();
             MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(MIME);
-            colorFormat = chooseColorFormat(caps.colorFormats);
-
-            MediaFormat fmt = buildFormat(width, height, fps, this.bitrateBps, colorFormat, true);
-            try {
-                c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            } catch (Throwable firstErr) {
-                // 部分老编码器不接受显式 baseline/VBR 参数，退回最简参数重试
-                Log.w(TAG, "完整参数配置失败，尝试最简 H.264 参数: " + firstErr.getMessage());
-                fmt = buildFormat(width, height, fps, this.bitrateBps, colorFormat, false);
-                c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            if (useSurface) {
+                colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface;
+                MediaFormat fmt = buildFormat(width, height, fps, this.bitrateBps, colorFormat, true);
+                try {
+                    c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                } catch (Throwable firstErr) {
+                    Log.w(TAG, "Surface 完整参数配置失败，尝试最简参数: " + firstErr.getMessage());
+                    fmt = buildFormat(width, height, fps, this.bitrateBps, colorFormat, false);
+                    c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                }
+                // 必须在 configure 之后、start 之前调用 createInputSurface
+                inputSurface = c.createInputSurface();
+                if (inputSurface == null) {
+                    throw new IllegalStateException("createInputSurface 返回 null");
+                }
+            } else {
+                colorFormat = chooseByteColorFormat(caps.colorFormats);
+                MediaFormat fmt = buildFormat(width, height, fps, this.bitrateBps, colorFormat, true);
+                try {
+                    c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                } catch (Throwable firstErr) {
+                    Log.w(TAG, "完整参数配置失败，尝试最简 H.264 参数: " + firstErr.getMessage());
+                    fmt = buildFormat(width, height, fps, this.bitrateBps, colorFormat, false);
+                    c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                }
             }
             c.start();
             codec = c;
@@ -118,6 +154,8 @@ public class H264Encoder {
             droppedInputs = 0;
             startedAtMs = System.currentTimeMillis();
             lastOutputMs = startedAtMs;
+            lastInputQueuedMs = 0;
+            lastKeyFrameReqMs = 0;
             errorNotified = false;
             Thread t = new Thread(new Runnable() {
                 @Override
@@ -127,12 +165,16 @@ public class H264Encoder {
             }, "h264-encoder");
             thread = t;
             t.start();
-            Log.i(TAG, "H.264 硬编已启动: " + width + "x" + height + "@" + fps + " bitrate=" + this.bitrateBps
-                    + " colorFmt=0x" + Integer.toHexString(colorFormat));
+            Log.i(TAG, "H.264 硬编已启动(" + (useSurface ? "Surface零拷贝" : "ByteBuffer") + "): " + width + "x" + height + "@" + fps
+                    + " bitrate=" + this.bitrateBps + " colorFmt=0x" + Integer.toHexString(colorFormat));
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "H.264 硬编启动失败: " + t);
             running = false;
+            if (inputSurface != null) {
+                try { inputSurface.release(); } catch (Throwable ignore) { }
+                inputSurface = null;
+            }
             if (c != null) {
                 try { c.stop(); } catch (Throwable ignore) { }
                 try { c.release(); } catch (Throwable ignore) { }
@@ -146,7 +188,16 @@ public class H264Encoder {
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFmt);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        // GOP 2 秒：避免每秒一次大关键帧造成瞬时码率尖峰；丢帧/切链路时按需 requestKeyFrame 立即出 IDR
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        try {
+            // scrcpy 同款：超过 100ms 无新输入帧时编码器重发上一帧，防止静止画面/掉帧导致码流停更
+            fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+        } catch (Throwable ignore) { }
+        try {
+            // scrcpy max-fps-to-encoder（部分 API 23 编码器为内部键，失败安全忽略）
+            fmt.setFloat("max-fps-to-encoder", fps);
+        } catch (Throwable ignore) { }
         if (withExtra) {
             try {
                 fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
@@ -159,29 +210,34 @@ public class H264Encoder {
         return fmt;
     }
 
-    private static int chooseColorFormat(int[] supported) {
+    /** 字节缓冲模式优先显式 NV12（老 Android 6.0 编码器对 Flexible 支持不完整），再回退 I420 / Flexible。 */
+    private static int chooseByteColorFormat(int[] supported) {
+        int nv12 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
+        int i420 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
+        int flexible = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
         if (supported != null) {
-            int flexible = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
-            for (int f : supported) {
-                if (f == flexible) return flexible;
-            }
-            for (int f : supported) {
-                if (f == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) return f;
-            }
-            for (int f : supported) {
-                if (f == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) return f;
+            for (int f : supported) if (f == nv12) return nv12;
+            for (int f : supported) if (f == i420) return i420;
+            if (Build.VERSION.SDK_INT >= 24) {
+                for (int f : supported) if (f == flexible) return flexible;
             }
         }
-        return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
+        return nv12;
     }
 
-    /** 非阻塞投递一帧 NV21；编码器忙碌时直接丢弃并计数（绝不拖慢相机采集线程）。 */
+    /** 非阻塞投递一帧 NV21；队列满直接丢帧（先检查剩余容量再复制数组，避免白做 1.4MB memcpy）。 */
     public boolean offerNv21(byte[] nv21, long tsUs) {
-        if (!running || nv21 == null || nv21.length < width * height * 3 / 2) return false;
+        if (!running || surfaceMode || nv21 == null || nv21.length < width * height * 3 / 2) return false;
+        if (inputQ.remainingCapacity() == 0) {
+            droppedInputs++;
+            return false;
+        }
         byte[] copy = new byte[width * height * 3 / 2];
         System.arraycopy(nv21, 0, copy, 0, copy.length);
         boolean ok = inputQ.offer(new Task(copy, tsUs));
-        if (!ok) {
+        if (ok) {
+            lastInputQueuedMs = System.currentTimeMillis();
+        } else {
             droppedInputs++;
         }
         return ok;
@@ -190,6 +246,9 @@ public class H264Encoder {
     public void requestKeyFrame() {
         MediaCodec c = codec;
         if (!running || c == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastKeyFrameReqMs < 120) return;
+        lastKeyFrameReqMs = now;
         try {
             Bundle b = new Bundle();
             b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
@@ -203,16 +262,20 @@ public class H264Encoder {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         while (running) {
             try {
-                Task task = inputQ.poll(20, TimeUnit.MILLISECONDS);
+                if (surfaceMode) {
+                    int produced = drainOutput(info);
+                    if (produced == 0) Thread.sleep(2);
+                    continue;
+                }
+                Task task = inputQ.poll(10, TimeUnit.MILLISECONDS);
                 if (task != null) {
-                    feedInput(task, info);
+                    feedInput(task);
                 }
                 drainOutput(info);
                 long now = System.currentTimeMillis();
-                // 持续有帧输入却超过 2.5s 无任何编码输出 → 判定硬编卡死，置 running=false 并通知上层回退 MJPEG
-                if (now - startedAtMs > 2500L && now - lastOutputMs > 2500L
-                        && (task != null || !inputQ.isEmpty() || droppedInputs > 0)) {
-                    failFromLoop("H.264 编码器超过 2.5s 无输出");
+                if (now - startedAtMs > 4000L && now - lastOutputMs > 3500L
+                        && lastInputQueuedMs > lastOutputMs && now - lastInputQueuedMs < 2000L) {
+                    failFromLoop("H.264 编码器超过 3.5s 无输出");
                     break;
                 }
             } catch (Throwable t) {
@@ -229,37 +292,39 @@ public class H264Encoder {
         running = false;
         if (errorNotified) return;
         errorNotified = true;
-        Log.e(TAG, "H.264 编码器失效，通知上层回退 MJPEG: " + message);
+        Log.e(TAG, "H.264 编码器失效，通知上层回退: " + message);
         Listener l = listener;
         if (l != null) {
             try { l.onError(message); } catch (Throwable ignore) { }
         }
     }
 
-    private void feedInput(Task task, MediaCodec.BufferInfo info) {
+    private void feedInput(Task task) {
         MediaCodec c = codec;
         if (c == null) return;
-        int inIdx = c.dequeueInputBuffer(10000);
+        int inIdx = c.dequeueInputBuffer(8000);
         if (inIdx < 0) {
             droppedInputs++;
             return;
         }
         boolean queued = false;
         try {
-            boolean viaImage = fillInputImage(c, inIdx, task.nv21);
-            if (!viaImage) {
-                fillInputBuffer(c, inIdx, task.nv21);
+            boolean filled = fillInputBuffer(c, inIdx, task.nv21);
+            if (!filled) {
+                filled = fillInputImage(c, inIdx, task.nv21);
             }
-            long pts = task.tsUs; // 微秒级单调时间戳，不做取模回绕，保证 PTS 严格单调递增
-            synchronized (ptsToWallUs) {
-                if (ptsToWallUs.size() > 64) {
-                    Iterator<Long> it = ptsToWallUs.keySet().iterator();
-                    if (it.hasNext()) { it.next(); it.remove(); }
+            if (filled) {
+                long pts = task.tsUs;
+                synchronized (ptsToWallUs) {
+                    if (ptsToWallUs.size() > 64) {
+                        Iterator<Long> it = ptsToWallUs.keySet().iterator();
+                        if (it.hasNext()) { it.next(); it.remove(); }
+                    }
+                    ptsToWallUs.put(pts, task.tsUs);
                 }
-                ptsToWallUs.put(pts, task.tsUs);
+                c.queueInputBuffer(inIdx, 0, width * height * 3 / 2, pts, 0);
+                queued = true;
             }
-            c.queueInputBuffer(inIdx, 0, width * height * 3 / 2, pts, 0);
-            queued = true;
         } catch (Throwable t) {
             Log.w(TAG, "投递输入帧失败: " + t.getMessage());
         }
@@ -269,7 +334,47 @@ public class H264Encoder {
         }
     }
 
-    /** 通过 getInputImage（API 21+）按精确 rowStride/pixelStride 写入 I420/YUV420 平面，最稳无 stride 错位。 */
+    static byte[] convertUvPayload(byte[] nv21, int width, int height, boolean nv12, byte[] out) {
+        int ySize = width * height;
+        int uvW = width / 2;
+        int uvH = height / 2;
+        int uvLen = uvW * uvH * 2;
+        if (out == null || out.length < uvLen) out = new byte[uvLen];
+        if (nv12) {
+            System.arraycopy(nv21, ySize, out, 0, uvLen);
+            for (int i = 0; i < uvLen; i += 2) {
+                byte t = out[i];
+                out[i] = out[i + 1];
+                out[i + 1] = t;
+            }
+        } else {
+            for (int r = 0; r < uvH; r++) {
+                int src = ySize + r * width;
+                int dstU = r * uvW;
+                int dstV = uvW * uvH + r * uvW;
+                for (int c = 0; c < uvW; c++) {
+                    out[dstU + c] = nv21[src + c * 2 + 1]; // U
+                    out[dstV + c] = nv21[src + c * 2];     // V
+                }
+            }
+        }
+        return out;
+    }
+
+    private boolean fillInputBuffer(MediaCodec c, int inIdx, byte[] nv21) {
+        ByteBuffer buf = c.getInputBuffer(inIdx);
+        if (buf == null) return false;
+        buf.clear();
+        int need = width * height * 3 / 2;
+        if (buf.capacity() < need || buf.remaining() < need) return false;
+        boolean nv12 = colorFormat != MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
+        buf.put(nv21, 0, width * height);
+        byte[] uv = convertUvPayload(nv21, width, height, nv12, uvScratch);
+        buf.put(uv, 0, (width * height) / 2);
+        buf.position(need);
+        return true;
+    }
+
     private boolean fillInputImage(MediaCodec c, int inIdx, byte[] nv21) {
         Image img = null;
         try {
@@ -278,103 +383,89 @@ public class H264Encoder {
             int w = width;
             int h = height;
             int ySize = w * h;
+            int uvW = w / 2;
+            int uvH = h / 2;
             Image.Plane[] planes = img.getPlanes();
             if (planes == null || planes.length < 3) return false;
 
-            // Y 平面
             Image.Plane yP = planes[0];
             ByteBuffer yb = yP.getBuffer();
             int yRow = yP.getRowStride();
-            int yPix = yP.getPixelStride();
+            int yPix = Math.max(1, yP.getPixelStride());
             int yLimit = Math.min(yb.limit(), yb.capacity());
-            for (int r = 0; r < h; r++) {
-                int srcRow = r * w;
-                int dstBase = r * yRow;
-                if (dstBase + (w - 1) * Math.max(1, yPix) >= yLimit) return false;
-                if (yPix == 1) {
-                    for (int cx = 0; cx < w; cx++) yb.put(dstBase + cx, nv21[srcRow + cx]);
-                } else {
-                    for (int cx = 0; cx < w; cx++) yb.put(dstBase + cx * yPix, nv21[srcRow + cx]);
+            if (yPix == 1) {
+                for (int r = 0; r < h; r++) {
+                    int dstBase = r * yRow;
+                    if (dstBase + w > yLimit) return false;
+                    yb.position(dstBase);
+                    yb.put(nv21, r * w, w);
+                }
+            } else {
+                byte[] yLine = new byte[yRow];
+                for (int r = 0; r < h; r++) {
+                    for (int cx = 0; cx < w; cx++) yLine[cx * yPix] = nv21[r * w + cx];
+                    int dstBase = r * yRow;
+                    int span = (w - 1) * yPix + 1;
+                    if (dstBase + span > yLimit) return false;
+                    yb.position(dstBase);
+                    yb.put(yLine, 0, span);
                 }
             }
 
-            // UV 平面：NV21 中 V 在偶数位、U 在奇数位（先做整平面越界预检，任一越界则回退紧凑字节写入）
-            if (!canWritePlane(planes[1], w, h) || !canWritePlane(planes[2], w, h)) return false;
-            writePlaneU(planes[1], nv21, ySize, w, h);
-            writePlaneV(planes[2], nv21, ySize, w, h);
+            if (planes[1].getPixelStride() == 2 && planes[2].getPixelStride() == 2
+                    && planes[1].getRowStride() == planes[2].getRowStride()) {
+                ByteBuffer ub = planes[1].getBuffer();
+                int uRow = planes[1].getRowStride();
+                int uLimit = Math.min(ub.limit(), ub.capacity());
+                byte[] inter = new byte[uRow];
+                for (int r = 0; r < uvH; r++) {
+                    int srcBase = ySize + r * w;
+                    for (int cx = 0; cx < uvW; cx++) {
+                        inter[cx * 2] = nv21[srcBase + cx * 2 + 1];
+                        inter[cx * 2 + 1] = nv21[srcBase + cx * 2];
+                    }
+                    int dstBase = r * uRow;
+                    int span = uvW * 2;
+                    if (dstBase + span > uLimit) return false;
+                    ub.position(dstBase);
+                    ub.put(inter, 0, span);
+                }
+                return true;
+            }
+
+            if (!writeSinglePlaneBulk(planes[1], nv21, ySize, uvW, uvH, true)) return false;
+            if (!writeSinglePlaneBulk(planes[2], nv21, ySize, uvW, uvH, false)) return false;
             return true;
         } catch (Throwable t) {
             return false;
-        } finally {
-            // 注意：MediaCodec.getInputImage 返回的 Image 由 codec 拥有，调用方不能 close！
         }
     }
 
-    private static boolean canWritePlane(Image.Plane p, int w, int h) {
+    private static boolean writeSinglePlaneBulk(Image.Plane p, byte[] nv21, int ySize, int uvW, int uvH, boolean isU) {
         ByteBuffer b = p.getBuffer();
+        int row = p.getRowStride();
+        int pix = Math.max(1, p.getPixelStride());
         int limit = Math.min(b.limit(), b.capacity());
-        int maxIdx = (h / 2 - 1) * p.getRowStride() + (w / 2 - 1) * Math.max(1, p.getPixelStride());
-        return maxIdx >= 0 && maxIdx < limit;
-    }
-
-    private static void writePlaneU(Image.Plane p, byte[] nv21, int ySize, int w, int h) {
-        ByteBuffer b = p.getBuffer();
-        int row = p.getRowStride();
-        int pix = p.getPixelStride();
-        int uvH = h / 2;
-        int uvW = w / 2;
+        int span = (uvW - 1) * pix + 1;
+        byte[] line = new byte[row];
         for (int r = 0; r < uvH; r++) {
-            int dstBase = r * row;
-            int srcBase = ySize + r * w;
+            int srcBase = ySize + r * uvW * 2;
             for (int cx = 0; cx < uvW; cx++) {
-                b.put(dstBase + cx * pix, nv21[srcBase + cx * 2 + 1]); // U
+                byte v = isU ? nv21[srcBase + cx * 2 + 1] : nv21[srcBase + cx * 2];
+                line[cx * pix] = v;
             }
-        }
-    }
-
-    private static void writePlaneV(Image.Plane p, byte[] nv21, int ySize, int w, int h) {
-        ByteBuffer b = p.getBuffer();
-        int row = p.getRowStride();
-        int pix = p.getPixelStride();
-        int uvH = h / 2;
-        int uvW = w / 2;
-        for (int r = 0; r < uvH; r++) {
             int dstBase = r * row;
-            int srcBase = ySize + r * w;
-            for (int cx = 0; cx < uvW; cx++) {
-                b.put(dstBase + cx * pix, nv21[srcBase + cx * 2]); // V
-            }
+            if (dstBase + span > limit) return false;
+            b.position(dstBase);
+            b.put(line, 0, span);
         }
+        return true;
     }
 
-    private void fillInputBuffer(MediaCodec c, int inIdx, byte[] nv21) {
-        ByteBuffer buf = c.getInputBuffer(inIdx);
-        if (buf == null) {
-            throw new IllegalStateException("getInputBuffer 返回 null");
-        }
-        buf.clear();
-        int w = width;
-        int h = height;
-        int ySize = w * h;
-        buf.put(nv21, 0, ySize);
-        int uvH = h / 2;
-        int uvW = w / 2;
-        if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
-            // NV12：Y 后 UV 交错
-            for (int i = 0; i < uvW * uvH; i++) {
-                buf.put(nv21[ySize + i * 2 + 1]); // U
-                buf.put(nv21[ySize + i * 2]);     // V
-            }
-        } else {
-            // I420：Y, U, V 三平面
-            for (int i = 0; i < uvW * uvH; i++) buf.put(nv21[ySize + i * 2 + 1]);
-            for (int i = 0; i < uvW * uvH; i++) buf.put(nv21[ySize + i * 2]);
-        }
-    }
-
-    private void drainOutput(MediaCodec.BufferInfo info) {
+    private int drainOutput(MediaCodec.BufferInfo info) {
         MediaCodec c = codec;
-        if (c == null) return;
+        if (c == null) return 0;
+        int produced = 0;
         for (;;) {
             int outIdx = c.dequeueOutputBuffer(info, 0);
             if (outIdx < 0) break;
@@ -393,6 +484,7 @@ public class H264Encoder {
                             parseSpsPps(annexB);
                         } else {
                             emitFrame(annexB, info.presentationTimeUs, (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0);
+                            produced++;
                         }
                     }
                 }
@@ -400,13 +492,13 @@ public class H264Encoder {
                 try { c.releaseOutputBuffer(outIdx, false); } catch (Throwable ignore) { }
             }
         }
+        return produced;
     }
 
     private void emitFrame(byte[] frame, long ptsUs, boolean flagKey) {
         lastOutputMs = System.currentTimeMillis();
         boolean idr = flagKey || containsNalType(frame, 5);
         if (idr && sps == null) {
-            // 编码器有时不单独发 BUFFER_FLAG_CODEC_CONFIG，而是把 SPS/PPS 内联在 IDR 帧里
             parseSpsPps(frame);
         }
         byte[] outData = frame;
@@ -420,7 +512,6 @@ public class H264Encoder {
             System.arraycopy(hdr, 0, outData, 0, hdr.length);
             System.arraycopy(frame, 0, outData, hdr.length, frame.length);
         } else if (!idr && sps != null && pps != null && containsNalType(frame, 7) && !containsNalType(frame, 5)) {
-            // 非 IDR 的纯参数包不需要单独发给 PC（降低杂包）
             return;
         }
         long tsUs = taskWallTimestamp(ptsUs);
@@ -432,10 +523,12 @@ public class H264Encoder {
     }
 
     private long taskWallTimestamp(long ptsUs) {
+        if (surfaceMode) {
+            return System.currentTimeMillis() * 1000L;
+        }
         synchronized (ptsToWallUs) {
             Long ts = ptsToWallUs.remove(ptsUs);
             if (ts != null) return ts;
-            // PTS 经过编码器可能被微调：找最接近的未匹配输入时间戳
             Long bestKey = null;
             long bestDiff = Long.MAX_VALUE;
             for (Map.Entry<Long, Long> e : ptsToWallUs.entrySet()) {
@@ -450,7 +543,6 @@ public class H264Encoder {
         return System.currentTimeMillis() * 1000L;
     }
 
-    /** 若编码器输出为 AVCC（4 字节长度前缀 NAL）则转换为 Annex-B 起始码格式；已是 Annex-B 则原样返回。 */
     static byte[] ensureAnnexB(byte[] data) {
         if (data == null || data.length < 4) return data;
         if (data[0] == 0 && data[1] == 0 && (data[2] == 1 || (data[2] == 0 && data[3] == 1))) {
@@ -463,7 +555,6 @@ public class H264Encoder {
             int nalLen = ((data[pos] & 0xFF) << 24) | ((data[pos + 1] & 0xFF) << 16)
                     | ((data[pos + 2] & 0xFF) << 8) | (data[pos + 3] & 0xFF);
             if (nalLen <= 0 || pos + 4 + nalLen > data.length) {
-                // 不是合法的 4 字节长度前缀格式，原样返回避免破坏数据
                 return data;
             }
             out.write(0); out.write(0); out.write(0); out.write(1);
@@ -482,7 +573,6 @@ public class H264Encoder {
         buf[off + 3] = 1;
     }
 
-    /** 解析 Annex-B 流中的所有 NAL 单元边界（兼容 00 00 01 与 00 00 00 01）。 */
     private static List<int[]> nalRanges(byte[] data) {
         List<int[]> out = new ArrayList<int[]>();
         int i = 0;
@@ -535,18 +625,24 @@ public class H264Encoder {
         inputQ.clear();
         if (t != null && t != Thread.currentThread()) {
             t.interrupt();
-            try { t.join(800); } catch (InterruptedException ignore) { Thread.currentThread().interrupt(); }
+            try { t.join(600); } catch (InterruptedException ignore) { Thread.currentThread().interrupt(); }
         } else if (t != null) {
             t.interrupt();
         }
         MediaCodec c = codec;
         codec = null;
+        Surface sf = inputSurface;
+        inputSurface = null;
+        if (sf != null) {
+            try { sf.release(); } catch (Throwable ignore) { }
+        }
         if (c != null) {
             try { c.stop(); } catch (Throwable ignore) { }
             try { c.release(); } catch (Throwable ignore) { }
         }
         sps = null;
         pps = null;
+        uvScratch = null;
         listener = null;
         synchronized (ptsToWallUs) {
             ptsToWallUs.clear();

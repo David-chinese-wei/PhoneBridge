@@ -186,6 +186,18 @@ public sealed class KeyboardEngine : IDisposable
         if (_mode == ModeWindowsSendInput)
         {
             // 把换行符转成标准 VK_RETURN 按键，其他字符按 UTF-16 code unit 用 KEYEVENTF_UNICODE 发送
+            // 借鉴开源远程输入方案：临时解绑前台窗口的输入法上下文（ImmAssociateContext），
+            // 防止 Windows 中文输入法在中文模式时拦截/改写 KEYEVENTF_UNICODE 注入的中文，结束后原样恢复。
+            IntPtr hImeCtx = IntPtr.Zero;
+            IntPtr hwndFg = IntPtr.Zero;
+            try
+            {
+                hwndFg = GetForegroundWindow();
+                if (hwndFg != IntPtr.Zero) hImeCtx = ImmAssociateContext(hwndFg, IntPtr.Zero);
+            }
+            catch { }
+            try
+            {
             var batch = new List<WIN_INPUT>();
             foreach (char c in text)
             {
@@ -207,6 +219,11 @@ public sealed class KeyboardEngine : IDisposable
                 }
             }
             FlushWinInputs(batch);
+            }
+            finally
+            {
+                try { if (hwndFg != IntPtr.Zero && hImeCtx != IntPtr.Zero) ImmAssociateContext(hwndFg, hImeCtx); } catch { }
+            }
         }
         else if (_linux != null)
         {
@@ -221,7 +238,16 @@ public sealed class KeyboardEngine : IDisposable
         uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf<WIN_INPUT>());
         if (sent != arr.Length)
         {
-            TryLog($"SendInput 部分失败：{sent}/{arr.Length}，Win32={Marshal.GetLastWin32Error()}");
+            // 首次部分失败时隔 5ms 补发未送达部分（部分目标进程 UI 线程短暂阻塞导致）
+            int remain = arr.Length - (int)sent;
+            Thread.Sleep(5);
+            var tail = new WIN_INPUT[remain];
+            Array.Copy(arr, (int)sent, tail, 0, remain);
+            uint sent2 = SendInput((uint)tail.Length, tail, Marshal.SizeOf<WIN_INPUT>());
+            if (sent2 != tail.Length)
+            {
+                TryLog($"SendInput 部分失败：{sent + sent2}/{arr.Length}，Win32={Marshal.GetLastWin32Error()}");
+            }
         }
     }
 
@@ -301,4 +327,10 @@ public sealed class KeyboardEngine : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, [In] WIN_INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("imm32.dll")]
+    private static extern IntPtr ImmAssociateContext(IntPtr hWnd, IntPtr hImc);
 }

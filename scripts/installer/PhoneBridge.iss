@@ -3,7 +3,7 @@
 ; 安装内容来自 dist\PhoneBridge-win-x64（dotnet publish 自包含产物）。
 
 #define AppName "PhoneBridge"
-#define AppVersion "1.2.4"
+#define AppVersion "1.2.8"
 #define AppPublisher "点星科技 (Dianxing Tech)"
 #define AppExe "PhoneBridge.exe"
 #define SourceDir "..\..\dist\PhoneBridge-win-x64"

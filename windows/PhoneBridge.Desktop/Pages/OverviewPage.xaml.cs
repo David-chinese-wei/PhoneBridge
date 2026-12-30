@@ -361,6 +361,15 @@ public partial class OverviewPage : UserControl
                 ConnDeviceValue.ToolTip = _engine.RemoteDeviceName;
                 ConnSessionValue.Text = _engine.SessionShortId;
                 ConnModeValue.Text = _engine.ConnectionMode;
+                ConnModeValue.ToolTip = _engine.ConnectionLinksTooltip();
+                UpdateLinkBadge(LinkBadgeWifi, LinkBadgeWifiText, _engine.GetConnectionLinkStatuses(), LinkKinds.Wifi);
+                UpdateLinkBadge(LinkBadgeUsb, LinkBadgeUsbText, _engine.GetConnectionLinkStatuses(), LinkKinds.Usb);
+                UpdateLinkBadge(LinkBadgeBt, LinkBadgeBtText, _engine.GetConnectionLinkStatuses(), LinkKinds.Bt);
+                var allLinks = _engine.GetConnectionLinkStatuses();
+                int onlineCount = allLinks.Count(l => l.Active);
+                string primaryName = allLinks.FirstOrDefault(l => l.IsPrimary)?.ShortName ?? "—";
+                ConnLinksDetailText.Text = $"在线链路 {onlineCount}/3 · 主链路 {primaryName}（绿框为在线）";
+                ConnLinksDetailText.ToolTip = _engine.ConnectionLinksTooltip();
                 ConnRttValue.Text = $"{metrics?.RttMs ?? 0:0.0} ms";
                 ConnUptimeValue.Text = _engine.ConnectedAt.HasValue ? FormatDuration(DateTimeOffset.Now - _engine.ConnectedAt.Value) : "—";
                 StatsMessage? remote = metrics?.RemoteStats;
@@ -374,6 +383,12 @@ public partial class OverviewPage : UserControl
                 ConnDeviceValue.ToolTip = null;
                 ConnSessionValue.Text = "—";
                 ConnModeValue.Text = "—";
+                ConnModeValue.ToolTip = null;
+                UpdateLinkBadge(LinkBadgeWifi, LinkBadgeWifiText, null, LinkKinds.Wifi);
+                UpdateLinkBadge(LinkBadgeUsb, LinkBadgeUsbText, null, LinkKinds.Usb);
+                UpdateLinkBadge(LinkBadgeBt, LinkBadgeBtText, null, LinkKinds.Bt);
+                ConnLinksDetailText.Text = "未连接（Wi-Fi / USB / 蓝牙 均可接入）";
+                ConnLinksDetailText.ToolTip = null;
                 ConnRttValue.Text = "—";
                 ConnUptimeValue.Text = "—";
                 ConnRemoteStatsValue.Text = "未连接";
@@ -468,6 +483,19 @@ public partial class OverviewPage : UserControl
     // ------------------------------------------------------------------
     // 性能条（500ms）
     // ------------------------------------------------------------------
+
+    private void UpdateLinkBadge(Border box, TextBlock label, IReadOnlyList<ConnectionLinkStatus>? statuses, string kind)
+    {
+        ConnectionLinkStatus? st = statuses?.FirstOrDefault(x => x.Link == kind);
+        bool active = st?.Active == true;
+        bool primary = st?.IsPrimary == true;
+        box.Background = (Brush)FindResource(active ? "PillConnectedBgBrush" : "InsetBrush");
+        box.BorderBrush = active ? (Brush)FindResource("SuccessBrush") : (Brush)FindResource("BorderBrush");
+        label.Foreground = active ? (Brush)FindResource("SuccessBrush") : (Brush)FindResource("TextMutedBrush");
+        label.FontWeight = primary || active ? FontWeights.SemiBold : FontWeights.Normal;
+        string name = st?.ShortName ?? (kind == LinkKinds.Usb ? "USB" : kind == LinkKinds.Bt ? "蓝牙" : "Wi-Fi");
+        label.Text = active ? (primary ? name + "（主）" : name + " ●") : name;
+    }
 
     private void RefreshPerformance()
     {

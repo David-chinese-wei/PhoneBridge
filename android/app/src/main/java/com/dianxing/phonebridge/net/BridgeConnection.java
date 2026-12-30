@@ -56,7 +56,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.7";
+        public String appVersion = "1.2.8";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -445,7 +445,7 @@ public class BridgeConnection {
             sock.connect(new InetSocketAddress(h, p), 5000);
             sock.setTcpNoDelay(true);
             sock.setSoTimeout(0);
-            try { sock.setSendBufferSize(2 * 1024 * 1024); sock.setReceiveBufferSize(2 * 1024 * 1024); } catch (Throwable ignore) { }
+            try { sock.setSendBufferSize(256 * 1024); sock.setReceiveBufferSize(2 * 1024 * 1024); } catch (Throwable ignore) { }
             synchronized (lock) {
                 if (!running) {
                     closeQuietly(sock);
@@ -529,7 +529,8 @@ public class BridgeConnection {
             try {
                 sock.setTcpNoDelay(true);
                 sock.setSoTimeout(0);
-                sock.setSendBufferSize(2 * 1024 * 1024);
+                // 发送缓冲限 256KB（参考 scrcpy 背压思路：避免内核悄悄缓存数秒视频造成延迟越滚越大）
+                sock.setSendBufferSize(256 * 1024);
                 sock.setReceiveBufferSize(2 * 1024 * 1024);
             } catch (IOException ignore) {
                 // 忽略设置失败
@@ -802,8 +803,7 @@ public class BridgeConnection {
             return false;
         }
         Frame f = new Frame(Protocol.TYPE_VIDEO_FRAME, Protocol.CH_VIDEO, Protocol.FLAG_KEYFRAME, timestampUs, jpeg);
-        s.enqueueMedia(Protocol.CH_VIDEO, f, s.videoQ, VIDEO_QUEUE_CAP);
-        return true;
+        return s.enqueueMedia(Protocol.CH_VIDEO, f, s.videoQ, VIDEO_QUEUE_CAP);
     }
 
     /** 发送麦克风 PCM16LE 块；队列上限 6 块，满则丢最旧并计入 droppedAudio。 */
@@ -828,8 +828,7 @@ public class BridgeConnection {
         }
         Session s = resolveSessionForLink(linkKind);
         if (s == null || !s.handshakeDone || s.aborted || s.closing) return false;
-        s.enqueueMedia(Protocol.CH_VIDEO, f, s.videoQ, VIDEO_QUEUE_CAP);
-        return true;
+        return s.enqueueMedia(Protocol.CH_VIDEO, f, s.videoQ, VIDEO_QUEUE_CAP);
     }
 
     private Session resolveSessionForLink(String linkKind) {
@@ -1141,14 +1140,35 @@ public class BridgeConnection {
             enqueueControl(new Frame(type, Protocol.CH_CONTROL, Protocol.FLAG_JSON, 0, Messages.toBytes(json)));
         }
 
-        void enqueueMedia(int ch, Frame f, ArrayDeque<Frame> q, int cap) {
+        boolean enqueueMedia(int ch, Frame f, ArrayDeque<Frame> q, int cap) {
             synchronized (qLock) {
                 if (aborted || closing || !handshakeDone) {
-                    return;
+                    return false;
                 }
                 f.seq = seq[ch] & 0xFFFFFFFFL;
                 seq[ch] = (seq[ch] + 1) & 0xFFFFFFFFL;
-                while (q.size() >= cap) {
+                boolean isH264 = ch == Protocol.CH_VIDEO && (f.flags & Protocol.FLAG_VIDEO_H264) != 0;
+                if (isH264) {
+                    // H.264 参考链保护：队列满绝不偷偷挤掉队里的参考帧。
+                    // 新 IDR 到来时直接清空旧队列（旧 P 帧已无意义，新 IDR 自包含可独立解码）；
+                    // 普通 P 帧在队列满时直接丢弃本帧并返回 false，让调度器标记等待下一 IDR。
+                    boolean isKey = (f.flags & Protocol.FLAG_KEYFRAME) != 0;
+                    if (q.size() >= cap) {
+                        if (isKey) {
+                            droppedVideo += q.size();
+                            q.clear();
+                        } else {
+                            droppedVideo++;
+                            return false;
+                        }
+                    }
+                    q.addLast(f);
+                    qLock.notifyAll();
+                    return true;
+                }
+                // MJPEG 帧间独立：队列最多保留 2 帧（最新优先，类似 ScreenStream conflated 队列），绝不让过期 JPEG 排队
+                int effCap = Math.min(cap, 2);
+                while (q.size() >= effCap) {
                     q.pollFirst();
                     if (ch == Protocol.CH_VIDEO) {
                         droppedVideo++;
@@ -1158,6 +1178,7 @@ public class BridgeConnection {
                 }
                 q.addLast(f);
                 qLock.notifyAll();
+                return true;
             }
         }
 

@@ -629,14 +629,36 @@
             android:orientation="vertical"
             android:padding="7dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-medium"
-                android:text="连接电脑"
-                android:textColor="@color/pb_text"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="连接电脑"
+                    android:textColor="@color/pb_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnModeListenRole"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_option"
+                    android:gravity="center"
+                    android:paddingLeft="8dp"
+                    android:paddingTop="3dp"
+                    android:paddingRight="8dp"
+                    android:paddingBottom="3dp"
+                    android:text="监听"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="10sp" />
+            </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -813,6 +835,61 @@
                     android:lineSpacingExtra="1dp"
                     android:text="USB 连接说明（adb reverse）\n1. 数据线连接手机与电脑并开启“USB 调试”\n2. 电脑端 PhoneBridge 自动执行 adb reverse tcp:47811 tcp:47811\n3. 点击下方按钮连接 127.0.0.1:47811"
                     android:textColor="@color/pb_muted"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <!-- 蓝牙链路面板（不再复用监听容器，切换时只在本 App 内完成） -->
+            <LinearLayout
+                android:id="@+id/boxBt"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/btnBtEnable"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_option"
+                    android:gravity="center"
+                    android:padding="6dp"
+                    android:text="蓝牙链路：未启用"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnBtPick"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_input"
+                    android:gravity="center"
+                    android:padding="6dp"
+                    android:text="选择已配对的电脑蓝牙"
+                    android:textColor="@color/pb_text"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/tvBtHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:lineSpacingExtra="1dp"
+                    android:text="开启蓝牙链路后，点「连接」会与当前主连接并行建立。"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/btnBtPair"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="2dp"
+                    android:paddingTop="2dp"
+                    android:text="去系统设置配对新设备 ›"
+                    android:textColor="@color/pb_lime"
                     android:textSize="10sp" />
             </LinearLayout>
 

@@ -38,7 +38,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.7";
+    public static final String APP_VERSION = "1.2.8";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;

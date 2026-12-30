@@ -163,7 +163,62 @@ public sealed class BridgeEngine : IDisposable
     public ChannelScheduler Scheduler => _scheduler;
     public bool ServerListening => _server?.IsRunning == true;
     public string ServerErrorText { get; private set; } = string.Empty;
-    public string ConnectionMode => IsConnected ? _connectionMode : string.Empty;
+    public string ConnectionMode
+    {
+        get
+        {
+            if (!IsConnected) return string.Empty;
+            var names = new List<string>();
+            foreach (var st in GetConnectionLinkStatuses())
+            {
+                if (!st.Active) continue;
+                if (!names.Contains(st.ShortName)) names.Add(st.ShortName);
+            }
+            return names.Count > 0 ? string.Join(" + ", names) : _connectionMode;
+        }
+    }
+
+    /// <summary>三路物理链路（Wi-Fi / USB / 蓝牙）各自的在线状态，供电脑端同时展示多种连接方式而非只显示一种。</summary>
+    public IReadOnlyList<ConnectionLinkStatus> GetConnectionLinkStatuses()
+    {
+        Session? primary = _session;
+        bool primaryAlive = primary != null && !primary.IsClosed;
+        string primaryLink = primaryAlive && primary != null ? LinkKinds.Normalize(primary.Link) : string.Empty;
+        var snaps = _scheduler.GetLinkSnapshots();
+        var result = new List<ConnectionLinkStatus>(3);
+        foreach (string kind in LinkKinds.All)
+        {
+            string shortName = kind switch
+            {
+                LinkKinds.Usb => "USB",
+                LinkKinds.Bt => "蓝牙",
+                _ => "Wi-Fi",
+            };
+            var activeSnaps = snaps.Where(s => LinkKinds.Normalize(s.Link) == kind && s.Active).ToList();
+            bool active = activeSnaps.Count > 0;
+            if (!active && primaryAlive && LinkKinds.Normalize(primaryLink) == kind && GetActiveSessions().Count == 0)
+            {
+                // 兜底：调度器尚未注册但主会话已在线
+                active = true;
+            }
+            double rtt = activeSnaps.Count > 0 ? activeSnaps.Max(s => s.RttMs) : (primary != null && active && primaryLink == kind ? primary.RttMs : 0);
+            string ep = activeSnaps.FirstOrDefault()?.RemoteEndPoint ?? string.Empty;
+            result.Add(new ConnectionLinkStatus(kind, shortName, active, primaryAlive && primaryLink == kind, rtt, ep));
+        }
+        return result;
+    }
+
+    public string ConnectionLinksTooltip()
+    {
+        var lines = new List<string>();
+        foreach (var st in GetConnectionLinkStatuses())
+        {
+            string state = st.Active ? (st.IsPrimary ? "在线（主链路）" : "在线") : "未连接";
+            string extra = st.Active && st.RttMs > 0 ? $" · RTT {st.RttMs:0.0} ms" : string.Empty;
+            lines.Add($"{st.ShortName}：{state}{extra}");
+        }
+        return string.Join("\n", lines);
+    }
     public string RemoteDeviceName => _session?.RemoteName ?? string.Empty;
     public string SessionShortId => _session?.SessionShortId ?? string.Empty;
     public DateTimeOffset? ConnectedAt => _session?.ConnectedAt;
@@ -1957,7 +2012,9 @@ public sealed class BridgeEngine : IDisposable
             long now = Environment.TickCount64;
             Session? src = _videoSourceSession;
             bool sourceAlive = src != null && !src.IsClosed && now - _lastSourceVideoTickMs <= 1200;
-            if (src == null || src.IsClosed || !sourceAlive || ReferenceEquals(src, session) || ReferenceEquals(session, _session))
+            // 只认“当前活跃视频承载会话”：另一链路偶发插帧绝不抢占，只有当前来源断流>1.2s或关闭才切换，
+            // 否则多链路下两个 TCP 会话交替到达会不停清空队列并 flush H.264 解码器，导致画面卡死/掉到几帧。
+            if (src == null || src.IsClosed || !sourceAlive || ReferenceEquals(src, session))
             {
                 if (src != null && !ReferenceEquals(src, session))
                 {
@@ -2409,13 +2466,18 @@ public sealed class BridgeEngine : IDisposable
                 if (hasSps)
                 {
                     // 纯参数集包：喂给解码器初始化参数即可，不计入失败/不出图统计
-                    H264FrameDecoder.TryDecodeToDisplay(packet.Data, rotation, mirror, out _, out _);
+                    H264FrameDecoder.TryDecodeToDisplay(packet.Data, rotation, mirror, out _, out _, out _);
                 }
                 RequestVideoKeyFrameThrottled(now);
                 return;
             }
 
-            bool decodedOk = H264FrameDecoder.TryDecodeToDisplay(packet.Data, rotation, mirror, out decoded, out h264Err);
+            bool decodedOk = H264FrameDecoder.TryDecodeToDisplay(packet.Data, rotation, mirror, out decoded, out h264Err, out bool bufferedOnly);
+            if (bufferedOnly)
+            {
+                // 解码器内部正常缓冲/参考帧重组尚未产出，不算解码失败，不请求关键帧也不 flush
+                return;
+            }
             if (!decodedOk)
             {
                 _h264NoOutputStreak++;
@@ -2603,4 +2665,7 @@ public sealed class BridgeEngine : IDisposable
             AppLog.Warn($"DevicesChanged 订阅者异常: {ex.Message}");
         }
     }
+
 }
+
+public sealed record ConnectionLinkStatus(string Link, string ShortName, bool Active, bool IsPrimary, double RttMs, string Endpoint);

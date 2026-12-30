@@ -14,7 +14,9 @@ public static class H264FrameDecoder
     private const string Lib = "pbh264.dll";
     private static readonly object Sync = new();
     private static bool _initialized;
-    private static byte[] _buffer = Array.Empty<byte>();
+    // 轮换缓冲池：避免 720p/1080p 每帧分配 4~8MB 大对象造成 LOH GC 停顿
+    private static readonly byte[][] _ring = new byte[4][];
+    private static int _ringIdx;
     private static int _missCount;
     private static bool _available = true;
 
@@ -66,9 +68,14 @@ public static class H264FrameDecoder
     private static extern void pb_h264_close();
 
     public static bool TryDecodeToDisplay(byte[] annexB, int rotation, bool mirror, out DecodedFrame frame, out string? error)
+        => TryDecodeToDisplay(annexB, rotation, mirror, out frame, out error, out _);
+
+    /// <param name="bufferedOnly">true 表示解码器已收下该包但尚未输出完整帧（正常缓冲延迟，非错误，绝不应触发重求关键帧或 flush）。</param>
+    public static bool TryDecodeToDisplay(byte[] annexB, int rotation, bool mirror, out DecodedFrame frame, out string? error, out bool bufferedOnly)
     {
         frame = null!;
         error = null;
+        bufferedOnly = false;
         if (annexB == null || annexB.Length < 4)
         {
             error = "H.264 数据为空";
@@ -95,7 +102,6 @@ public static class H264FrameDecoder
                 if (dec < 0)
                 {
                     _missCount++;
-                    // 解码错误累计时 flush 一次缓冲并请求后续关键帧恢复
                     if (_missCount >= 5)
                     {
                         pb_h264_flush();
@@ -104,25 +110,28 @@ public static class H264FrameDecoder
                     error = $"H.264 解码返回 {dec}";
                     return false;
                 }
-                _missCount = 0;
 
                 if (dec != 1 || pb_h264_get_info(out int w, out int h) != 1 || w <= 0 || h <= 0)
                 {
+                    bufferedOnly = true;
                     error = "H.264 帧缓冲中（等待完整参考帧）";
                     return false;
                 }
 
+                _missCount = 0;
                 int bytes = w * h * 4;
-                if (_buffer.Length < bytes) _buffer = new byte[bytes];
-                if (pb_h264_copy_bgra(_buffer, _buffer.Length) <= 0)
+                int idx = _ringIdx;
+                _ringIdx = (_ringIdx + 1) % _ring.Length;
+                byte[] bgra = _ring[idx] != null && _ring[idx].Length == bytes
+                    ? _ring[idx]
+                    : (_ring[idx] = new byte[bytes]);
+
+                if (pb_h264_copy_bgra(bgra, bgra.Length) <= 0)
                 {
                     error = "H.264 像素拷贝失败";
                     return false;
                 }
 
-                // copy 一份精确尺寸，避免复用缓冲残留尾部字节
-                var bgra = new byte[bytes];
-                Buffer.BlockCopy(_buffer, 0, bgra, 0, bytes);
                 int rot = JpegFrameDecoder.NormalizeRotation(rotation);
                 if (rot == 0 && !mirror)
                 {

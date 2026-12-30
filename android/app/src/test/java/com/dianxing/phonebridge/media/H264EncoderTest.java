@@ -69,4 +69,28 @@ public class H264EncoderTest {
         Assert.assertSame(shortData, H264Encoder.ensureAnnexB(shortData));
         Assert.assertEquals(0, H264Encoder.ensureAnnexB(new byte[0]).length);
     }
+
+    @Test
+    public void convertsNv21UvToNv12BySwappingAdjacentBytes() {
+        // 4x4 图像：Y 16B，VU 8B = [V0,U0, V1,U1, V2,U2, V3,U3]
+        byte[] nv21 = new byte[24];
+        for (int i = 0; i < 16; i++) nv21[i] = (byte) (10 + i);
+        for (int i = 0; i < 8; i++) nv21[16 + i] = (byte) (100 + i);
+        byte[] nv12uv = H264Encoder.convertUvPayload(nv21, 4, 4, true, null);
+        byte[] expected = new byte[] {101, 100, 103, 102, 105, 104, 107, 106};
+        Assert.assertArrayEquals(expected, nv12uv);
+        // 原 NV21 不被修改
+        Assert.assertEquals(100, nv21[16]);
+    }
+
+    @Test
+    public void convertsNv21UvToI420PlanarUAndV() {
+        byte[] nv21 = new byte[24];
+        for (int i = 0; i < 16; i++) nv21[i] = (byte) (10 + i);
+        for (int i = 0; i < 8; i++) nv21[16 + i] = (byte) (100 + i);
+        byte[] i420uv = H264Encoder.convertUvPayload(nv21, 4, 4, false, null);
+        // 前 4 字节为 U 平面 [101,103,105,107]，后 4 字节为 V 平面 [100,102,104,106]
+        byte[] expected = new byte[] {101, 103, 105, 107, 100, 102, 104, 106};
+        Assert.assertArrayEquals(expected, i420uv);
+    }
 }

@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.4`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.8`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -30,7 +30,7 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 | 能力 | Android 端 | Windows 端 |
 |------|-----------|-----------|
 | 连接 | Wi-Fi 自动发现 / 手动 IP:端口 / USB (`adb reverse`) / 监听模式 / 扫码配对 / PIN | 设备发现应答、配对二维码、手动 IP 直连手机、USB adb 自动检测与端口转发、PIN 校验、自动重连 |
-| 视频 | Camera1（全设备兼容）+ Camera2（非 LEGACY 增强）、前后摄切换、闪光灯、480p/720p/1080p、15/24/30 fps、MJPEG | 实时预览（旋转/镜像校正）、虚拟摄像头输出（softcam DirectShow）、FPS/码率显示 |
+| 视频 | Camera2 H.264 Surface 零拷贝硬编（非 LEGACY）+ 字节 NV12 批量写入回退 + MJPEG 兼容、Camera1 兼容、前后摄切换、闪光灯、480p/720p/1080p | 实时预览（旋转/镜像校正）、虚拟摄像头输出（softcam DirectShow）、FPS/码率显示 |
 | 麦克风 | AudioRecord 16k/44.1k/48k 单声道 PCM16 | 接收 → 虚拟麦克风（NAudio WasapiOut → `CABLE Input`）、电平监测、真实设备状态 |
 | 扬声器 | AudioTrack 48k/44.1k 立体声播放、音量调节 | WASAPI Loopback 捕获系统输出 → 重采样 PCM16 → 回传手机、电平监测 |
 | 触控板 | 独立模块「触控板」分页：最多 5 触点采集、左侧快捷工具栏、折叠灵敏度面板、屏幕方向切换、左/右键轻点 | 驱动模式（自带 UMDF2 + 系统 VHF 精确触控板驱动，`0x61` → PTP Report）→ Win11 原生注入（修复句柄赋值）→ `SendInput` / Linux uinput / XTest |
@@ -40,6 +40,30 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 协议：**PhoneBridge Core Protocol v1**（`protocol/protocol.md`），帧版本化、通道复用、心跳/超时/自动重连、PIN 配对、幂等状态同步。
 
 ---
+
+## 1.2.8 更新摘要
+
+- **修复帧率从初代约 20fps 掉到 3~4fps 的核心瓶颈**（重点适配 Windows 11 + Android 6.0 / API 23 老机，如红米 Pro）：
+  - 根因 1：Camera2 在采集回调线程逐字节调用 `ByteBuffer.get()` 做 UV 交错（720p 每帧约 46 万次 JNI 调用），单帧转换耗时约 200ms；H.264 编码器又用逐字节 `ByteBuffer.put()` 给 MediaCodec 喂帧（每帧上百万次 JNI 调用）。现已全部改为「整行批量读写 + 纯 Java 数组处理」。
+  - 根因 2：Surface 零拷贝硬编优先——Camera2 非 LEGACY 设备直接把画面输出到 `MediaCodec.createInputSurface()`（相机 → 硬编无 CPU 像素拷贝，参考 scrcpy `CameraCapture` / Grafika），双 target 失败自动退回单编码 Surface target，再退回字节 NV12（优先显式 `COLOR_FormatYUV420SemiPlanar`，兼容联发科 Android 6.0 编码器），最终兜底 MJPEG。
+  - 根因 3：H.264 多链路跳动与关键帧风暴——旧版 `pendingVideo >= 4` 就跨链路切视频，PC 收到另一链路帧又抢占主视频源并 flush 解码器，陷入「丢帧→flush→等 IDR」死循环；同时每次丢帧新建线程刷 `requestKeyFrame`。现改为视频链路强粘滞 + 队列满只丢当前 P 帧（新 IDR 到达才清旧队列）+ 关键帧请求 500ms 限频合并 + PC 区分「解码器正常缓冲」与「真实解码错误」，不再因 `dec=0` 误清解码器。
+  - 背压控制：手机端 Socket 发送缓冲从 2MB 降为 256KB，MJPEG 发送队列限 2 帧最新优先，编码器开启 100ms 自动补帧（`REPEAT_PREVIOUS_FRAME_AFTER`），GOP 2s 并支持按需 IDR。
+- **修复多通道卡顿与连接方式显示**：
+  - 电脑端「设备与连接」新增 **Wi-Fi / USB / 蓝牙 三路状态徽标**（绿色为在线、标注主链路），「连接方式」同时显示所有在线链路组合（如 `Wi-Fi + USB`），不再只显示单一连接方式。
+  - 手机总览「连接电脑」卡片重做：Wi-Fi / USB / 蓝牙 按钮固定文字只切换面板，不再因文字变化跳动、不再点击就自动断开重连或清掉对方链路组合、不再一点蓝牙就跳到系统设置；蓝牙面板提供链路开关、App 内已配对设备选择与显式「去系统设置配对」小按钮；标题栏右侧恢复独立「监听」入口。
+- **键盘与触控板借鉴开源项目增强兼容性**：
+  - 键盘（参考 KDE Connect `KeyInputConnection` 与开源远程输入实践）：补 `finishComposingText` 语音/手写输入兜底；`IME_FLAG_NO_FULLSCREEN` 横屏不强制全屏输入框；Windows 端注入 `SendInput` Unicode 时临时 `ImmAssociateContext` 解绑前台窗口中文输入法上下文并在结束后恢复，避免中文被输入法吞字/改写，部分发送失败自动补发。
+  - 触控板：确认触控事件已按最新状态单帧合并 + 定间隔发送（与 `galaxy-trackpad` 一致），电脑端优先 VHF 用户态精确触控板驱动（`VhfUm.dll` 桥接 `vhf.sys`，非内核直调），降级 Win11 原生注入 / SendInput。
+
+## 开源参考与致谢
+
+本版本在编码/传输/输入设计上参考了以下开源项目的公开实现思路（代码为本项目原生实现）：
+
+- [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)（Apache-2.0）：MediaCodec Surface 输入编码、按需 IDR、100ms 重复帧、发送端无大队列背压。
+- [dkrivoruchko/ScreenStream](https://github.com/dkrivoruchko/ScreenStream)（MIT）：MJPEG 最新帧覆盖（conflated）队列与低延迟帧丢弃思想。
+- [google/grafika](https://github.com/google/grafika) / [googlesamples/android-Camera2Video](https://github.com/googlesamples/android-Camera2Video)（Apache-2.0）：Camera2 多 target 会话与 Surface 输入配置顺序。
+- [KDE/kdeconnect-android](https://github.com/KDE/kdeconnect-android)（GPL-2.0+，仅参考 `InputConnection` 回调交互行为）：手机调起系统输入法转发已提交文本的边界处理。
+- [cameron-gutman/WinUHid](https://github.com/cameron-gutman/WinUHid)（MIT）与 [melih3774/Nexus](https://github.com/melih3774/Nexus)（Apache-2.0）：用户态 VHF（`VhfUm.dll`）精确触控板驱动架构参考（详见 `third-party` 驱动源码声明）。
 
 ## 1.2.4 更新摘要
 
@@ -79,8 +103,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.4.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.4.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.8.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.8.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 

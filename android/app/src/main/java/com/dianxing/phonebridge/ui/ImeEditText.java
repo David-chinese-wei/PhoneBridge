@@ -59,7 +59,8 @@ public class ImeEditText extends EditText {
         final InputConnection base = super.onCreateInputConnection(outAttrs);
         // 保留普通文本类型让中文输入法正常出拼音候选；回车键保持普通回车行为
         outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-        outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+        outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION
+                | EditorInfo.IME_FLAG_NO_FULLSCREEN;
         return new InputConnectionWrapper(base, true) {
             @Override
             public boolean commitText(CharSequence text, int newCursorPosition) {
@@ -126,6 +127,27 @@ public class ImeEditText extends EditText {
                     return true; // 同时吞掉对应 UP 事件，避免重复触发
                 }
                 return super.sendKeyEvent(event);
+            }
+
+            @Override
+            public boolean finishComposingText() {
+                // 借鉴 KDE Connect KeyInputConnection：部分语音/手写输入法不调用 commitText 而直接结束 composing，
+                // 若本地组合区还有未提交文字，把它兜底发给电脑，避免语音结果丢失。
+                String leftover = null;
+                Editable e = getEditableText();
+                if (e != null && e.length() > 0) {
+                    int st = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(e);
+                    int en = android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(e);
+                    if (st >= 0 && en > st && en <= e.length()) {
+                        leftover = e.subSequence(Math.min(st, en), Math.max(st, en)).toString();
+                    }
+                }
+                boolean r = super.finishComposingText();
+                if (leftover != null && leftover.length() > 0) {
+                    clearLocalBuffer();
+                    if (listener != null) listener.onCommitText(leftover);
+                }
+                return r;
             }
 
             @Override

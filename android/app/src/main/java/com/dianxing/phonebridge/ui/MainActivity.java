@@ -98,7 +98,12 @@ public class MainActivity extends Activity {
     private final ArrayDeque<Float> cpuHistory = new ArrayDeque<Float>();
     private long lastPcStatsAt = -1;
     private TextView btnModeWifi, btnModeUsb, btnModeListen;
-    private View boxWifi, boxUsb, boxListen;
+    private TextView btnModeListenRole, btnBtEnable, btnBtPick, btnBtPair, tvBtHint;
+    private View boxWifi, boxUsb, boxListen, boxBt;
+    /** 总览连接卡片当前展示面板：0=Wi-Fi, 1=USB, 2=蓝牙, 3=监听。与引擎 mode 解耦，避免未断开时切面板被弹回。 */
+    private int homePanel = 0;
+    private int lastModeSeen = -1;
+    private final int[] homeTabStyleCache = { -1, -1, -1, -1 };
     private LinearLayout peerList;
     private TextView tvPeersEmpty, tvListenHint, tvUsbHint;
     private EditText etHost, etPort, etPin;
@@ -290,6 +295,12 @@ public class MainActivity extends Activity {
         boxWifi = findViewById(R.id.boxWifi);
         boxUsb = findViewById(R.id.boxUsb);
         boxListen = findViewById(R.id.boxListen);
+        boxBt = findViewById(R.id.boxBt);
+        btnModeListenRole = (TextView) findViewById(R.id.btnModeListenRole);
+        btnBtEnable = (TextView) findViewById(R.id.btnBtEnable);
+        btnBtPick = (TextView) findViewById(R.id.btnBtPick);
+        btnBtPair = (TextView) findViewById(R.id.btnBtPair);
+        tvBtHint = (TextView) findViewById(R.id.tvBtHint);
         peerList = (LinearLayout) findViewById(R.id.peerList);
         tvPeersEmpty = (TextView) findViewById(R.id.tvPeersEmpty);
         tvUsbHint = (TextView) findViewById(R.id.tvUsbHint);
@@ -856,19 +867,54 @@ public class MainActivity extends Activity {
         btnModeWifi.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                toggleLinkEnabled(ChannelScheduler.LINK_WIFI);
+                selectHomePanel(0);
             }
         });
         btnModeUsb.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                toggleLinkEnabled(ChannelScheduler.LINK_USB);
+                selectHomePanel(1);
             }
         });
         btnModeListen.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                toggleLinkEnabled(ChannelScheduler.LINK_BT);
+                selectHomePanel(2);
+            }
+        });
+        btnModeListenRole.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleListenMode();
+            }
+        });
+        btnBtEnable.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (engine == null) return;
+                if (enabledLinks.contains(ChannelScheduler.LINK_BT)) {
+                    enabledLinks.remove(ChannelScheduler.LINK_BT);
+                    engine.setEnabledLinks(enabledLinks);
+                    toast("已停用蓝牙附加链路");
+                } else {
+                    enabledLinks.add(ChannelScheduler.LINK_BT);
+                    engine.setEnabledLinks(enabledLinks);
+                    toast("已启用蓝牙附加链路：请选择已配对电脑，再点「连接」");
+                }
+                refreshUi();
+            }
+        });
+        btnBtPick.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showBondedBtPicker();
+                refreshUi();
+            }
+        });
+        btnBtPair.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openSystemLinkUi(ChannelScheduler.LINK_BT);
             }
         });
 
@@ -1615,7 +1661,7 @@ public class MainActivity extends Activity {
                 tvStatMemUsed.setText("—");
             }
             tvPcUptime.setText(formatUptimeSec(pc.uptimeSec));
-            tvPcMode.setText(connected ? MODE_TEXTS[Math.max(0, Math.min(2, mode))] : "—");
+            tvPcMode.setText(connected ? activeLinksLabel(e, mode) : "—");
             tvStatDown.setText(fmtNet(pc.netDownKbps));
             tvStatUp.setText(fmtNet(pc.netUpKbps));
             tvStatDisk.setText(pc.diskTotalGb > 0 ? String.format(Locale.US, "%.1f GB", pc.diskFreeGb) : "—");
@@ -1656,22 +1702,42 @@ public class MainActivity extends Activity {
             lastPcStatsAt = -1;
         }
 
-        // 多链路：Wi-Fi / USB 可同时启用；绿色 = 该链路真实在线，描边 = 已启用待连接。
-        boolean wifiEnabled = enabledLinks.contains(ChannelScheduler.LINK_WIFI);
-        boolean usbEnabled = enabledLinks.contains(ChannelScheduler.LINK_USB);
-        boolean wifiActive = isLinkActive(e, ChannelScheduler.LINK_WIFI);
-        boolean usbActive = isLinkActive(e, ChannelScheduler.LINK_USB);
-        styleLinkButton(btnModeWifi, wifiEnabled, wifiActive);
-        styleLinkButton(btnModeUsb, usbEnabled, usbActive);
-        btnModeWifi.setText(wifiActive ? "● Wi-Fi" : (wifiEnabled ? "○ Wi-Fi" : "Wi-Fi"));
-        btnModeUsb.setText(usbActive ? "● USB" : (usbEnabled ? "○ USB" : "USB"));
+        // 总览标签只做“选面板”，文字固定不变、样式仅在选中状态变化时重设，彻底消除刷新时的跳动与闪动。
+        if (mode != lastModeSeen) {
+            lastModeSeen = mode;
+            homePanel = mode == BridgeEngine.MODE_USB ? 1 : (mode == BridgeEngine.MODE_LISTEN ? 3 : 0);
+        }
+        applyHomeTab(btnModeWifi, homePanel == 0, 0);
+        applyHomeTab(btnModeUsb, homePanel == 1, 1);
+        applyHomeTab(btnModeListen, homePanel == 2, 2);
+        applyHomeTab(btnModeListenRole, homePanel == 3, 3);
+        boxWifi.setVisibility(homePanel == 0 ? View.VISIBLE : View.GONE);
+        boxUsb.setVisibility(homePanel == 1 ? View.VISIBLE : View.GONE);
+        if (boxBt != null) boxBt.setVisibility(homePanel == 2 ? View.VISIBLE : View.GONE);
+        boxListen.setVisibility(homePanel == 3 ? View.VISIBLE : View.GONE);
+
         boolean btEnabled = enabledLinks.contains(ChannelScheduler.LINK_BT);
         boolean btActive = isLinkActive(e, ChannelScheduler.LINK_BT);
-        styleLinkButton(btnModeListen, btEnabled, btActive);
-        btnModeListen.setText(btActive ? "● 蓝牙" : (btEnabled ? "○ 蓝牙" : "蓝牙"));
-        boxWifi.setVisibility(mode == BridgeEngine.MODE_WIFI ? View.VISIBLE : View.GONE);
-        boxUsb.setVisibility(mode == BridgeEngine.MODE_USB ? View.VISIBLE : View.GONE);
-        boxListen.setVisibility(mode == BridgeEngine.MODE_LISTEN ? View.VISIBLE : View.GONE);
+        if (btnBtEnable != null) {
+            int stKey = (btEnabled ? 1 : 0) | (btActive ? 2 : 0);
+            if (btnBtEnable.getTag(R.id.btnBtEnable) instanceof Integer
+                    && ((Integer) btnBtEnable.getTag(R.id.btnBtEnable)).intValue() == stKey) {
+                // 状态未变，不重复 setBackground / setTypeface
+            } else {
+                btnBtEnable.setTag(R.id.btnBtEnable, Integer.valueOf(stKey));
+                btnBtEnable.setBackgroundResource(btEnabled ? R.drawable.bg_option_on : R.drawable.bg_option);
+                btnBtEnable.setTextColor(Color.parseColor(btEnabled ? "#10160D" : "#C9F36A"));
+            }
+            btnBtEnable.setText((btEnabled ? "● 蓝牙链路：已启用" : "○ 蓝牙链路：未启用") + (btActive ? "（在线）" : ""));
+        }
+        if (tvBtHint != null && e != null) {
+            String mac = e.getBtDeviceAddress();
+            if (mac == null || mac.length() == 0) mac = prefs.getBtDeviceAddress();
+            String macText = (mac == null || mac.length() == 0) ? "未选择设备" : mac;
+            String txt = "当前蓝牙设备：" + macText + "\n"
+                    + (btActive ? "蓝牙链路在线。" : "开启后点「连接」与主链路并行建立；视频默认走 Wi-Fi/USB，蓝牙承载控制/备用。");
+            if (!txt.equals(tvBtHint.getText().toString())) tvBtHint.setText(txt);
+        }
 
         boolean listening = e != null && e.getState() == BridgeEngine.STATE_LISTENING;
         if (connected || listening) {
@@ -2074,7 +2140,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.7";
+            return "1.2.8";
         }
     }
 
@@ -2431,6 +2497,39 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    /** 总览连接卡片点选 Wi-Fi / USB / 蓝牙：仅切换展示面板；空闲时同步主连接方式，绝不在已连接时悄悄断开重连或跳出 App。 */
+    private void selectHomePanel(int panel) {
+        if (engine == null) return;
+        homePanel = panel;
+        lastModeSeen = engine.getMode();
+        if (panel == 0 || panel == 1) {
+            int targetMode = panel == 1 ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI;
+            if (engine.getState() == BridgeEngine.STATE_IDLE) {
+                switchMode(targetMode);
+                return;
+            }
+            toast("当前已有连接保持中，仅打开配置面板；断开后点「连接」即可按所选方式连接");
+        }
+        refreshUi();
+    }
+
+    /** 仅在选中状态变化时更新背景/颜色/字重（文字保持 XML 固定值不变，宽度恒定）。 */
+    private void applyHomeTab(TextView v, boolean selected, int idx) {
+        if (v == null) return;
+        int key = selected ? 1 : 0;
+        if (homeTabStyleCache[idx] == key) return;
+        homeTabStyleCache[idx] = key;
+        if (selected) {
+            v.setBackgroundResource(R.drawable.bg_option_on);
+            v.setTextColor(Color.parseColor("#10160D"));
+            v.setTypeface(null, android.graphics.Typeface.BOLD);
+        } else {
+            v.setBackgroundResource(R.drawable.bg_option);
+            v.setTextColor(Color.parseColor("#98A69A"));
+            v.setTypeface(null, android.graphics.Typeface.NORMAL);
+        }
+    }
+
     /** 总览 Wi-Fi / USB 按钮：选择主连接方式（互斥），蓝牙作为可选附加链路；已连接时按新方式重连。 */
     private void toggleLinkEnabled(String link) {
         if (engine == null) return;
@@ -2503,16 +2602,20 @@ public class MainActivity extends Activity {
             toast("请先点「断开连接」，再切换监听模式");
             return;
         }
-        if (prefs.getMode() == BridgeEngine.MODE_LISTEN) {
+        if (engine.getMode() == BridgeEngine.MODE_LISTEN) {
             int back = enabledLinks.contains(ChannelScheduler.LINK_USB)
                     ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI;
             engine.setMode(back);
             prefs.setMode(back);
             etHost.setText(back == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+            homePanel = back == BridgeEngine.MODE_USB ? 1 : 0;
+            lastModeSeen = back;
             toast("已退出监听模式（用 Wi-Fi / USB 连接）");
         } else {
             engine.setMode(BridgeEngine.MODE_LISTEN);
             prefs.setMode(BridgeEngine.MODE_LISTEN);
+            homePanel = 3;
+            lastModeSeen = BridgeEngine.MODE_LISTEN;
             toast("已切换到监听模式：点「开始监听」等待电脑连接");
         }
         refreshUi();
@@ -2561,14 +2664,35 @@ public class MainActivity extends Activity {
         v.setTextColor(color);
     }
 
+    /** 汇总当前所有在线链路的连接方式标签（多链路同时显示为 "Wi-Fi + USB" 等，不再只显示一种）。 */
+    private String activeLinksLabel(BridgeEngine e, int fallbackMode) {
+        StringBuilder sb = new StringBuilder();
+        if (e != null) {
+            try {
+                for (ChannelScheduler.LinkSnapshot s : e.getLinkScheduler().linkSnapshots()) {
+                    if (!s.active) continue;
+                    String shortName = ChannelScheduler.LINK_USB.equals(s.link) ? "USB"
+                            : (ChannelScheduler.LINK_BT.equals(s.link) ? "蓝牙" : "Wi-Fi");
+                    if (sb.indexOf(shortName) < 0) {
+                        if (sb.length() > 0) sb.append(" + ");
+                        sb.append(shortName);
+                    }
+                }
+            } catch (Throwable ignore) { }
+        }
+        return sb.length() > 0 ? sb.toString() : MODE_TEXTS[Math.max(0, Math.min(2, fallbackMode))];
+    }
+
     private String buildSessionText(BridgeEngine e, int state, boolean connected, int mode) {
         if (e == null) {
             return "服务绑定中…";
         }
         if (connected) {
-            return "对端：" + e.getPeerName() + " · " + MODE_TEXTS[Math.max(0, Math.min(2, mode))] + " · RTT "
+            return "对端：" + e.getPeerName() + " · " + activeLinksLabel(e, mode) + " · RTT "
                     + String.format(Locale.US, "%.1f", e.getRttMs()) + " ms · 运行 " + formatDuration(e.getUptimeMs())
-                    + "\n收发字节：发送 " + formatBytes(e.getStats().bytesSent) + " · 接收 " + formatBytes(e.getStats().bytesReceived);
+                    + "\n收发字节：发送 " + formatBytes(e.getStats().bytesSent) + " · 接收 " + formatBytes(e.getStats().bytesReceived)
+                    + (homePanel == 0 && mode == BridgeEngine.MODE_USB || homePanel == 1 && mode == BridgeEngine.MODE_WIFI
+                        ? "\n已预览另一连接方式配置；点「断开连接」后再点「连接」可切换。" : "");
         }
         if (state == BridgeEngine.STATE_CONNECTING) {
             String host = prefs.getHost();

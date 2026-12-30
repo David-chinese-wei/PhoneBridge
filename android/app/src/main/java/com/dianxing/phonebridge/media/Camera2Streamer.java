@@ -89,6 +89,10 @@ public class Camera2Streamer {
     private volatile boolean reportedError;
     private volatile H264Encoder h264;
     private volatile Messages.VideoConfig lastActual;
+    /** Surface 零拷贝编码模式：相机直接输出到 MediaCodec 输入 Surface，不经过 ImageReader/CPU YUV 转换。 */
+    private volatile boolean h264SurfaceActive;
+    /** Surface 会话/编码失败后降级到 ImageReader 会话（字节 H.264 → MJPEG），避免反复重试。 */
+    private volatile boolean surfaceAttemptFailed;
 
     /** 启动采集（异步，结果通过回调返回）。 */
     public void start(Context ctx, String cameraId, Messages.VideoConfig request, SurfaceHolder holder, CameraCallback callback) {
@@ -235,10 +239,13 @@ public class Camera2Streamer {
                 fail("camera_failed", "无 SCALER_STREAM_CONFIGURATION_MAP");
                 return;
             }
-            Size[] sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
-            if (sizes == null) {
-                sizes = map.getOutputSizes(ImageReader.class);
+            Size[] sizes = null;
+            if (!"mjpeg".equalsIgnoreCase(this.req.format)) {
+                // Surface 零拷贝模式优先取 MediaCodec 原生支持的编码尺寸（scrcpy CameraCapture 做法）
+                sizes = map.getOutputSizes(android.media.MediaCodec.class);
             }
+            if (sizes == null) sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
+            if (sizes == null) sizes = map.getOutputSizes(ImageReader.class);
             Size chosen = chooseSize(sizes, req.width, req.height);
             if (chosen == null) {
                 fail("camera_failed", "无可用输出尺寸");
@@ -323,20 +330,65 @@ public class Camera2Streamer {
             return;
         }
         try {
+            boolean wantSurfaceH264 = !surfaceAttemptFailed && !"mjpeg".equalsIgnoreCase(req.format);
+            final boolean useSurfaceSession;
             List<Surface> targets = new ArrayList<Surface>();
             if (withPreview && previewSurface != null) {
                 targets.add(previewSurface);
             }
-            targets.add(reader.getSurface());
+            if (wantSurfaceH264) {
+                H264Encoder old = h264;
+                h264 = null;
+                if (old != null) {
+                    try { old.stop(); } catch (Throwable ignore) { }
+                }
+                final H264Encoder enc = new H264Encoder();
+                boolean ok = enc.startWithSurface(width, height, req.fps, 0, new H264Encoder.Listener() {
+                    @Override
+                    public void onEncoded(byte[] annexB, long timestampUs, boolean keyframe) {
+                        CameraCallback c = cb;
+                        if (!stopped && h264 == enc && c != null) c.onH264Frame(annexB, timestampUs, keyframe);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        Log.w(TAG, "Surface H.264 编码异常，降级字节编码/MJPEG: " + message);
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (stopped || h264 != enc) return;
+                                h264 = null;
+                                try { enc.stop(); } catch (Throwable ignore) { }
+                                h264SurfaceActive = false;
+                                surfaceAttemptFailed = true;
+                                recreateFallbackSession();
+                            }
+                        });
+                    }
+                });
+                if (ok) {
+                    h264 = enc;
+                    h264SurfaceActive = true;
+                    useSurfaceSession = true;
+                    targets.add(enc.getInputSurface());
+                } else {
+                    try { enc.stop(); } catch (Throwable ignore) { }
+                    h264SurfaceActive = false;
+                    surfaceAttemptFailed = true;
+                    useSurfaceSession = false;
+                    targets.add(reader.getSurface());
+                }
+            } else {
+                h264SurfaceActive = false;
+                useSurfaceSession = false;
+                targets.add(reader.getSurface());
+            }
+            log("创建相机会话 mode=" + (useSurfaceSession ? "H264-Surface零拷贝" : "ImageReader") + " withPreview=" + withPreview);
             d.createCaptureSession(targets, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
                     if (stopped) {
-                        try {
-                            s.close();
-                        } catch (Throwable ignore) {
-                            // 忽略
-                        }
+                        try { s.close(); } catch (Throwable ignore) { }
                         return;
                     }
                     session = s;
@@ -346,8 +398,28 @@ public class Camera2Streamer {
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    if (withPreview) {
-                        log("预览+图像组合失败，退回仅 ImageReader 会话");
+                    if (h264SurfaceActive && withPreview) {
+                        // 先退回 scrcpy 同款“仅编码器单 target”Surface 会话（去掉手机本地预览画面 target），仍保留零拷贝 H.264
+                        log("预览+编码 Surface 双 target 配置失败，退回单编码 Surface 会话");
+                        h264SurfaceActive = false;
+                        H264Encoder h = h264;
+                        h264 = null;
+                        if (h != null) try { h.stop(); } catch (Throwable ignore) { }
+                        try { s.close(); } catch (Throwable ignore) { }
+                        // 允许下一次 createSession(false) 重新尝试 Surface H.264 单 target
+                        surfaceAttemptFailed = false;
+                        createSession(false);
+                    } else if (h264SurfaceActive) {
+                        log("单编码 Surface 会话也配置失败，退回 ImageReader 会话（字节 H.264 / MJPEG）");
+                        h264SurfaceActive = false;
+                        surfaceAttemptFailed = true;
+                        H264Encoder h = h264;
+                        h264 = null;
+                        if (h != null) try { h.stop(); } catch (Throwable ignore) { }
+                        try { s.close(); } catch (Throwable ignore) { }
+                        createSession(false);
+                    } else if (withPreview) {
+                        log("预览+编码组合失败，退回仅编码目标会话");
                         createSession(false);
                     } else {
                         fail("camera_failed", "createCaptureSession 配置失败");
@@ -359,6 +431,16 @@ public class Camera2Streamer {
         }
     }
 
+    /** Surface 编码器运行中异常时，在本 Handler 线程重建 ImageReader 会话走字节 H.264（再失败自动 MJPEG）。 */
+    private void recreateFallbackSession() {
+        try {
+            CameraCaptureSession old = session;
+            session = null;
+            if (old != null) old.close();
+        } catch (Throwable ignore) { }
+        createSession(previewIncluded);
+    }
+
     private void startPreview(CameraCaptureSession s) {
         try {
             CameraDevice d = device;
@@ -366,8 +448,19 @@ public class Camera2Streamer {
                 fail("camera_failed", "CameraDevice 已关闭");
                 return;
             }
-            CaptureRequest.Builder b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            b.addTarget(reader.getSurface());
+            final boolean surfaceH264 = h264SurfaceActive && h264 != null && h264.isRunning() && h264.getInputSurface() != null;
+            CaptureRequest.Builder b;
+            if (surfaceH264) {
+                try {
+                    b = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                } catch (Throwable t) {
+                    b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                }
+                b.addTarget(h264.getInputSurface());
+            } else {
+                b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                b.addTarget(reader.getSurface());
+            }
             if (previewIncluded && previewSurface != null) {
                 b.addTarget(previewSurface);
             }
@@ -383,10 +476,8 @@ public class Camera2Streamer {
                     for (int i = 0; i < ranges.length; i++) {
                         int upper = ranges[i].getUpper();
                         int lower = ranges[i].getLower();
-                        if (upper > want * 2) {
-                            continue;
-                        }
-                        int score = Math.abs(upper - want) * 10 + Math.abs(lower - Math.min(lower, want));
+                        int score = Math.abs(upper - want) * 10 + (upper - lower);
+                        if (upper == want && lower <= want) score -= 5;
                         if (score < bestScore) {
                             bestScore = score;
                             best = ranges[i];
@@ -402,12 +493,16 @@ public class Camera2Streamer {
             reqBuilder = b;
             s.setRepeatingRequest(b.build(), null, handler);
             nextFrameNs = 0;
-            startH264IfRequested(req, width, height);
             Messages.VideoConfig actual = new Messages.VideoConfig(width, height, req.fps, rotation, mirror);
-            actual.format = (h264 != null && h264.isRunning()) ? "h264" : "mjpeg";
+            if (surfaceH264) {
+                actual.format = "h264";
+            } else {
+                startH264IfRequested(req, width, height);
+                actual.format = (h264 != null && h264.isRunning()) ? "h264" : "mjpeg";
+            }
             lastActual = actual.copy();
             started = true;
-            log("已开启 cameraId=" + cameraId + " " + actual + " preview=" + previewIncluded);
+            log("已开启 cameraId=" + cameraId + " " + actual + " preview=" + previewIncluded + " surfaceH264=" + surfaceH264);
             CameraCallback c = cb;
             if (!stopped && c != null) {
                 c.onStarted(actual, ENGINE);
@@ -521,6 +616,14 @@ public class Camera2Streamer {
      * 正确处理 rowStride 填充（可能大于 width）与 pixelStride（1 或 2，Semi-Planar 设备为 2）。
      * NV21 布局：Y 平面后接 VU 交错。
      */
+    /** 行级临时缓冲（ThreadLocal 复用，避免每帧分配大数组）。 */
+    private static final ThreadLocal<byte[][]> ROW_SCRATCH = new ThreadLocal<byte[][]>();
+
+    /**
+     * YUV_420_888 → NV21。
+     * 性能要点：所有 ByteBuffer 读取一律按“整行 bulk get”到临时 byte[]（每行最多 1 次 JNI 调用），
+     * 随后在纯 Java byte[] 数组上交错拷贝，彻底杜绝逐字节 ByteBuffer.get(idx)（旧实现 720p 每帧约 46 万次 JNI 调用、耗时约 200ms）。
+     */
     static byte[] convertYuv420ToNv21(Image image, int width, int height, byte[] out) {
         int ySize = width * height;
         int size = ySize + ySize / 2;
@@ -531,53 +634,82 @@ public class Camera2Streamer {
         Image.Plane yP = planes[0];
         Image.Plane uP = planes[1];
         Image.Plane vP = planes[2];
-        ByteBuffer yB = yP.getBuffer();
-        ByteBuffer uB = uP.getBuffer();
-        ByteBuffer vB = vP.getBuffer();
+        ByteBuffer yB = yP.getBuffer().duplicate();
+        ByteBuffer uB = uP.getBuffer().duplicate();
+        ByteBuffer vB = vP.getBuffer().duplicate();
         int yRow = yP.getRowStride();
-        int yPix = yP.getPixelStride();
+        int yPix = Math.max(1, yP.getPixelStride());
         int uRow = uP.getRowStride();
-        int uPix = uP.getPixelStride();
+        int uPix = Math.max(1, uP.getPixelStride());
         int vRow = vP.getRowStride();
-        int vPix = vP.getPixelStride();
-        int yLimit = yB.limit();
-        int uLimit = uB.limit();
-        int vLimit = vB.limit();
+        int vPix = Math.max(1, vP.getPixelStride());
+        int yLimit = Math.min(yB.limit(), yB.capacity());
+        int uLimit = Math.min(uB.limit(), uB.capacity());
+        int vLimit = Math.min(vB.limit(), vB.capacity());
+
+        int ySpan = yPix == 1 ? width : (width - 1) * yPix + 1;
+        int uSpan = (width / 2 - 1) * uPix + 1;
+        int vSpan = (width / 2 - 1) * vPix + 1;
+        int yBufLen = Math.max(ySpan, yRow);
+        int uBufLen = Math.max(uSpan, uRow);
+        int vBufLen = Math.max(vSpan, vRow);
+        byte[][] scratch = ROW_SCRATCH.get();
+        if (scratch == null || scratch[0].length < yBufLen || scratch[1].length < uBufLen || scratch[2].length < vBufLen) {
+            scratch = new byte[][]{ new byte[yBufLen], new byte[uBufLen], new byte[vBufLen] };
+            ROW_SCRATCH.set(scratch);
+        }
+        byte[] yLine = scratch[0];
+        byte[] uLine = scratch[1];
+        byte[] vLine = scratch[2];
+
         int pos = 0;
-        if (yPix == 1) {
-            for (int r = 0; r < height; r++) {
-                int base = r * yRow;
-                if (base + width <= yLimit) {
-                    yB.position(base);
-                    yB.get(out, pos, width);
-                    pos += width;
-                } else {
-                    for (int c = 0; c < width; c++) {
-                        int idx = base + c;
-                        out[pos++] = idx < yLimit ? yB.get(idx) : 0;
-                    }
-                }
-            }
+        // Y 平面
+        if (yPix == 1 && yRow == width && yLimit >= ySize) {
+            yB.position(0);
+            yB.get(out, 0, ySize);
+            pos = ySize;
         } else {
             for (int r = 0; r < height; r++) {
                 int base = r * yRow;
-                for (int c = 0; c < width; c++) {
-                    int idx = base + c * yPix;
-                    out[pos++] = idx < yLimit ? yB.get(idx) : 0;
+                int readable = yLimit - base;
+                int copyLen = readable >= ySpan ? width : Math.max(0, Math.min(width, readable));
+                if (copyLen > 0) {
+                    yB.position(base);
+                    yB.get(yLine, 0, yPix == 1 ? copyLen : Math.min(yBufLen, Math.min(yRow, readable)));
+                    if (yPix == 1) {
+                        System.arraycopy(yLine, 0, out, pos, copyLen);
+                    } else {
+                        for (int c = 0; c < copyLen; c++) out[pos + c] = yLine[c * yPix];
+                    }
                 }
+                for (int c = Math.max(0, copyLen); c < width; c++) out[pos + c] = 0;
+                pos += width;
             }
         }
+
+        // UV 平面 → NV21（V 在前 U 在后）
         int uvH = height / 2;
         int uvW = width / 2;
         for (int r = 0; r < uvH; r++) {
             int uBase = r * uRow;
             int vBase = r * vRow;
+            int uReadable = Math.max(0, Math.min(uRow, uLimit - uBase));
+            int vReadable = Math.max(0, Math.min(vRow, vLimit - vBase));
+            int uBytes = Math.min(uBufLen, uReadable);
+            int vBytes = Math.min(vBufLen, vReadable);
+            if (uBytes > 0) {
+                uB.position(uBase);
+                uB.get(uLine, 0, uBytes);
+            }
+            if (vBytes > 0) {
+                vB.position(vBase);
+                vB.get(vLine, 0, vBytes);
+            }
             for (int c = 0; c < uvW; c++) {
-                int vi = vBase + c * vPix;
-                int ui = uBase + c * uPix;
-                // NV21: V 在前 U 在后
-                out[pos++] = vi < vLimit ? vB.get(vi) : (byte) 128;
-                out[pos++] = ui < uLimit ? uB.get(ui) : (byte) 128;
+                int vi = c * vPix;
+                int ui = c * uPix;
+                out[pos++] = (vi < vBytes) ? vLine[vi] : (byte) 128;
+                out[pos++] = (ui < uBytes) ? uLine[ui] : (byte) 128;
             }
         }
         return out;
@@ -760,6 +892,8 @@ public class Camera2Streamer {
         H264Encoder h = h264;
         h264 = null;
         if (h != null) { try { h.stop(); } catch (Throwable ignore) { } }
+        h264SurfaceActive = false;
+        surfaceAttemptFailed = false;
         CameraCaptureSession s = session;
         session = null;
         if (s != null) {
