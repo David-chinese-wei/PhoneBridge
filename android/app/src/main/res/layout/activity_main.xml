@@ -122,15 +122,21 @@
                 android:textColor="@color/pb_muted"
                 android:textSize="10sp" />
 
-            <ImageView
+            <TextView
                 android:id="@+id/btnTrackpadTop"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_marginLeft="5dp"
-                android:background="@drawable/bg_circle_ghost"
-                android:contentDescription="触控板"
-                android:padding="6dp"
-                android:src="@drawable/ic_trackpad" />
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginLeft="8dp"
+                android:background="@drawable/bg_tp_tab_on"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:text="⌨ 触控板 / 键盘"
+                android:textColor="#10160D"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnOpenPlayer"
