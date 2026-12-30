@@ -215,8 +215,7 @@ public final class UpdateChecker {
         String name = best.optString("name", "").trim();
         info.title = name.length() > 0 ? name : info.tagName;
         String body = best.optString("body", "").trim();
-        if (body.length() > 600) body = body.substring(0, 600).trim() + "…";
-        info.notes = body;
+        info.notes = formatNotes(body);
         String html = best.optString("html_url", "").trim();
         info.htmlUrl = html.length() > 0 ? html : RELEASES_PAGE_URL;
         info.prerelease = best.optBoolean("prerelease", false);
@@ -329,7 +328,7 @@ public final class UpdateChecker {
         if (atomXml != null) {
             java.util.List<String> tags = parseTagsFromAtom(atomXml);
             bestTag = highestVersionTag(tags);
-            if (bestTag != null) notes = extractAtomNotes(atomXml, bestTag);
+            if (bestTag != null) notes = formatNotes(extractAtomNotes(atomXml, bestTag));
         }
         if (bestTag == null) {
             String html = fetchWebText(base + "/releases", 4 * 1024 * 1024);
@@ -432,12 +431,17 @@ public final class UpdateChecker {
                         .compile("<content[^>]*>([\\s\\S]*?)</content>").matcher(entry);
                 if (cm.find()) {
                     String raw = decodeEntities(cm.group(1));
-                    String plain = raw.replaceAll("<br\\s*/?>", "\n")
-                            .replaceAll("</p>\\s*<p[^>]*>", "\n")
+                    String plain = raw
+                            .replaceAll("(?i)<br\\s*/?>", "\n")
+                            .replaceAll("(?i)<li[^>]*>", "\n- ")
+                            .replaceAll("(?i)</li>", "\n")
+                            .replaceAll("(?i)</h[1-6]>", "\n")
+                            .replaceAll("(?i)<h[1-6][^>]*>", "")
+                            .replaceAll("(?i)</p>", "\n")
+                            .replaceAll("(?i)</div>", "\n")
                             .replaceAll("<[^>]+>", "")
                             .replaceAll("\\n{3,}", "\n\n")
                             .trim();
-                    if (plain.length() > 400) plain = plain.substring(0, 400).trim() + "…";
                     return plain;
                 }
             }
@@ -448,6 +452,54 @@ public final class UpdateChecker {
     private static String urlEncodeSafe(String s) {
         try { return java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20"); }
         catch (Exception e) { return s; }
+    }
+
+    /**
+     * 把 GitHub Release 的 Markdown 正文清洗成手机弹窗易读的纯文本：
+     * 去掉 #、**、反引号和链接语法，标题变成【标题】，无序列表 - 变成圆点 •，保留全部条目不做字数硬截断。
+     */
+    public static String formatNotes(String raw) {
+        if (raw == null) return "";
+        String norm = raw.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = norm.split("\n");
+        StringBuilder out = new StringBuilder();
+        boolean prevBlank = true;
+        for (String ln : lines) {
+            String t = ln.trim();
+            if (t.isEmpty()) {
+                if (!prevBlank && out.length() > 0) out.append('\n');
+                prevBlank = true;
+                continue;
+            }
+            prevBlank = false;
+            String heading = t.replaceFirst("^#{1,6}\\s*", "");
+            if (!heading.equals(t)) {
+                heading = inlineClean(heading);
+                appendLine(out, "【" + heading + "】");
+                prevBlank = false;
+                continue;
+            }
+            String li = t.replaceFirst("^[-*+]\\s+", "");
+            if (!li.equals(t)) {
+                appendLine(out, "• " + inlineClean(li));
+                prevBlank = false;
+                continue;
+            }
+            appendLine(out, inlineClean(t));
+        }
+        return out.toString().trim();
+    }
+
+    private static void appendLine(StringBuilder out, String line) {
+        if (out.length() > 0) out.append('\n');
+        out.append(line);
+    }
+
+    private static String inlineClean(String s) {
+        String t = s;
+        t = t.replaceAll("\\[([^\\]]+)\\]\\([^)]+\\)", "$1");
+        t = t.replace("**", "").replace("__", "").replace("`", "");
+        return t.trim();
     }
 
     private static String decodeEntities(String s) {

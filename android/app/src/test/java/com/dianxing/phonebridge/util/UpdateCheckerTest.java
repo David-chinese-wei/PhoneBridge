@@ -327,4 +327,24 @@ public class UpdateCheckerTest {
         Assert.assertEquals(2, tags.size());
         Assert.assertEquals("v1.10.0", tags.get(1));
     }
+
+    @Test
+    public void testFormatNotesStripsMarkdownAndKeepsAllItems() {
+        String md = "## 更新内容\n\n- **键盘**点击才弹出软键盘\n- 支持 `Ctrl` 快捷键，详见 [文档](https://example.com)\n\n1. 有序项保持原样\n";
+        String plain = UpdateChecker.formatNotes(md);
+        Assert.assertFalse(plain.contains("**"));
+        Assert.assertFalse(plain.contains("##"));
+        Assert.assertFalse(plain.contains("`"));
+        Assert.assertFalse(plain.contains("https://"));
+        Assert.assertTrue(plain.contains("【更新内容】"));
+        Assert.assertTrue(plain.contains("• 键盘点击才弹出软键盘"));
+        Assert.assertTrue(plain.contains("1. 有序项保持原样"));
+        Assert.assertEquals("", UpdateChecker.formatNotes(null));
+
+        // 超长日志不硬截断
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 120; i++) sb.append("- 第").append(i).append("条更新说明\n");
+        String longOut = UpdateChecker.formatNotes(sb.toString());
+        Assert.assertTrue(longOut.contains("第119条更新说明"));
+    }
 }

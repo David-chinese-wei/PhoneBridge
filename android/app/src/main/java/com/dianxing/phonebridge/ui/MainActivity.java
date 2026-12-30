@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
     private LinearLayout progressUpdateBox;
     private ProgressBar pbDownload;
     private TextView tvDownloadPct;
-    private TextView btnCheckUpdate, btnDownloadUpdate, btnOpenReleasePage;
+    private TextView btnCheckUpdate, btnDownloadUpdate, btnOpenReleasePage, btnViewNotes;
     private UpdateChecker.ReleaseInfo pendingRelease;
     private boolean updateChecking = false;
 
@@ -2074,7 +2074,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.6";
+            return "1.2.7";
         }
     }
 
@@ -2099,6 +2099,7 @@ public class MainActivity extends Activity {
         btnCheckUpdate = (TextView) root.findViewById(R.id.btnCheckUpdate);
         btnDownloadUpdate = (TextView) root.findViewById(R.id.btnDownloadUpdate);
         btnOpenReleasePage = (TextView) root.findViewById(R.id.btnOpenReleasePage);
+        btnViewNotes = (TextView) root.findViewById(R.id.btnViewNotes);
         TextView btnAboutClose = (TextView) root.findViewById(R.id.btnAboutClose);
         TextView tvAboutEmail = (TextView) root.findViewById(R.id.tvAboutEmail);
         TextView tvAboutRepo = (TextView) root.findViewById(R.id.tvAboutRepo);
@@ -2117,6 +2118,14 @@ public class MainActivity extends Activity {
         });
         btnDownloadUpdate.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { startApkDownload(); }
+        });
+        if (btnViewNotes != null) {
+            btnViewNotes.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showFullReleaseNotesDialog(); }
+            });
+        }
+        tvUpdateDetail.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showFullReleaseNotesDialog(); }
         });
         btnOpenReleasePage.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -2218,11 +2227,102 @@ public class MainActivity extends Activity {
         if (info.sizeText().length() > 0) sb.append(" · ").append(info.sizeText());
         sb.append('\n');
         String notes = info.notes == null ? "" : info.notes.trim();
-        if (notes.length() > 200) notes = notes.substring(0, 200) + "…";
         sb.append(notes.length() > 0 ? notes : "点击「下载更新」下载安装包，安装后覆盖升级。");
         tvUpdateDetail.setText(sb.toString());
+        if (btnViewNotes != null) {
+            btnViewNotes.setVisibility(notes.length() > 0 ? View.VISIBLE : View.GONE);
+        }
         if (btnDownloadUpdate != null) {
             btnDownloadUpdate.setVisibility(info.apkUrl != null ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** 弹出完整、可滚动、纯文本排版的更新日志窗口（去掉 Markdown 符号，内容不截断）。 */
+    private void showFullReleaseNotesDialog() {
+        final UpdateChecker.ReleaseInfo info = pendingRelease;
+        if (info == null) {
+            toast("请先点击「检查更新」获取版本信息");
+            return;
+        }
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad, pad, pad);
+        box.setBackgroundResource(R.drawable.bg_dialog);
+
+        TextView title = new TextView(this);
+        title.setText("更新日志 · " + info.displayVersion());
+        title.setTextColor(Color.parseColor("#C9F36A"));
+        title.setTextSize(16);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        box.addView(title);
+
+        TextView body = new TextView(this);
+        String notes = info.notes == null ? "" : info.notes.trim();
+        body.setText(notes.length() > 0 ? notes : "本版本暂无文字更新说明，可点「打开发布页」查看详情。");
+        body.setTextColor(Color.parseColor("#EDF3E9"));
+        body.setTextSize(13);
+        body.setLineSpacing(0, 1.22f);
+        body.setTextIsSelectable(true);
+        int bpad = (int) (10 * getResources().getDisplayMetrics().density);
+        body.setPadding(0, bpad, 0, bpad);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(body);
+        LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        svlp.topMargin = (int) (8 * getResources().getDisplayMetrics().density);
+        box.addView(sv, svlp);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams btnsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnsLp.topMargin = (int) (10 * getResources().getDisplayMetrics().density);
+
+        TextView btnClose = new TextView(this);
+        btnClose.setText("关闭");
+        btnClose.setGravity(android.view.Gravity.CENTER);
+        btnClose.setTextColor(Color.parseColor("#EDF3E9"));
+        btnClose.setTextSize(13);
+        btnClose.setBackgroundResource(R.drawable.bg_btn_ghost);
+        btnClose.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                0, (int) (38 * getResources().getDisplayMetrics().density), 1f);
+        closeLp.setMargins(0, 0, (int) (8 * getResources().getDisplayMetrics().density), 0);
+        btns.addView(btnClose, closeLp);
+
+        if (info.apkUrl != null) {
+            TextView btnDl = new TextView(this);
+            btnDl.setText("下载更新");
+            btnDl.setGravity(android.view.Gravity.CENTER);
+            btnDl.setTextColor(Color.parseColor("#10160D"));
+            btnDl.setTextSize(13);
+            btnDl.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnDl.setBackgroundResource(R.drawable.bg_btn_primary);
+            btnDl.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    startApkDownload();
+                }
+            });
+            btns.addView(btnDl, new LinearLayout.LayoutParams(
+                    0, (int) (38 * getResources().getDisplayMetrics().density), 1f));
+        }
+
+        box.addView(btns, btnsLp);
+        dlg.setContentView(box);
+        android.view.Window w = dlg.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+        dlg.show();
+        if (w != null) {
+            w.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.86),
+                        (int) (getResources().getDisplayMetrics().heightPixels * 0.82));
         }
     }
 
