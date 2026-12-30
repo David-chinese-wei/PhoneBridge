@@ -872,6 +872,19 @@
                     android:textSize="11sp" />
 
                 <TextView
+                    android:id="@+id/btnBtConnectOnly"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_btn_primary"
+                    android:gravity="center"
+                    android:padding="7dp"
+                    android:text="仅用蓝牙连接电脑"
+                    android:textColor="@color/pb_dark_text"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
                     android:id="@+id/tvBtHint"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

@@ -394,6 +394,12 @@ public partial class OverviewPage : UserControl
                 ConnRemoteStatsValue.Text = "未连接";
             }
 
+            string btStatus = _engine.BluetoothStatusText;
+            ConnBtServiceText.Text = "蓝牙服务：" + btStatus;
+            ConnBtServiceText.Foreground = (Brush)FindResource(
+                _engine.BluetoothStatusHasError ? "WarningBrush" : "TextMutedBrush");
+            ConnBtServiceText.ToolTip = btStatus;
+
             // ---------- 虚拟设备状态卡片 ----------
             string vdevVcamState;
             Brush vdevVcamBrush = (Brush)FindResource("TextSecondaryBrush");

@@ -238,6 +238,7 @@
                                 </Border>
                             </UniformGrid>
                             <TextBlock x:Name="ConnLinksDetailText" Text="绿色 = 该链路当前在线；加粗主链路为视频/输入首选" Style="{StaticResource MutedText}" Margin="0,6,0,0" TextWrapping="Wrap" FontSize="11" />
+                            <TextBlock x:Name="ConnBtServiceText" Text="蓝牙服务：正在启动…" Style="{StaticResource MutedText}" Margin="0,4,0,0" TextWrapping="Wrap" FontSize="11" />
                         </StackPanel>
                     </Border>
 

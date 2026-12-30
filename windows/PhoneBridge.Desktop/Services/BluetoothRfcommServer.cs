@@ -2,6 +2,7 @@ using System.IO;
 using System.Runtime.InteropServices.WindowsRuntime;
 using PhoneBridge.Core.Diagnostics;
 using PhoneBridge.Core.Session;
+using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Rfcomm;
 using Windows.Networking.Sockets;
 
@@ -47,15 +48,23 @@ internal sealed class DuplexStream : Stream
 }
 
 /// <summary>
-/// 蓝牙 RFCOMM 链路服务端：注册 SDP 服务（UUID 与 Android 端一致），
-/// 接受手机蓝牙连接后把流交给 PhoneBridgeServer 复用同一套 HELLO/PIN 握手与多链路调度。
+/// 蓝牙 RFCOMM 链路服务端：同时注册 PhoneBridge 自定义 UUID 与标准 SPP UUID 两套 SDP 服务，
+/// 兼容 Android 6.0 等老蓝牙栈的 SDP 查询；接受手机连接后把流交给 PhoneBridgeServer 复用同一套握手与多链路调度。
 /// </summary>
 public sealed class BluetoothRfcommServer : IDisposable
 {
     public static readonly Guid ServiceUuid = new("a4f8e1b0-7c2d-4e35-9a10-6b5c0d8e2f41");
+    public static readonly Guid SppCompatUuid = new("00001101-0000-1000-8000-00805f9b34fb");
 
-    private RfcommServiceProvider? _provider;
-    private StreamSocketListener? _listener;
+    private sealed class ServiceHost
+    {
+        public Guid Uuid;
+        public string Label = string.Empty;
+        public RfcommServiceProvider? Provider;
+        public StreamSocketListener? Listener;
+    }
+
+    private readonly List<ServiceHost> _hosts = new();
     private bool _disposed;
 
     public bool IsRunning { get; private set; }
@@ -69,27 +78,47 @@ public sealed class BluetoothRfcommServer : IDisposable
     {
         try
         {
-            _provider = await RfcommServiceProvider.CreateAsync(RfcommServiceId.FromUuid(ServiceUuid));
-            _listener = new StreamSocketListener();
-            _listener.ConnectionReceived += OnConnectionReceived;
-            try
+            BluetoothAdapter? adapter = await BluetoothAdapter.GetDefaultAsync();
+            if (adapter == null)
             {
-                // 优先要求配对加密，避免未配对设备半路接入导致握手失败
-                await _listener.BindServiceNameAsync(
-                    _provider.ServiceId.AsString(),
-                    SocketProtectionLevel.BluetoothEncryptionWithAuthentication);
+                throw new InvalidOperationException("未检测到电脑蓝牙适配器（请确认已开启蓝牙或使用带蓝牙的主机）");
             }
-            catch (Exception)
+
+            var specs = new[]
             {
-                // 部分旧适配器/系统不支持认证保护，回退到允许空认证
-                await _listener.BindServiceNameAsync(
-                    _provider.ServiceId.AsString(),
-                    SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication);
+                (Uuid: ServiceUuid, Label: "PhoneBridge 自定义服务"),
+                (Uuid: SppCompatUuid, Label: "SPP 兼容服务"),
+            };
+
+            int started = 0;
+            var errors = new List<string>();
+            foreach (var spec in specs)
+            {
+                try
+                {
+                    var host = new ServiceHost { Uuid = spec.Uuid, Label = spec.Label };
+                    await BindHostAsync(host).ConfigureAwait(false);
+                    _hosts.Add(host);
+                    started++;
+                    AppLog.Info($"蓝牙 RFCOMM 已注册 {spec.Label}: {spec.Uuid}");
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{spec.Label}：{ex.Message}");
+                    AppLog.Warn($"蓝牙 RFCOMM 注册失败 {spec.Label}: {ex.Message}");
+                }
             }
-            _provider.StartAdvertising(_listener);
+
+            if (started == 0)
+            {
+                throw new InvalidOperationException(string.Join("；", errors));
+            }
+
             IsRunning = true;
-            LastError = string.Empty;
-            StatusText = "蓝牙 RFCOMM 已就绪（SDP 已注册，等待手机连接）";
+            LastError = errors.Count > 0 ? string.Join("；", errors) : string.Empty;
+            StatusText = errors.Count == 0
+                ? "蓝牙 RFCOMM 已就绪（自定义 + SPP SDP 已注册，等待手机连接）"
+                : $"蓝牙 RFCOMM 部分就绪（{started}/2 服务）：{LastError}";
             AppLog.Info(StatusText);
             return true;
         }
@@ -97,11 +126,58 @@ public sealed class BluetoothRfcommServer : IDisposable
         {
             IsRunning = false;
             LastError = ex.Message;
-            StatusText = $"蓝牙 RFCOMM 启动失败：{ex.Message}";
+            StatusText = $"蓝牙 RFCOMM 启动失败：{ex.Message}（请确认电脑蓝牙已开启、受 Windows 蓝牙设置支持）";
             AppLog.Warn(StatusText);
             Dispose();
             return false;
         }
+    }
+
+    private async Task BindHostAsync(ServiceHost host)
+    {
+        RfcommServiceProvider provider = await RfcommServiceProvider.CreateAsync(
+            RfcommServiceId.FromUuid(host.Uuid));
+        host.Provider = provider;
+        string serviceName = provider.ServiceId.AsString();
+
+        Exception? lastBindError = null;
+        var levels = new[]
+        {
+            SocketProtectionLevel.BluetoothEncryptionWithAuthentication,
+            SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication,
+        };
+
+        foreach (SocketProtectionLevel level in levels)
+        {
+            // 关键：BindServiceNameAsync 失败后 listener 可能处于半绑定状态，
+            // 必须丢弃旧 listener 并新建，否则回退绑定会直接抛“已绑定/无效句柄”。
+            StreamSocketListener listener = new StreamSocketListener();
+            listener.ConnectionReceived += OnConnectionReceived;
+            try
+            {
+                await listener.BindServiceNameAsync(serviceName, level);
+                host.Listener = listener;
+                try
+                {
+                    provider.StartAdvertising(listener, true);
+                }
+                catch (Exception)
+                {
+                    // 部分适配器不支持 radioDiscoverable 重载，退回普通广播
+                    provider.StartAdvertising(listener);
+                }
+                return;
+            }
+            catch (Exception ex)
+            {
+                lastBindError = ex;
+                listener.ConnectionReceived -= OnConnectionReceived;
+                try { listener.Dispose(); } catch { }
+            }
+        }
+
+        try { provider.StopAdvertising(); } catch { }
+        throw lastBindError ?? new InvalidOperationException("RFCOMM 服务绑定失败");
     }
 
     private async void OnConnectionReceived(StreamSocketListener sender, StreamSocketListenerConnectionReceivedEventArgs args)
@@ -118,7 +194,7 @@ public sealed class BluetoothRfcommServer : IDisposable
             Func<Stream, string, string, Task>? handler = OnConnection;
             if (handler != null)
             {
-                await handler(stream, remote, LinkKinds.Bt);
+                await handler(stream, remote, LinkKinds.Bt).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -138,18 +214,20 @@ public sealed class BluetoothRfcommServer : IDisposable
         if (_disposed) return;
         _disposed = true;
         IsRunning = false;
-        if (_provider != null)
+        foreach (ServiceHost host in _hosts)
         {
-            try { _provider.StopAdvertising(); } catch { }
+            if (host.Provider != null)
+            {
+                try { host.Provider.StopAdvertising(); } catch { }
+            }
+            if (host.Listener != null)
+            {
+                try { host.Listener.ConnectionReceived -= OnConnectionReceived; } catch { }
+                try { host.Listener.Dispose(); } catch { }
+                host.Listener = null;
+            }
+            host.Provider = null;
         }
-
-        if (_listener != null)
-        {
-            try { _listener.ConnectionReceived -= OnConnectionReceived; } catch { }
-            try { _listener.Dispose(); } catch { }
-            _listener = null;
-        }
-
-        _provider = null;
+        _hosts.Clear();
     }
 }

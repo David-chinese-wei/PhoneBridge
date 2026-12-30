@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
     private final ArrayDeque<Float> cpuHistory = new ArrayDeque<Float>();
     private long lastPcStatsAt = -1;
     private TextView btnModeWifi, btnModeUsb, btnModeListen;
-    private TextView btnModeListenRole, btnBtEnable, btnBtPick, btnBtPair, tvBtHint;
+    private TextView btnModeListenRole, btnBtEnable, btnBtPick, btnBtConnectOnly, btnBtPair, tvBtHint;
     private View boxWifi, boxUsb, boxListen, boxBt;
     /** 总览连接卡片当前展示面板：0=Wi-Fi, 1=USB, 2=蓝牙, 3=监听。与引擎 mode 解耦，避免未断开时切面板被弹回。 */
     private int homePanel = 0;
@@ -299,6 +299,7 @@ public class MainActivity extends Activity {
         btnModeListenRole = (TextView) findViewById(R.id.btnModeListenRole);
         btnBtEnable = (TextView) findViewById(R.id.btnBtEnable);
         btnBtPick = (TextView) findViewById(R.id.btnBtPick);
+        btnBtConnectOnly = (TextView) findViewById(R.id.btnBtConnectOnly);
         btnBtPair = (TextView) findViewById(R.id.btnBtPair);
         tvBtHint = (TextView) findViewById(R.id.tvBtHint);
         peerList = (LinearLayout) findViewById(R.id.peerList);
@@ -897,9 +898,17 @@ public class MainActivity extends Activity {
                     engine.setEnabledLinks(enabledLinks);
                     toast("已停用蓝牙附加链路");
                 } else {
+                    String mac = engine.getBtDeviceAddress();
+                    if (mac == null || mac.trim().length() == 0) mac = prefs.getBtDeviceAddress();
+                    if (mac == null || mac.trim().length() == 0) {
+                        showBondedBtPicker();
+                        toast("请先选择已配对的电脑蓝牙，再启用蓝牙链路");
+                        refreshUi();
+                        return;
+                    }
                     enabledLinks.add(ChannelScheduler.LINK_BT);
                     engine.setEnabledLinks(enabledLinks);
-                    toast("已启用蓝牙附加链路：请选择已配对电脑，再点「连接」");
+                    toast("已启用蓝牙附加链路：断开重连后生效，或点「仅用蓝牙连接电脑」");
                 }
                 refreshUi();
             }
@@ -908,6 +917,34 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 showBondedBtPicker();
+                refreshUi();
+            }
+        });
+        btnBtConnectOnly.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (engine == null) return;
+                String mac = engine.getBtDeviceAddress();
+                if (mac == null || mac.trim().length() == 0) mac = prefs.getBtDeviceAddress();
+                if (mac == null || mac.trim().length() == 0) {
+                    showBondedBtPicker();
+                    toast("请选择已配对的电脑蓝牙，然后再点「仅用蓝牙连接电脑」");
+                    refreshUi();
+                    return;
+                }
+                enabledLinks.clear();
+                enabledLinks.add(ChannelScheduler.LINK_BT);
+                engine.setEnabledLinks(enabledLinks);
+                engine.setBtDeviceAddress(mac);
+                engine.setMode(BridgeEngine.MODE_BT);
+                prefs.setMode(BridgeEngine.MODE_BT);
+                if (engine.isConnected() || engine.getState() == BridgeEngine.STATE_LISTENING) {
+                    engine.disconnect();
+                }
+                engine.setPin(etPin.getText().toString().trim());
+                engine.connect();
+                lastModeSeen = BridgeEngine.MODE_BT;
+                homePanel = 2;
                 refreshUi();
             }
         });
@@ -1705,7 +1742,8 @@ public class MainActivity extends Activity {
         // 总览标签只做“选面板”，文字固定不变、样式仅在选中状态变化时重设，彻底消除刷新时的跳动与闪动。
         if (mode != lastModeSeen) {
             lastModeSeen = mode;
-            homePanel = mode == BridgeEngine.MODE_USB ? 1 : (mode == BridgeEngine.MODE_LISTEN ? 3 : 0);
+            homePanel = mode == BridgeEngine.MODE_USB ? 1
+                    : (mode == BridgeEngine.MODE_LISTEN ? 3 : (mode == BridgeEngine.MODE_BT ? 2 : 0));
         }
         applyHomeTab(btnModeWifi, homePanel == 0, 0);
         applyHomeTab(btnModeUsb, homePanel == 1, 1);
@@ -1734,8 +1772,17 @@ public class MainActivity extends Activity {
             String mac = e.getBtDeviceAddress();
             if (mac == null || mac.length() == 0) mac = prefs.getBtDeviceAddress();
             String macText = (mac == null || mac.length() == 0) ? "未选择设备" : mac;
-            String txt = "当前蓝牙设备：" + macText + "\n"
-                    + (btActive ? "蓝牙链路在线。" : "开启后点「连接」与主链路并行建立；视频默认走 Wi-Fi/USB，蓝牙承载控制/备用。");
+            String err = e.getLastBluetoothError();
+            String txt;
+            if (btActive) {
+                txt = "当前蓝牙设备：" + macText + "\n蓝牙链路在线。";
+            } else if (err != null && err.length() > 0) {
+                txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
+                        + "\n请确认电脑端已升级到 1.2.9、蓝牙已开启，且手机与电脑已系统配对。";
+            } else {
+                txt = "当前蓝牙设备：" + macText
+                        + "\n点「仅用蓝牙连接电脑」直接连接，或启用蓝牙作为附加链路（断开重连后生效）。";
+            }
             if (!txt.equals(tvBtHint.getText().toString())) tvBtHint.setText(txt);
         }
 
@@ -2140,7 +2187,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.8";
+            return "1.2.9";
         }
     }
 
@@ -2846,6 +2893,14 @@ public class MainActivity extends Activity {
         }
         int mode = engine.getMode();
         String host = etHost.getText().toString().trim();
+        if (mode == BridgeEngine.MODE_BT) {
+            String pin = etPin.getText().toString().trim();
+            prefs.setPin(pin);
+            engine.setPin(pin);
+            engine.connect();
+            refreshUi();
+            return;
+        }
         if (mode == BridgeEngine.MODE_USB) {
             // USB 通过 adb reverse 走 127.0.0.1，绝不覆盖已保存的 Wi-Fi 电脑地址
             host = "127.0.0.1";

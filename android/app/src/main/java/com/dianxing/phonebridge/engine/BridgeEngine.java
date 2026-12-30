@@ -38,11 +38,12 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.8";
+    public static final String APP_VERSION = "1.2.9";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
     public static final int MODE_LISTEN = 2;
+    public static final int MODE_BT = 3;
 
     public static final int STATE_IDLE = 0;
     public static final int STATE_CONNECTING = 1;
@@ -125,7 +126,7 @@ public class BridgeEngine {
         this.appCtx = ctx.getApplicationContext();
         this.prefs = new Prefs(appCtx);
         int m = prefs.getMode();
-        if (m < 0 || m > 2) {
+        if (m < 0 || m > MODE_BT) {
             m = MODE_WIFI;
         }
         this.mode = m;
@@ -603,6 +604,9 @@ public class BridgeEngine {
         if (m == MODE_LISTEN) {
             return "监听模式";
         }
+        if (m == MODE_BT) {
+            return "蓝牙";
+        }
         return "Wi-Fi";
     }
 
@@ -809,7 +813,7 @@ public class BridgeEngine {
             notifyChanged();
             return;
         }
-        if (m < 0 || m > 2) {
+        if (m < 0 || m > MODE_BT) {
             m = MODE_WIFI;
         }
         if (mode == m) {
@@ -942,7 +946,23 @@ public class BridgeEngine {
                     + (pin != null && pin.length() > 0 ? "（需要 PIN）" : "（不校验 PIN）"));
             notifyChanged();
         } else {
-            String primary = (mode == MODE_USB) ? ChannelScheduler.LINK_USB : ChannelScheduler.LINK_WIFI;
+            // 纯蓝牙模式（或用户只启用了蓝牙链路）时，主链路必须是 bt，不能再强行走 Wi-Fi
+            String primary;
+            if (mode == MODE_BT || (!enabledLinks.contains(ChannelScheduler.LINK_WIFI)
+                    && !enabledLinks.contains(ChannelScheduler.LINK_USB)
+                    && enabledLinks.contains(ChannelScheduler.LINK_BT))) {
+                primary = ChannelScheduler.LINK_BT;
+            } else {
+                primary = (mode == MODE_USB) ? ChannelScheduler.LINK_USB : ChannelScheduler.LINK_WIFI;
+            }
+            if (ChannelScheduler.LINK_BT.equals(primary)
+                    && (btDeviceAddress == null || btDeviceAddress.trim().length() == 0)) {
+                conn = null;
+                state = STATE_IDLE;
+                errorEvent("bt_no_device", "尚未选择电脑蓝牙：请在蓝牙面板点「选择已配对电脑」");
+                notifyChanged();
+                return;
+            }
             String wifiHost = resolveWifiHost();
             int wifiPort = prefs.getPort();
             // USB 为主时若 Wi-Fi 可用且用户未禁用 Wi-Fi 附加链路，自动把 Wi-Fi 加入并行链路
@@ -959,7 +979,9 @@ public class BridgeEngine {
             discovery.stop();
             peers = new ArrayList<Discovery.Peer>();
             state = STATE_CONNECTING;
-            statusDetail = ChannelScheduler.displayName(primary)
+            statusDetail = ChannelScheduler.LINK_BT.equals(primary)
+                    ? "蓝牙 RFCOMM " + btDeviceAddress
+                    : ChannelScheduler.displayName(primary)
                     + (ChannelScheduler.LINK_USB.equals(primary) ? " 127.0.0.1:" + Protocol.TCP_PORT
                         : " " + wifiHost + ":" + wifiPort);
             Log.i(TAG, "开始多链路连接（主链路 " + statusDetail + "）");
@@ -1429,8 +1451,13 @@ public class BridgeEngine {
         notifyChanged();
     }
 
-    private static String disconnectReasonText(String reason) {
+    private String disconnectReasonText(String reason) {
         if ("connect_failed".equals(reason)) {
+            if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
+                String err = getLastBluetoothError();
+                return "蓝牙连接失败：" + (err != null && err.length() > 0
+                        ? err : "请确认电脑端已启动 1.2.9、蓝牙已开启且已配对");
+            }
             return "无法连接到电脑，请检查 IP、端口与网络";
         }
         if ("heartbeat_timeout".equals(reason)) {
@@ -1981,6 +2008,15 @@ public class BridgeEngine {
 
     public String getBtDeviceAddress() {
         return btDeviceAddress;
+    }
+
+    /** 最近一次蓝牙链路连接失败原因，供总览蓝牙面板展示。 */
+    public String getLastBluetoothError() {
+        BridgeConnection bt;
+        synchronized (connections) {
+            bt = connections.get(ChannelScheduler.LINK_BT);
+        }
+        return bt == null ? "" : bt.getLastBluetoothError();
     }
 
     /** 手机下发分流计划到电脑（routes / quota / audio_priority）。 */

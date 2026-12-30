@@ -163,6 +163,9 @@ public sealed class BridgeEngine : IDisposable
     public ChannelScheduler Scheduler => _scheduler;
     public bool ServerListening => _server?.IsRunning == true;
     public string ServerErrorText { get; private set; } = string.Empty;
+    /// <summary>蓝牙 RFCOMM 服务当前状态/失败原因，供界面直接展示，避免蓝牙静默不可用。</summary>
+    public string BluetoothStatusText => _btServer?.StatusText ?? "蓝牙服务未启动";
+    public bool BluetoothStatusHasError => _btServer != null && !string.IsNullOrEmpty(_btServer.LastError);
     public string ConnectionMode
     {
         get

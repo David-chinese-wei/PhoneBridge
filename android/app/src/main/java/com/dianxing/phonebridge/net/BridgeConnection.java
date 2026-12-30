@@ -48,6 +48,8 @@ public class BridgeConnection {
 
     /** 蓝牙 RFCOMM 服务 UUID（与 Windows 端 RfcommServiceProvider 一致）。 */
     public static final UUID BT_SERVICE_UUID = UUID.fromString("a4f8e1b0-7c2d-4e35-9a10-6b5c0d8e2f41");
+    /** 标准串口 SPP UUID（Windows 11 同时广播，兼容 Android 6.0 老蓝牙栈的 SDP 查询）。 */
+    public static final UUID BT_SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb");
 
     /** 本端身份与期望初始配置（HELLO / HELLO_ACK 使用）。 */
     public static class LocalInfo {
@@ -56,7 +58,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.8";
+        public String appVersion = "1.2.9";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -142,6 +144,12 @@ public class BridgeConnection {
     private volatile LocalInfo localInfo = new LocalInfo();
     private volatile int reconnectAttempt = 0;
     private volatile String lastPin = "";
+    private volatile String lastBluetoothError = "";
+
+    /** 最近一次蓝牙连接失败原因，供 UI 展示（避免“直接不可用”且无提示）。 */
+    public String getLastBluetoothError() {
+        return lastBluetoothError;
+    }
 
     // guarded by lock
     private Session session;
@@ -318,17 +326,19 @@ public class BridgeConnection {
         }
         final Session s = new Session(ROLE_DIALER);
         Closeable sock = null;
-        java.util.concurrent.ExecutorService connectExec = null;
         try {
             if (!hasBtConnectPermission() || !hasBtScanPermission()) {
-                throw new IOException("bluetooth_permission_denied: 缺少蓝牙连接/扫描权限，请在系统设置授权");
+                throw new IOException("缺少蓝牙连接/扫描权限，请在系统设置授权");
             }
             android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null || !adapter.isEnabled()) {
-                throw new IOException("蓝牙未开启");
+            if (adapter == null) {
+                throw new IOException("本机不支持蓝牙");
+            }
+            if (!adapter.isEnabled()) {
+                throw new IOException("手机蓝牙未开启");
             }
             if (btAddress == null || !btAddress.matches("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")) {
-                throw new IOException("蓝牙 MAC 地址无效: " + btAddress);
+                throw new IOException("尚未选择电脑蓝牙：请在蓝牙面板点「选择已配对电脑」");
             }
             // Android 官方要求：蓝牙扫描期间 RFCOMM connect 极易失败，连接前先取消发现
             try {
@@ -338,59 +348,109 @@ public class BridgeConnection {
             } catch (Throwable ignore) {
                 // 忽略权限差异
             }
-            final android.bluetooth.BluetoothDevice device = adapter.getRemoteDevice(btAddress);
-            try {
-                if (adapter.isDiscovering()) adapter.cancelDiscovery();
-            } catch (Throwable ignore) { }
 
-            // 依次尝试标准 SPP/自定义 UUID 与 RFCOMM 通道 1~5（部分 Windows 蓝牙栈 SDP 查询不到 UUID）
-            java.util.List<android.bluetooth.BluetoothSocket> sockets = new java.util.ArrayList<android.bluetooth.BluetoothSocket>();
-            try { sockets.add(device.createRfcommSocketToServiceRecord(BT_SERVICE_UUID)); } catch (Throwable ignore) { }
-            try { sockets.add(device.createRfcommSocketToServiceRecord(java.util.UUID.fromString("00001101-0000-1000-8000-00805f9b34fb"))); } catch (Throwable ignore) { }
-            for (int ch = 1; ch <= 5; ch++) {
-                try {
-                    java.lang.reflect.Method m = device.getClass().getMethod("createRfcommSocket", int.class);
-                    sockets.add((android.bluetooth.BluetoothSocket) m.invoke(device, ch));
-                } catch (Throwable ignore) {
-                    break;
+            // Android 6.0（API 23）RFCOMM 要求目标设备已在系统蓝牙中配对，否则 SDP / connect 必然失败
+            boolean bonded = false;
+            try {
+                java.util.Set<android.bluetooth.BluetoothDevice> paired = adapter.getBondedDevices();
+                if (paired != null) {
+                    for (android.bluetooth.BluetoothDevice d : paired) {
+                        if (btAddress.equalsIgnoreCase(d.getAddress())) {
+                            bonded = true;
+                            break;
+                        }
+                    }
                 }
+            } catch (Throwable ignore) { }
+            if (!bonded) {
+                throw new IOException("电脑蓝牙尚未与手机配对：请先在手机系统蓝牙设置中配对电脑，再回到 App 选择该设备");
+            }
+
+            final android.bluetooth.BluetoothDevice device = adapter.getRemoteDevice(btAddress);
+
+            // 按需逐个创建候选 socket（不一次性预建全部，避免 Android 6.0 蓝牙栈资源耗尽）。
+            // 关键兼容点：Windows 11 蓝牙适配器常无输入/显示能力，secure socket 要求的“已认证链接密钥”
+            // 会失败，因此必须同时尝试 createInsecureRfcommSocketToServiceRecord；
+            // 并同时覆盖自定义 UUID 与标准 SPP UUID（Windows 端两套 SDP 均已广播）。
+            java.util.List<java.util.concurrent.Callable<android.bluetooth.BluetoothSocket>> candidates =
+                    new java.util.ArrayList<java.util.concurrent.Callable<android.bluetooth.BluetoothSocket>>();
+            candidates.add(new java.util.concurrent.Callable<android.bluetooth.BluetoothSocket>() {
+                @Override public android.bluetooth.BluetoothSocket call() throws Exception {
+                    return device.createRfcommSocketToServiceRecord(BT_SERVICE_UUID);
+                }
+            });
+            candidates.add(new java.util.concurrent.Callable<android.bluetooth.BluetoothSocket>() {
+                @Override public android.bluetooth.BluetoothSocket call() throws Exception {
+                    return device.createInsecureRfcommSocketToServiceRecord(BT_SERVICE_UUID);
+                }
+            });
+            candidates.add(new java.util.concurrent.Callable<android.bluetooth.BluetoothSocket>() {
+                @Override public android.bluetooth.BluetoothSocket call() throws Exception {
+                    return device.createRfcommSocketToServiceRecord(BT_SPP_UUID);
+                }
+            });
+            candidates.add(new java.util.concurrent.Callable<android.bluetooth.BluetoothSocket>() {
+                @Override public android.bluetooth.BluetoothSocket call() throws Exception {
+                    return device.createInsecureRfcommSocketToServiceRecord(BT_SPP_UUID);
+                }
+            });
+            // 最后兜底：部分 Windows 蓝牙栈 SDP 条目 Android 6.0 解析不到，直接尝试 RFCOMM 通道 1~4
+            for (int ch = 1; ch <= 4; ch++) {
+                final int channel = ch;
+                candidates.add(new java.util.concurrent.Callable<android.bluetooth.BluetoothSocket>() {
+                    @Override public android.bluetooth.BluetoothSocket call() throws Exception {
+                        java.lang.reflect.Method m = device.getClass().getMethod("createRfcommSocket", int.class);
+                        return (android.bluetooth.BluetoothSocket) m.invoke(device, channel);
+                    }
+                });
             }
 
             android.bluetooth.BluetoothSocket connected = null;
             String lastErr = "无可用蓝牙通道";
-            for (final android.bluetooth.BluetoothSocket cand : sockets) {
+            String[] labels = { "加密自定义UUID", "非加密自定义UUID", "加密SPP", "非加密SPP",
+                    "通道1", "通道2", "通道3", "通道4" };
+            for (int i = 0; i < candidates.size(); i++) {
                 if (!running) {
-                    closeQuietly(cand);
                     return;
                 }
-                final java.util.concurrent.atomic.AtomicReference<IOException> errRef = new java.util.concurrent.atomic.AtomicReference<IOException>();
-                final java.util.concurrent.ExecutorService exec = Executors.newSingleThreadExecutor(new ThreadFactory() {
-                    @Override public Thread newThread(Runnable r) {
-                        Thread t = new Thread(r, "bt-rfcomm-connect");
-                        t.setDaemon(true);
-                        return t;
-                    }
-                });
+                android.bluetooth.BluetoothSocket cand = null;
+                java.util.concurrent.ExecutorService exec = null;
+                String label = i < labels.length ? labels[i] : ("候选" + (i + 1));
                 try {
+                    cand = candidates.get(i).call();
+                    final android.bluetooth.BluetoothSocket target = cand;
+                    final java.util.concurrent.atomic.AtomicReference<IOException> errRef =
+                            new java.util.concurrent.atomic.AtomicReference<IOException>();
+                    exec = Executors.newSingleThreadExecutor(new ThreadFactory() {
+                        @Override public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "bt-rfcomm-connect");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
                     exec.submit(new Runnable() {
                         @Override public void run() {
-                            try { cand.connect(); } catch (IOException e) { errRef.set(e); }
+                            try { target.connect(); }
+                            catch (IOException e) { errRef.set(e); }
+                            catch (Throwable t) { errRef.set(new IOException(t.toString())); }
                         }
-                    }).get(8, TimeUnit.SECONDS);
+                    }).get(5, TimeUnit.SECONDS);
                     if (errRef.get() == null) {
                         connected = cand;
+                        cand = null; // 成功后交由 Session 持有
+                        log("蓝牙 RFCOMM 连接成功（" + label + "）");
                         break;
                     }
-                    lastErr = errRef.get().getMessage();
+                    lastErr = label + ": " + errRef.get().getMessage();
                 } catch (Throwable t) {
-                    lastErr = t.getMessage() != null ? t.getMessage() : t.toString();
+                    lastErr = label + ": " + (t.getMessage() != null ? t.getMessage() : t.toString());
                 } finally {
-                    exec.shutdownNow();
+                    if (exec != null) exec.shutdownNow();
+                    if (cand != null) closeQuietly(cand);
                 }
-                closeQuietly(cand);
             }
             if (connected == null) {
-                throw new IOException("蓝牙 RFCOMM 连接失败（请确认电脑端 PhoneBridge 已启动、蓝牙已开启且已配对）：" + lastErr);
+                throw new IOException("蓝牙 RFCOMM 连接失败（电脑端需已启动 PhoneBridge 且蓝牙开启、已配对）：" + lastErr);
             }
             sock = connected;
             synchronized (lock) {
@@ -400,18 +460,23 @@ public class BridgeConnection {
                 }
                 session = s;
             }
+            lastBluetoothError = "";
             setState(STATE_HANDSHAKING, "bt handshake");
             android.bluetooth.BluetoothSocket finalBs = connected;
             s.attachStream(finalBs.getInputStream(), finalBs.getOutputStream(), finalBs, initialPin);
         } catch (IOException e) {
             closeQuietly(sock);
-            log("连接失败: " + e.getMessage());
+            String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+            lastBluetoothError = msg;
+            log("蓝牙连接失败: " + msg);
             if (!s.ended.get()) {
                 onSessionEnded(s, "connect_failed");
             }
         } catch (Throwable t) {
             closeQuietly(sock);
-            log("连接异常: " + t);
+            String msg = t.getMessage() != null ? t.getMessage() : t.toString();
+            lastBluetoothError = msg;
+            log("蓝牙连接异常: " + msg);
             if (!s.ended.get()) {
                 onSessionEnded(s, "connect_failed");
             }
@@ -953,7 +1018,10 @@ public class BridgeConnection {
                 if (running && retryable && autoReconnect) {
                     retry = true;
                     int attempt = reconnectAttempt;
-                    if (attempt <= 0) {
+                    if ("bt".equals(link)) {
+                        // 蓝牙一次拨号会依次尝试 8 种候选通道，退避需更长，避免后台连接线程堆积
+                        delay = attempt < 2 ? 3000 : 8000;
+                    } else if (attempt <= 0) {
                         delay = 1000;
                     } else if (attempt == 1) {
                         delay = 2000;

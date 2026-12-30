@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.8`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.9`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -40,6 +40,17 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 协议：**PhoneBridge Core Protocol v1**（`protocol/protocol.md`），帧版本化、通道复用、心跳/超时/自动重连、PIN 配对、幂等状态同步。
 
 ---
+
+## 1.2.9 更新摘要
+
+- **修复蓝牙链路「直接不可用」（Windows 11 + Android 6.0 重点兼容）**：
+  - 电脑端 `BluetoothRfcommServer` 重写：绑定保护级别回退时重建 `StreamSocketListener`（旧版在同一半绑定 listener 上重试导致整个蓝牙服务启动失败）；同时注册 **PhoneBridge 自定义 UUID + 标准 SPP UUID `00001101-...`** 两套 SDP 服务，并开启无线电可被发现广播；启动前检查本机蓝牙适配器与开关状态。
+  - 手机端 `BridgeConnection.bluetoothConnect()` 重写：改为按需逐个创建候选 socket，依次尝试加密/非加密（`createInsecureRfcommSocketToServiceRecord`）的自定义 UUID 与 SPP UUID，最后反射通道 1~4 兜底；Android 6.0 上无输入/显示能力的 Windows 蓝牙适配器不再因 secure link key 认证失败而连不上；单候选超时从 8s 降为 5s，蓝牙失败退避拉长避免线程堆积；提前校验系统配对状态并给出明确原因。
+  - 新增「仅用蓝牙连接电脑」入口：蓝牙面板可一键以纯蓝牙主链路连接（不再被 Wi-Fi 主机地址校验拦截），也可把蓝牙作为 Wi-Fi/USB 之外的并行附加链路。
+- **消除「蓝牙静默不可用」与多链路只显示一个的排查盲区**：
+  - 电脑端概览页「设备与连接」新增 **蓝牙服务状态行**，直接显示就绪 / 部分就绪 / 启动失败原因（如未开蓝牙、无适配器、SDP 绑定失败）。
+  - 手机端蓝牙面板显示最近一次蓝牙失败原因与配对提示；连接失败弹窗改为蓝牙专属文案，不再误报「请检查 IP、端口与网络」。
+  - 双端版本统一升级 **1.2.9**（Android `versionCode 12`，APK 签名指纹不变可覆盖安装；Windows Setup exe / 便携包同步更新）。
 
 ## 1.2.8 更新摘要
 
@@ -103,8 +114,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.8.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.8.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.9.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.9.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 
