@@ -137,6 +137,13 @@ public class ImeEditText extends EditText {
         };
     }
 
+    /** 收起软键盘时清空本地未提交候选文本并复位光标，避免下次点开残留半截拼音。 */
+    public void resetInputState() {
+        try {
+            clearLocalBuffer();
+        } catch (Throwable ignore) { }
+    }
+
     private void clearLocalBuffer() {
         Editable e = getEditableText();
         if (e != null && e.length() > 0) e.clear();

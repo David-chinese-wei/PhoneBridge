@@ -168,10 +168,10 @@ public class TrackpadActivity extends Activity {
             @Override public void onClick(View v) { showTouchpadPage(); }
         });
         tabKeyboard.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showKeyboardPage(true); }
+            @Override public void onClick(View v) { showKeyboardPage(); }
         });
         findViewById(R.id.btnTpKeyboard).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showKeyboardPage(true); }
+            @Override public void onClick(View v) { showKeyboardPage(); }
         });
         findViewById(R.id.btnTpSettings).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -310,6 +310,12 @@ public class TrackpadActivity extends Activity {
         findViewById(R.id.btnHideIme).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { hideImeKeyboard(); }
         });
+        View tapArea = findViewById(R.id.kbImeTapArea);
+        if (tapArea != null) {
+            tapArea.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showImeKeyboard(); }
+            });
+        }
         imeInput.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showImeKeyboard(); }
         });
@@ -361,9 +367,10 @@ public class TrackpadActivity extends Activity {
         tabKeyboard.setTypeface(null, android.graphics.Typeface.NORMAL);
     }
 
-    private void showKeyboardPage(boolean autoShowIme) {
+    private void showKeyboardPage() {
         releaseTouchpad();
         keyboardPageShown = true;
+        hideImeKeyboard(); // 进入键盘页默认收起软键盘，不一直挂着；点击输入区或「调出键盘」才弹出
         tpPage.setVisibility(View.GONE);
         kbPage.setVisibility(View.VISIBLE);
         tabKeyboard.setBackgroundResource(R.drawable.bg_tp_tab_on);
@@ -372,25 +379,21 @@ public class TrackpadActivity extends Activity {
         tabTouchpad.setBackgroundResource(android.R.color.transparent);
         tabTouchpad.setTextColor(0xFFEDF3E9);
         tabTouchpad.setTypeface(null, android.graphics.Typeface.NORMAL);
-        if (autoShowIme) {
-            handler.postDelayed(new Runnable() {
-                @Override public void run() {
-                    if (keyboardPageShown) showImeKeyboard();
-                }
-            }, 180L);
-        }
     }
 
     private void showImeKeyboard() {
         try {
             imeInput.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) imm.showSoftInput(imeInput, InputMethodManager.SHOW_IMPLICIT);
+            if (imm != null) imm.showSoftInput(imeInput, InputMethodManager.SHOW_FORCED);
         } catch (Throwable ignore) { }
     }
 
     private void hideImeKeyboard() {
         try {
+            // 必须先清掉输入框焦点并清除未提交候选，否则焦点仍在时系统会在窗口变化/切页/旋转后自动重新弹出软键盘
+            imeInput.clearFocus();
+            imeInput.resetInputState();
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(imeInput.getWindowToken(), 0);
         } catch (Throwable ignore) { }
@@ -547,6 +550,11 @@ public class TrackpadActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // 返回键优先级：先收起正在弹出的软键盘 → 再切回触控板分页 → 最后退出页面
+        if (imeInput.hasFocus()) {
+            hideImeKeyboard();
+            return;
+        }
         if (keyboardPageShown) {
             showTouchpadPage();
             return;

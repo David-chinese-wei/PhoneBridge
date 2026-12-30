@@ -331,7 +331,7 @@
                 android:gravity="center"
                 android:paddingLeft="10dp"
                 android:paddingRight="10dp"
-                android:text="弹出键盘"
+                android:text="调出键盘"
                 android:textColor="@color/pb_lime"
                 android:textSize="11sp" />
 
@@ -429,18 +429,45 @@
                 android:paddingRight="6dp" />
         </HorizontalScrollView>
 
-        <Space
+        <LinearLayout
+            android:id="@+id/kbImeTapArea"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_marginTop="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tp_surface"
+            android:clickable="true"
+            android:focusable="false"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="⌨  点击这里调出手机键盘"
+                android:textColor="@color/pb_lime"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="不点击就不弹键盘 · 上方修饰键和特殊功能键随时直接可用\n弹出后点「收起键盘」或按手机返回键即可收起"
+                android:textColor="@color/pb_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <com.dianxing.phonebridge.ui.ImeEditText
             android:id="@+id/imeInput"
             android:layout_width="match_parent"
             android:layout_height="46dp"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:background="@color/pb_inset"
-            android:hint="输入法候选区（点此重唤键盘）…"
+            android:focusableInTouchMode="true"
+            android:hint="候选显示框（点击也可调出键盘）…"
             android:imeOptions="actionNone|flagNoEnterAction"
             android:inputType="textMultiLine"
             android:paddingLeft="12dp"
