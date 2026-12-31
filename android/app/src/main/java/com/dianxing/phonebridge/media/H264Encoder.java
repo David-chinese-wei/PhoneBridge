@@ -60,6 +60,8 @@ public class H264Encoder {
     private byte[] pps;
     private byte[] uvScratch;
     private final ArrayBlockingQueue<Task> inputQ = new ArrayBlockingQueue<Task>(2);
+    /** 复用 3 块 NV21 输入缓冲，避免每帧 new 1.4MB 造成 GC 卡顿。 */
+    private final ArrayBlockingQueue<byte[]> freeInputBuffers = new ArrayBlockingQueue<byte[]>(3);
     private final Map<Long, Long> ptsToWallUs = new HashMap<Long, Long>();
     private volatile long encodedFrames;
     private volatile long droppedInputs;
@@ -137,6 +139,9 @@ public class H264Encoder {
         this.surfaceMode = useSurface;
         this.uvScratch = new byte[(width * height) / 2];
         inputQ.clear();
+        freeInputBuffers.clear();
+        int nv21Size = width * height * 3 / 2;
+        for (int i = 0; i < 3; i++) freeInputBuffers.offer(new byte[nv21Size]);
         synchronized (ptsToWallUs) {
             ptsToWallUs.clear();
         }
@@ -258,12 +263,17 @@ public class H264Encoder {
             droppedInputs++;
             return false;
         }
-        byte[] copy = new byte[width * height * 3 / 2];
-        System.arraycopy(nv21, 0, copy, 0, copy.length);
+        byte[] copy = freeInputBuffers.poll();
+        if (copy == null) {
+            droppedInputs++;
+            return false;
+        }
+        System.arraycopy(nv21, 0, copy, 0, width * height * 3 / 2);
         boolean ok = inputQ.offer(new Task(copy, tsUs));
         if (ok) {
             lastInputQueuedMs = System.currentTimeMillis();
         } else {
+            freeInputBuffers.offer(copy);
             droppedInputs++;
         }
         return ok;
@@ -295,7 +305,11 @@ public class H264Encoder {
                 }
                 Task task = inputQ.poll(10, TimeUnit.MILLISECONDS);
                 if (task != null) {
-                    feedInput(task);
+                    try {
+                        feedInput(task);
+                    } finally {
+                        freeInputBuffers.offer(task.nv21);
+                    }
                 }
                 drainOutput(info);
                 long now = System.currentTimeMillis();

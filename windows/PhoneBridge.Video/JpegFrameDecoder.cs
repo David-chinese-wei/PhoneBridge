@@ -183,7 +183,9 @@ public static class JpegFrameDecoder
             {
                 int srcRow = (rot == 180 ? height - 1 - dy : dy) * srcStride;
                 int dstRow = dy * ow * 4;
-                if (!mirror)
+                // 只有「不旋转只镜像以外」的原始方向才能整行原样拷贝。
+                // 180° 即使不镜像也需要水平翻转（以前误走 BlockCopy → 只翻转了行序，像素左右没翻）。
+                if (!mirror && rot == 0)
                 {
                     Buffer.BlockCopy(srcBytes, srcRow, dst, dstRow, ow * 4);
                     return;

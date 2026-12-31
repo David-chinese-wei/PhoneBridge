@@ -1632,12 +1632,7 @@ public sealed class BridgeEngine : IDisposable
                 }));
             }
 
-            if (!session.GetChannelState(StreamChannel.Speaker).IsOn)
-            {
-                _lastSyncedVolume = -1;
-                return;
-            }
-
+            // 双向音量同步不依赖扬声器通道是否开启：只要连着，就保持手机媒体音量 = 电脑音量。
             double volume = ReadDefaultRenderVolume();
             if (volume < 0)
             {

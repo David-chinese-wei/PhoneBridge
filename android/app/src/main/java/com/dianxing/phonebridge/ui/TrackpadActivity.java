@@ -667,16 +667,10 @@ public class TrackpadActivity extends Activity {
         if (!activePointers.isEmpty()) return;
         handler.removeCallbacks(moveFlusher);
         movePending = false;
-        activePointers.put(9001, new float[]{right ? 0.44f : 0.50f, 0.78f});
-        if (right) activePointers.put(9002, new float[]{0.56f, 0.78f});
-        flushTouchNow();
-        handler.postDelayed(new Runnable() {
-            @Override public void run() {
-                activePointers.remove(9001);
-                if (right) activePointers.remove(9002);
-                flushTouchNow();
-            }
-        }, 85L);
+        // 专用按键包：光标保持在电脑当前鼠标位置（不发送假触点，不会把光标拉到固定坐标），
+        // PC 端用 SendInput 做一次 LEFT/RIGHT DOWN+UP 的短点击，绝不再一直按住。
+        BridgeEngine e = engine;
+        if (e != null) e.sendTouchpadPacket(TrackpadPacket.encodeButton(right));
     }
 
     private void flushTouchNow() {

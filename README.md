@@ -45,6 +45,17 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
 
+### 1.2.17（2026-12-31）
+
+- **修复 1.2.16「所有连接方式都连不上」**：
+  - Windows 服务端把同一条 `NetworkStream` 的读/写包进同一个 `BufferedStream`，读缓冲有预读时写入抛 `Cannot write to a BufferedStream...` → 握手成功后立刻 `send_failed` 无限重连。改为独立的读/写缓冲（`DuplexBufferedStream`）。
+  - 蓝牙 RFCOMM 的 `HandleStreamAsync` 在 `session.Run()` 后立即返回，调用方 `finally` 把还在用的流/socket 释放 → 握手后 6–43ms `connection_lost`。改为等 `WaitForClosedAsync()` 会话真正结束才返回。
+- **Android 相机帧率修复（USB 11fps → 提升）**：Camera1 显式设置 preview fps range（30/24/15）；4 个相机回调缓冲直接交给编码线程（去除回调中的 1.4MB 复制）；H.264 编码输入用 3 块复用缓冲（每帧 `new byte[1.4MB]` → 0 分配）。
+- **音量完全双向同步**：手机音量键/音量面板改为调 Android **系统媒体音量**（STREAM_MUSIC），电脑音量变化也直接改手机系统媒体音量（不再只调 App 内 AudioTrack 增益）；不再要求扬声器通道已开启才同步。
+- **触控板点击修复**：左/右按键发送专用 button 包（不携带假触点）→ PC 端 `SendInput` 一次 DOWN+UP；点击不再把光标拉到屏幕固定位置，也不会长按不抬。触控板表面单指轻点仍按手势识别。
+- **多链路操作简化**：总览三张链路卡恢复多选（Wi-Fi / USB / 蓝牙 任意组合），点选后即按新组合连接/自动重连；「链路组合」页的链路按钮点击后立即应用，不再需要再点「应用」。
+- 修复 `TransformBgra32` 180° 旋转未翻转像素（2 个单测）。
+- `.gitignore` 之前误把 CppWinRT 的 `cppwinrt.exe` 隐藏，新克隆无法编 VCam；已纳入仓库。
 ### 1.2.16（2026-12-31）
 
 - **修复总览链路误连与闪断风暴（USB 强制拉起 Wi-Fi / 主链路来回跳）**：

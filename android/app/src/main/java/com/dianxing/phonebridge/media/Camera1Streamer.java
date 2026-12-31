@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Camera1（android.hardware.Camera）采集：
@@ -56,9 +57,8 @@ public class Camera1Streamer {
     private int displayDegrees;
     private HandlerThread encodeThread;
     private Handler encodeHandler;
-    private byte[][] encodeBufs;
-    private final boolean[] encodeBusy = new boolean[2];
-    private int bufIdx;
+    /** 交给编码线程的相机回调缓冲区数量（不再先 memcpy 到第二组缓冲）。 */
+    private final AtomicInteger encodeInFlight = new AtomicInteger(0);
     private volatile CameraCallback cb;
     private volatile boolean stopped;
     private volatile boolean torchOn;
@@ -85,10 +85,6 @@ public class Camera1Streamer {
         encodeThread = new HandlerThread("camera1-encode");
         encodeThread.start();
         encodeHandler = new Handler(encodeThread.getLooper());
-        encodeBufs = new byte[2][];
-        encodeBusy[0] = false;
-        encodeBusy[1] = false;
-        bufIdx = 0;
         handler.post(new Runnable() {
             @Override
             public void run() {
@@ -220,6 +216,31 @@ public class Camera1Streamer {
             previewHeight = chosen.height;
             p.setPreviewSize(previewWidth, previewHeight);
             p.setPreviewFormat(ImageFormat.NV21);
+            // 显式固定到目标帧率的 preview-fps-range（以前没设置，MTK 相机默认范围只跑到 ~10fps）。
+            try {
+                int wantFps = Math.max(1, req.fps) * 1000;
+                List<int[]> ranges = p.getSupportedPreviewFpsRange();
+                int[] pick = null;
+                if (ranges != null) {
+                    for (int[] rg : ranges) {
+                        if (rg == null || rg.length < 2) continue;
+                        if (rg[1] == wantFps && (pick == null || rg[0] > pick[0])) pick = rg;
+                    }
+                    if (pick == null) {
+                        for (int[] rg : ranges) {
+                            if (rg == null || rg.length < 2) continue;
+                            if (rg[1] >= wantFps && (pick == null || rg[1] < pick[1]
+                                    || (rg[1] == pick[1] && rg[0] > pick[0]))) pick = rg;
+                        }
+                    }
+                }
+                if (pick != null) {
+                    p.setPreviewFpsRange(pick[0], pick[1]);
+                    log("相机 preview fps range=" + pick[0] + "-" + pick[1]);
+                }
+            } catch (Throwable ignore) {
+                // 个别机型不支持设置预览帧率范围，保持默认
+            }
             try {
                 List<String> focusModes = p.getSupportedFocusModes();
                 if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
@@ -251,6 +272,7 @@ public class Camera1Streamer {
             int bufSize = previewWidth * previewHeight * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8;
             callbackBuffers = new byte[bufSize];
             c.addCallbackBuffer(callbackBuffers);
+            c.addCallbackBuffer(new byte[bufSize]);
             c.addCallbackBuffer(new byte[bufSize]);
             c.addCallbackBuffer(new byte[bufSize]);
             c.setPreviewCallbackWithBuffer(previewCallback);
@@ -312,34 +334,19 @@ public class Camera1Streamer {
             int h = previewHeight;
             try {
                 if (callback != null && !stopped && w > 0 && h > 0 && data.length >= w * h * 3 / 2) {
-                    // 双缓冲：无空闲编码 buffer 视为编码积压 → 丢帧并计数
-                    int idx = -1;
-                    for (int i = 0; i < 2; i++) {
-                        int cand = (bufIdx + i) % 2;
-                        if (!encodeBusy[cand]) {
-                            idx = cand;
-                            break;
-                        }
-                    }
-                    if (idx < 0) {
+                    // 零拷贝交接：相机回调缓冲直接交给编码线程，等它用完再 addCallbackBuffer 归还。
+                    if (encodeInFlight.get() >= 2) {
                         callback.onFrameDropped();
                         return; // finally 中会归还相机回调缓冲
                     }
-                    bufIdx = (idx + 1) % 2;
                     int size = w * h * 3 / 2;
-                    byte[] buf = encodeBufs[idx];
-                    if (buf == null || buf.length < size) {
-                        buf = new byte[size];
-                        encodeBufs[idx] = buf;
-                    }
-                    System.arraycopy(data, 0, buf, 0, size);
-                    final byte[] frame = buf;
-                    final int fIdx = idx;
+                    final byte[] frame = data;
                     final long tsUs = (System.nanoTime() / 1000L) + wallClockOffsetUs;
                     final int quality = (w >= 1280 || h >= 720) ? JPEG_QUALITY_HD : JPEG_QUALITY_SD;
                     final CameraCallback fc = callback;
-                    encodeBusy[fIdx] = true;
-                    encodeHandler.post(new Runnable() {
+                    final Camera cm = cam;
+                    encodeInFlight.incrementAndGet();
+                    boolean posted = encodeHandler.post(new Runnable() {
                         @Override
                         public void run() {
                             try {
@@ -363,15 +370,21 @@ public class Camera1Streamer {
                             } catch (Throwable t) {
                                 log("JPEG 编码失败: " + t.getMessage());
                             } finally {
-                                encodeBusy[fIdx] = false;
+                                encodeInFlight.decrementAndGet();
+                                safeAddBuffer(cm, frame);
                             }
                         }
                     });
+                    if (!posted) {
+                        encodeInFlight.decrementAndGet();
+                        safeAddBuffer(cam, data);
+                    }
+                    cam = null; // already returned by the encode task (or immediately above)
                 }
             } catch (Throwable t) {
                 log("帧处理失败: " + t.getMessage());
             } finally {
-                safeAddBuffer(cam, data);
+                if (cam != null) safeAddBuffer(cam, data);
             }
         }
     };
@@ -587,6 +600,5 @@ public class Camera1Streamer {
             }
         }
         callbackBuffers = null;
-        encodeBufs = null;
     }
 }

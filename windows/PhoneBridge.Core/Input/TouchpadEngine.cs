@@ -17,6 +17,7 @@ public static class TouchpadWire
 {
     public const byte Version = 1;
     public const byte KindContacts = 1;
+    public const byte KindButton = 2;
     public const int MaxContacts = 5;
     public const int HeaderSize = 3;
     public const int ContactSize = 8;
@@ -54,6 +55,16 @@ public static class TouchpadWire
             float y = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(off + 6, 2)) / 65535f;
             contacts.Add(new TouchContact(id, x, y));
         }
+        return true;
+    }
+
+    /// <summary>专用鼠标按键包：data[2] 0=左键 1=右键，光标不动。</summary>
+    public static bool TryDecodeButton(ReadOnlySpan<byte> data, out bool right)
+    {
+        right = false;
+        if (data.Length < 3 || data[0] != Version || data[1] != KindButton) return false;
+        if (data[2] > 1) return false;
+        right = data[2] == 1;
         return true;
     }
 }
@@ -385,6 +396,20 @@ public sealed class TouchpadEngine : IDisposable
     public void HandleWirePacket(byte[] payload)
     {
         if (payload == null) return;
+        if (TouchpadWire.TryDecodeButton(payload, out bool right))
+        {
+            lock (_sync)
+            {
+                if (!Enabled || _disposed || _mode == ModeUnsupported)
+                {
+                    ReleaseInternal();
+                    return;
+                }
+                // 标准短点击：SendInput 的 DOWN|UP 同时发出，禁用长按拖拽，光标位置不变。
+                MouseButtonEvent(0, right, clickTap: true);
+            }
+            return;
+        }
         if (!TouchpadWire.TryDecode(payload, out List<TouchContact> contacts)) return;
         lock (_sync)
         {

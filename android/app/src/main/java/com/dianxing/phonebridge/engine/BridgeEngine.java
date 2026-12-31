@@ -3,6 +3,7 @@ package com.dianxing.phonebridge.engine;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,7 +40,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.16";
+    public static final String APP_VERSION = "1.2.17";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -68,6 +69,8 @@ public class BridgeEngine {
 
     private final Context appCtx;
     private final Prefs prefs;
+    /** 手机系统媒体音量（STREAM_MUSIC）——音量键、音量面板和电脑音量共用这一套。 */
+    private final AudioManager audioManager;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final CameraController cameraController;
     private final MicStreamer micStreamer = new MicStreamer();
@@ -134,6 +137,7 @@ public class BridgeEngine {
     public BridgeEngine(Context ctx) {
         this.appCtx = ctx.getApplicationContext();
         this.prefs = new Prefs(appCtx);
+        this.audioManager = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
         int m = prefs.getMode();
         if (m < 0 || m > MODE_BT) {
             m = MODE_WIFI;
@@ -143,7 +147,8 @@ public class BridgeEngine {
         this.cameraController.setEnginePreference(prefs.getEnginePref());
         this.cameraController.setFacing(prefs.getFacing());
         this.cameraController.setListener(cameraListener);
-        this.speakerPlayer.setVolume(prefs.getSpeakerVolume());
+        // 音量由手机系统 STREAM_MUSIC 控制（不再额外叠一层 AudioTrack 增益，避免双重缩放）
+        this.speakerPlayer.setVolume(1f);
         this.enabledLinks.addAll(prefs.getEnabledLinks());
         this.btDeviceAddress = prefs.getBtDeviceAddress();
         this.discovery = new Discovery(appCtx, discoveryCallback);
@@ -1592,7 +1597,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.16、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.17、蓝牙已开启且已配对");
             }
             if (mode == MODE_USB || "usb".equals(primaryLinkName)) {
                 return prefs.isUsbDirectMode()
@@ -1907,7 +1912,8 @@ public class BridgeEngine {
         speakerOn = true;
         speakerActual = new Messages.AudioConfig(speakerPlayer.getSampleRate(), speakerPlayer.getChannels());
         speakerPlayer.setInputFormat(rate, channels);
-        speakerPlayer.setVolume(prefs.getSpeakerVolume());
+        speakerPlayer.setVolume(1f);
+        applyMediaVolume(prefs.getSpeakerVolume());
         updateAllAudioFormats(null, rate, channels);
         boolean fallback = (rate != speakerActual.sampleRate || channels != speakerActual.channels);
         Log.i(TAG, "扬声器已开启: " + speakerActual + (fallback ? "（请求 " + rate + "/" + channels + " 不可用，已回退）" : ""));
@@ -2104,13 +2110,44 @@ public class BridgeEngine {
             v = 1f;
         }
         prefs.setSpeakerVolume(v);
-        speakerPlayer.setVolume(v);
+        applyMediaVolume(v);
+        speakerPlayer.setVolume(1f);
         lastLocalVolumeSent = v;
         // 双向音量同步：手机调音量 → 电脑系统音量同步变化
         if (state == STATE_CONNECTED) {
             setPcVolume(v);
         }
         notifyChanged();
+    }
+
+    /** 当前手机系统「媒体音量」比例（0..1）。硬件音量键/系统音量条调的就是这个。 */
+    public float getMediaVolumeRatio() {
+        if (audioManager == null) return prefs.getSpeakerVolume();
+        try {
+            int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (max <= 0) return prefs.getSpeakerVolume();
+            return audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max;
+        } catch (Throwable t) {
+            return prefs.getSpeakerVolume();
+        }
+    }
+
+    /** 把 0..1 音量应用到手机系统媒体音量（与音量键同一套档位，真正改变手机音量）。 */
+    private void applyMediaVolume(float v) {
+        if (v < 0f) v = 0f;
+        if (v > 1f) v = 1f;
+        if (audioManager == null) return;
+        try {
+            int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int idx = Math.round(v * max);
+            if (idx < 0) idx = 0;
+            if (idx > max) idx = max;
+            if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != idx) {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "设置手机媒体音量失败: " + t.getMessage());
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -2272,7 +2309,8 @@ public class BridgeEngine {
 
     /** 手机物理音量键 / UI 音量加减：调本地并同步到电脑，保持两侧一致。 */
     public void adjustVolume(float delta) {
-        setSpeakerVolume(prefs.getSpeakerVolume() + delta);
+        // 以手机真实系统媒体音量为基准（可能不是 prefs 里存的值）
+        setSpeakerVolume(getMediaVolumeRatio() + delta);
     }
 
     public void setAutoReconnect(boolean on) {
@@ -2448,11 +2486,13 @@ public class BridgeEngine {
             }
             float fv = (float) v;
             prefs.setSpeakerVolume(fv);
-            speakerPlayer.setVolume(fv);
+            // 电脑音量变化 → 同步修改手机系统媒体音量（不是只改本 App 的 AudioTrack 增益）
+            applyMediaVolume(fv);
+            speakerPlayer.setVolume(1f);
             lastLocalVolumeSent = fv;
             // 电脑侧下发的音量只在本机生效，绝不回发 set_pc_volume：
             // 否则手机→电脑→手机形成回环，两端音量会来回震荡导致不一致。
-            Log.i(TAG, "电脑侧同步扬声器音量 → " + Math.round(fv * 100) + "%（已抑制回环）");
+            Log.i(TAG, "电脑侧同步手机媒体音量 → " + Math.round(fv * 100) + "%（已抑制回环）");
             notifyChanged();
         } else if (Messages.CMD_MEDIA_STATE.equals(cmd)) {
             Messages.MediaState ms = Messages.MediaState.fromJson(c);

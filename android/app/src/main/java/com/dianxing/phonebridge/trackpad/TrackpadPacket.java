@@ -12,6 +12,7 @@ import java.util.List;
 public final class TrackpadPacket {
     public static final int VERSION = 1;
     public static final int KIND_CONTACTS = 1;
+    public static final int KIND_BUTTON = 2;
     public static final int MAX_CONTACTS = 5;
 
     public static final class Contact {
@@ -36,6 +37,11 @@ public final class TrackpadPacket {
     }
 
     private TrackpadPacket() {}
+
+    /** 专用鼠标按键包：不携带触点坐标（不移动光标），PC 端只做一次标准按下+抬起。 */
+    public static byte[] encodeButton(boolean right) {
+        return new byte[]{ (byte) VERSION, (byte) KIND_BUTTON, (byte) (right ? 1 : 0) };
+    }
 
     public static byte[] encode(List<Contact> contacts) {
         int n = contacts == null ? 0 : Math.min(contacts.size(), MAX_CONTACTS);
