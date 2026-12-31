@@ -59,7 +59,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.15";
+        public String appVersion = "1.2.16";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -144,6 +144,8 @@ public class BridgeConnection {
     private volatile String btAddress = "";
     private volatile LocalInfo localInfo = new LocalInfo();
     private volatile int reconnectAttempt = 0;
+    /** 连续「握手成功后极短时间即断开」次数，用于退避与熔断，防止 1 秒无限闪断。 */
+    private volatile int fastDropStreak = 0;
     private volatile String lastPin = "";
     private volatile String lastBluetoothError = "";
     private volatile String lastBluetoothCipherLabel = "";
@@ -206,6 +208,15 @@ public class BridgeConnection {
                 } else {
                     Session s = session;
                     if (s != null) {
+                        // 只有稳定在线超过阈值才复位退避，避免「握手成功 20ms 就断」把闪断计数清零
+                        if (fastDropStreak > 0 && s.handshakeDone && s.activeSinceMs > 0
+                                && System.currentTimeMillis() - s.activeSinceMs >= ReconnectPolicy.STABLE_ACTIVITY_MS) {
+                            synchronized (lock) {
+                                fastDropStreak = 0;
+                                reconnectAttempt = 0;
+                            }
+                            log("链路稳定在线超过 10s，重连退避已复位");
+                        }
                         try { s.tick(); } catch (Throwable t) { log("tick 异常: " + t); }
                     }
                 }
@@ -291,6 +302,7 @@ public class BridgeConnection {
             }
             running = true;
             reconnectAttempt = 0;
+            fastDropStreak = 0;
         }
         setState(STATE_CONNECTING, host + ":" + port);
         final String pin = initialPin == null ? "" : initialPin;
@@ -314,6 +326,7 @@ public class BridgeConnection {
             btAddress = address == null ? "" : address;
             running = true;
             reconnectAttempt = 0;
+            fastDropStreak = 0;
         }
         setState(STATE_CONNECTING, "bt:" + btAddress);
         final String pin = initialPin == null ? "" : initialPin;
@@ -1015,33 +1028,38 @@ public class BridgeConnection {
         }
         if (isDialer) {
             boolean retry = false;
+            boolean paused = false;
             long delay = 0;
+            long activeDurationMs = s.activeSinceMs > 0 ? System.currentTimeMillis() - s.activeSinceMs : -1;
+            boolean fastDrop = ReconnectPolicy.isFastDrop(activeDurationMs);
+            int streak;
             synchronized (lock) {
+                if (fastDrop) {
+                    fastDropStreak++;
+                    streak = fastDropStreak;
+                } else {
+                    fastDropStreak = 0;
+                    streak = 0;
+                }
+                paused = ReconnectPolicy.shouldPause(streak);
                 // 远端 BYE（例如电脑端“刷新连接”/重启监听）属于可恢复断开，应自动重连；
-                // 只有本地用户主动断开、PIN 失败或握手不可重试错误才不重试。
+                // 只有本地用户主动断开、PIN 失败、握手不可重试错误或连续闪断熔断才不重试。
                 boolean retryable = !s.nonRetryable
                         && !"user_disconnect".equals(reason)
                         && !"pin_failed".equals(reason)
-                        && !"pin_timeout".equals(reason);
+                        && !"pin_timeout".equals(reason)
+                        && !paused;
                 if (running && retryable && autoReconnect) {
                     retry = true;
-                    int attempt = reconnectAttempt;
-                    if ("bt".equals(link)) {
-                        // 蓝牙一次拨号会依次尝试 8 种候选通道，退避需更长，避免后台连接线程堆积
-                        delay = attempt < 2 ? 3000 : 8000;
-                    } else if (attempt <= 0) {
-                        delay = 1000;
-                    } else if (attempt == 1) {
-                        delay = 2000;
-                    } else if (attempt == 2) {
-                        delay = 3000;
-                    } else {
-                        delay = 5000;
-                    }
-                    reconnectAttempt = attempt + 1;
+                    delay = ReconnectPolicy.nextDelayMs(streak, "bt".equals(link), System.nanoTime());
+                    reconnectAttempt++;
                 } else {
                     running = false;
                 }
+            }
+            if (fastDrop) {
+                log("握手后 " + activeDurationMs + "ms 内即断开（连续闪断 " + streak + " 次）"
+                        + (paused ? "，已暂停自动重连" : ""));
             }
             if (retry) {
                 log("连接中断(" + reason + ")，" + delay + "ms 后自动重连");
@@ -1060,8 +1078,9 @@ public class BridgeConnection {
                     }
                 }, delay, TimeUnit.MILLISECONDS);
             } else {
-                setState(STATE_IDLE, reason);
-                cb.onDisconnected(reason, false, 0);
+                String finalReason = paused ? "unstable_link" : reason;
+                setState(STATE_IDLE, finalReason);
+                cb.onDisconnected(finalReason, false, 0);
             }
         } else {
             boolean stillRunning;
@@ -1564,7 +1583,8 @@ public class BridgeConnection {
                     lastReceiveMs = now;
                     lastStatsSentMs = now;
                     lastHeartbeatSentMs = now;
-                    reconnectAttempt = 0;
+                    // 不在此处清零 reconnectAttempt：只有稳定在线超过 STABLE_ACTIVITY_MS 才复位，
+                    // 否则「握手成功即断」会让退避永远停在 1000ms 形成闪断风暴。
                     pinWaiting = false;
                     HandshakeInfo info = new HandshakeInfo();
                     info.dialerSide = true;

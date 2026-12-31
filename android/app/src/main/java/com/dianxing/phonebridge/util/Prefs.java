@@ -29,6 +29,9 @@ public class Prefs {
     private static final String K_MODE = "conn_mode";
     private static final String K_ENABLED_LINKS = "enabled_links";
     private static final String K_BT_MAC = "bt_mac";
+    /** USB 传输方式：false=adb reverse（需 USB 调试授权），true=USB 网络共享直连（免 ADB）。 */
+    private static final String K_USB_DIRECT_MODE = "usb_direct_mode";
+    private static final String K_USB_DIRECT_HOST = "usb_direct_host";
 
     public static final int DEFAULT_PORT = 47811;
 
@@ -169,9 +172,9 @@ public class Prefs {
         return id;
     }
 
-    /** 已启用的物理链路组合，默认 Wi-Fi + USB 并行。 */
+    /** 已启用的物理链路组合；默认仅 Wi-Fi 单链路，避免首次安装就同时拨号两条链路互相抢主。 */
     public Set<String> getEnabledLinks() {
-        String raw = sp.getString(K_ENABLED_LINKS, "wifi,usb");
+        String raw = sp.getString(K_ENABLED_LINKS, "wifi");
         Set<String> out = new HashSet<String>();
         if (raw == null || raw.trim().length() == 0) {
             out.add("wifi");
@@ -203,6 +206,22 @@ public class Prefs {
 
     public void setBtDeviceAddress(String address) {
         sp.edit().putString(K_BT_MAC, address == null ? "" : address.trim()).apply();
+    }
+
+    public boolean isUsbDirectMode() {
+        return sp.getBoolean(K_USB_DIRECT_MODE, false);
+    }
+
+    public void setUsbDirectMode(boolean on) {
+        sp.edit().putBoolean(K_USB_DIRECT_MODE, on).apply();
+    }
+
+    public String getUsbDirectHost() {
+        return sp.getString(K_USB_DIRECT_HOST, "");
+    }
+
+    public void setUsbDirectHost(String host) {
+        sp.edit().putString(K_USB_DIRECT_HOST, host == null ? "" : host.trim()).apply();
     }
 
     /** 通用字符串读写（自定义快捷槽位等扩展数据用）。 */

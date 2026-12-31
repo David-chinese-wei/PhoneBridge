@@ -111,6 +111,12 @@ public class MainActivity extends Activity {
     private final int[] homeTabStyleCache = { -1, -1, -1, -1 };
     private LinearLayout peerList;
     private TextView tvPeersEmpty, tvListenHint, tvUsbHint;
+    private TextView btnUsbDevSettings, btnUsbModeAdb, btnUsbModeDirect, btnUsbDetect, tvUsbDirectStatus;
+    private TextView btnUsbTether, btnUsbRefresh, btnUsbUseWifi;
+    private volatile boolean usbAdbReady = false;
+    private volatile boolean usbTetherReady = false;
+    private EditText etUsbDirectHost;
+    private View boxUsbDirect;
     private EditText etHost, etPort, etPin;
     private TextView btnScan, btnConnect, tvSession;
     private View tileClock, tilePlayer, tileRemote, tileMonitor, tileApps;
@@ -188,6 +194,7 @@ public class MainActivity extends Activity {
     private final TextView[][] linkLaneRows = new TextView[3][3]; // [卡][状态/速率/元信息]
     private TextView tvLaneSummary;
     private final Set<String> enabledLinks = new HashSet<String>();
+    private Runnable pendingLinkSwitch;
     private final boolean[][] routeMatrix = new boolean[3][3];
     private boolean seekQuotaGuard = false;
 
@@ -319,6 +326,16 @@ public class MainActivity extends Activity {
         peerList = (LinearLayout) findViewById(R.id.peerList);
         tvPeersEmpty = (TextView) findViewById(R.id.tvPeersEmpty);
         tvUsbHint = (TextView) findViewById(R.id.tvUsbHint);
+        btnUsbDevSettings = (TextView) findViewById(R.id.btnUsbDevSettings);
+        btnUsbModeAdb = (TextView) findViewById(R.id.btnUsbModeAdb);
+        btnUsbModeDirect = (TextView) findViewById(R.id.btnUsbModeDirect);
+        btnUsbDetect = (TextView) findViewById(R.id.btnUsbDetect);
+        btnUsbTether = (TextView) findViewById(R.id.btnUsbTether);
+        btnUsbRefresh = (TextView) findViewById(R.id.btnUsbRefresh);
+        btnUsbUseWifi = (TextView) findViewById(R.id.btnUsbUseWifi);
+        tvUsbDirectStatus = (TextView) findViewById(R.id.tvUsbDirectStatus);
+        etUsbDirectHost = (EditText) findViewById(R.id.etUsbDirectHost);
+        boxUsbDirect = findViewById(R.id.boxUsbDirect);
         tvListenHint = (TextView) findViewById(R.id.tvListenHint);
         etHost = (EditText) findViewById(R.id.etHost);
         etPort = (EditText) findViewById(R.id.etPort);
@@ -533,12 +550,106 @@ public class MainActivity extends Activity {
                     }
                     engine.setEnabledLinks(enabledLinks);
                     engine.setBtDeviceAddress(btMac);
-                    Toast.makeText(MainActivity.this,
-                            "已保存链路组合：" + enabledLinks + "（断开重连后生效）", Toast.LENGTH_SHORT).show();
-                    applyLinkPlan();
+                    // 组合含 Wi-Fi 且不含 USB 时，确保有可用的局域网电脑 IP
+                    if (enabledLinks.contains(ChannelScheduler.LINK_WIFI)
+                            && !enabledLinks.contains(ChannelScheduler.LINK_USB)) {
+                        String host = etHost != null ? etHost.getText().toString().trim() : "";
+                        if (host.length() == 0 || "127.0.0.1".equals(host) || "localhost".equals(host)) {
+                            host = prefs.getHost();
+                        }
+                        if (host.length() == 0 || "127.0.0.1".equals(host) || "localhost".equals(host)) {
+                            toast("已保存链路组合，但 Wi-Fi 电脑 IP 未填写，无法立即连接");
+                            refreshUi();
+                            return;
+                        }
+                        prefs.setHost(host);
+                    }
+                    int target = enabledLinks.contains(ChannelScheduler.LINK_USB)
+                            ? BridgeEngine.MODE_USB
+                            : (enabledLinks.contains(ChannelScheduler.LINK_WIFI)
+                                ? BridgeEngine.MODE_WIFI : BridgeEngine.MODE_BT);
+                    // 多选组合即时生效：断开当前会话并按新组合重连，不再只保存不生效
+                    boolean wasBusy = engine.getState() != BridgeEngine.STATE_IDLE;
+                    if (wasBusy) engine.disconnect();
+                    engine.setMode(target);
+                    prefs.setMode(target);
+                    homePanel = target == BridgeEngine.MODE_USB ? 1 : (target == BridgeEngine.MODE_BT ? 2 : 0);
+                    lastModeSeen = target;
+                    if (pendingLinkSwitch != null) handler.removeCallbacks(pendingLinkSwitch);
+                    pendingLinkSwitch = new Runnable() {
+                        @Override public void run() {
+                            pendingLinkSwitch = null;
+                            if (engine == null || engine.isBusy()) return;
+                            engine.connect();
+                            // 连接建立后静默下发分流计划，不弹第二条 toast 覆盖提示
+                            handler.postDelayed(new Runnable() {
+                                @Override public void run() {
+                                    if (engine != null && engine.isConnected()) {
+                                        engine.sendLinkPlan(buildLinkPlan());
+                                    }
+                                }
+                            }, 1200);
+                            refreshUi();
+                        }
+                    };
+                    handler.postDelayed(pendingLinkSwitch, wasBusy ? 400 : 0);
+                    toast("已应用链路组合 " + enabledLinksLabel() + "，正在连接…");
                 }
             }
         });
+
+        // USB 首次授权引导与免 ADB 直连模式
+        btnUsbDevSettings.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+                } catch (Throwable t) {
+                    toast("请到 设置 → 关于手机 → 连点「版本号」7 次，再返回开启「USB 调试」");
+                }
+            }
+        });
+        btnUsbModeAdb.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setUsbDirectMode(false);
+                updateUsbModeUi();
+                toast("已选择 ADB 转发（127.0.0.1:47811）");
+            }
+        });
+        btnUsbModeDirect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setUsbDirectMode(true);
+                detectUsbDirectHost();
+                updateUsbModeUi();
+                toast("已选择 USB 网络共享直连（免 ADB）");
+            }
+        });
+        btnUsbDetect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                detectUsbDirectHost();
+            }
+        });
+        btnUsbTether.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent("android.settings.TETHER_SETTINGS"));
+                } catch (Throwable t) {
+                    try { startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS)); }
+                    catch (Throwable ignore) { toast("请到 设置 → 更多连接方式 → USB 网络共享 开启"); }
+                }
+            }
+        });
+        btnUsbRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                refreshUsbDiagnostics();
+            }
+        });
+        btnUsbUseWifi.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toggleHomeLink(0);
+            }
+        });
+        etUsbDirectHost.setText(prefs.getUsbDirectHost());
+        updateUsbModeUi();
 
         // ---- v2 三通道激活中心：小卡点选 + 一键激活流程 ----
         int[] chCardIds = { R.id.chCardVideo, R.id.chCardMic, R.id.chCardSpeaker };
@@ -626,9 +737,13 @@ public class MainActivity extends Activity {
         Toast.makeText(this, sent ? "分流计划已下发双端" : "未连接，计划已保存到本机", Toast.LENGTH_SHORT).show();
     }
 
+    private void showBondedBtPicker() {
+        showBondedBtPicker(null);
+    }
+
     /** 从手机已配对的蓝牙设备里选择电脑（避免手填 MAC；以前该字段为空/填错导致蓝牙永远不连接）。 */
     @android.annotation.SuppressLint("MissingPermission")
-    private void showBondedBtPicker() {
+    private void showBondedBtPicker(final Runnable afterPick) {
         try {
             if (!hasBtConnectPermission()) {
                 requestNeededPermissions();
@@ -668,6 +783,7 @@ public class MainActivity extends Activity {
                             etBtMac.setText(addr);
                             if (engine != null) engine.setBtDeviceAddress(addr);
                             toast("已选择蓝牙设备：" + d.getName() + " " + addr);
+                            if (afterPick != null) handler.post(afterPick);
                         }
                     })
                     .setNeutralButton("系统蓝牙设置", new DialogInterface.OnClickListener() {
@@ -879,7 +995,7 @@ public class MainActivity extends Activity {
         disallowPagerIntercept(sbPcVolume);
         disallowPagerIntercept(sbSpeakerVolume);
 
-        // 常驻三路链路卡片：点击多选/取消链路组合，即时保存，绝不跳系统设置或强制重连
+        // 常驻三路链路卡片：单选互斥，点哪条就只连哪条（点击即生效）
         int[] homeLinkIds = { R.id.homeLinkWifi, R.id.homeLinkUsb, R.id.homeLinkBt };
         for (int i = 0; i < 3; i++) {
             final int idx = i;
@@ -1724,15 +1840,15 @@ public class MainActivity extends Activity {
         boxListen.setVisibility(homePanel == 3 ? View.VISIBLE : View.GONE);
 
         boolean listening = e != null && e.getState() == BridgeEngine.STATE_LISTENING;
-        // 常驻三路链路状态带：在线/连接中/未连接/未启用一目了然，点击卡片即可多选链路
+        // 常驻三路链路状态带：在线/连接中/未连接/未启用一目了然，点击卡片即单选并连接该链路
         updateHomeLinkStrip(e, connected || listening);
 
         boolean btEnabled = enabledLinks.contains(ChannelScheduler.LINK_BT);
         boolean btActive = isLinkActive(e, ChannelScheduler.LINK_BT);
         if (tvBtStatus != null) {
             String btStatus = btActive ? "● 蓝牙链路在线（BT 4.2+ / SPP RFCOMM）"
-                    : (btEnabled ? "◌ 蓝牙已加入组合，点「连接」建立（BT 4.2+ / SPP）"
-                        : "蓝牙 4.2+ / SPP RFCOMM · 点击上方「蓝牙」卡片启用");
+                    : (btEnabled ? "◌ 蓝牙已选中，点「连接」建立（BT 4.2+ / SPP）"
+                        : "蓝牙 4.2+ / SPP RFCOMM · 点击上方「蓝牙」卡片连接");
             if (!Texts.eq(tvBtStatus.getText(), btStatus)) tvBtStatus.setText(btStatus);
             int color = btActive ? R.color.pb_ok : (btEnabled ? R.color.pb_lime : R.color.pb_muted);
             tvBtStatus.setTextColor(getResources().getColor(color));
@@ -1749,11 +1865,11 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.15、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.16、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
-                        + "也可与 Wi-Fi / USB 同时勾选并行。";
+                        + "需要多链路并行可到「多链路」页勾选组合。";
             }
             if (!txt.equals(tvBtHint.getText().toString())) tvBtHint.setText(txt);
         }
@@ -2167,7 +2283,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.15";
+            return "1.2.16";
         }
     }
 
@@ -2525,51 +2641,181 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 总览首页常驻链路卡片：勾选/取消该链路（可多选并行），即时保存到引擎并同步主连接方式。
-     * 空闲时由底部「连接」按组合发起；已连接时不打断现有会话，重连后按新组合建立。
+     * 总览首页三张链路卡：单选互斥，点哪条就只连哪条，点击即生效。
+     * 需要多链路并行时请到「多链路」配置页显式勾选组合，绝不在这里隐式拉起第二条链路。
      */
     private void toggleHomeLink(int idx) {
         if (engine == null) return;
+        if (engine.getMode() == BridgeEngine.MODE_LISTEN && engine.getState() == BridgeEngine.STATE_LISTENING) {
+            toast("监听模式下不能切换拨号链路，请先点「监听」退出");
+            return;
+        }
         String link = ChannelScheduler.ALL_LINKS[idx];
-        boolean turnedOn = false;
-        if (enabledLinks.contains(link)) {
-            if (enabledLinks.size() <= 1) {
-                toast("至少保留一条链路");
-                return;
-            }
-            enabledLinks.remove(link);
-        } else {
-            enabledLinks.add(link);
-            turnedOn = true;
-            if (ChannelScheduler.LINK_BT.equals(link)) {
-                String mac = engine.getBtDeviceAddress();
-                if (mac == null || mac.trim().length() == 0) mac = prefs.getBtDeviceAddress();
-                if (mac == null || mac.trim().length() == 0) {
-                    showBondedBtPicker();
-                }
-            }
-        }
+        int targetMode = com.dianxing.phonebridge.net.LinkSelection.modeOf(link);
+        enabledLinks.clear();
+        enabledLinks.add(link);
         engine.setEnabledLinks(enabledLinks);
-        if (engine.getState() == BridgeEngine.STATE_IDLE) {
-            int cur = engine.getMode();
-            String curLink = cur == BridgeEngine.MODE_USB ? ChannelScheduler.LINK_USB
-                    : (cur == BridgeEngine.MODE_BT ? ChannelScheduler.LINK_BT : ChannelScheduler.LINK_WIFI);
-            if (!enabledLinks.contains(curLink)) {
-                int next = enabledLinks.contains(ChannelScheduler.LINK_WIFI) ? BridgeEngine.MODE_WIFI
-                        : (enabledLinks.contains(ChannelScheduler.LINK_USB) ? BridgeEngine.MODE_USB : BridgeEngine.MODE_BT);
-                engine.setMode(next);
-                prefs.setMode(next);
-                homePanel = next == BridgeEngine.MODE_USB ? 1 : (next == BridgeEngine.MODE_BT ? 2 : 0);
-                lastModeSeen = next;
-            }
+        homePanel = idx;
+        lastModeSeen = targetMode;
+        if (etHost != null) {
+            // 仅改变输入框显示，绝不把 127.0.0.1 写进 Wi-Fi 主机配置
+            etHost.setText(targetMode == BridgeEngine.MODE_USB ? usbHostLabel() : prefs.getHost());
         }
-        String combo = enabledLinksLabel();
-        if (engine.isConnected() || engine.getState() == BridgeEngine.STATE_LISTENING) {
-            toast("链路组合已更新为 " + combo + "，重连后生效");
+        boolean btNeedPick = false;
+        if (ChannelScheduler.LINK_BT.equals(link)) {
+            String mac = engine.getBtDeviceAddress();
+            if (mac == null || mac.trim().length() == 0) mac = prefs.getBtDeviceAddress();
+            btNeedPick = (mac == null || mac.trim().length() == 0);
+        }
+        boolean needDisconnect = engine.getState() != BridgeEngine.STATE_IDLE;
+        if (needDisconnect) {
+            engine.disconnect();
+        }
+        engine.setMode(targetMode);
+        prefs.setMode(targetMode);
+        if (pendingLinkSwitch != null) handler.removeCallbacks(pendingLinkSwitch);
+        final Runnable doConnect = new Runnable() {
+            @Override public void run() {
+                pendingLinkSwitch = null;
+                if (engine == null || engine.isBusy()) return;
+                engine.connect();
+                refreshUi();
+            }
+        };
+        if (ChannelScheduler.LINK_USB.equals(link)) {
+            // 新设备 USB 3.2 Gen2 接 Gen1 / 未授权 ADB 时先给出可操作引导，避免「无任何反应」
+            refreshUsbDiagnostics();
+            pendingLinkSwitch = new Runnable() {
+                @Override public void run() {
+                    if (!usbAdbReady && !usbTetherReady && !prefs.isUsbDirectMode()) {
+                        showUsbGuidance(doConnect);
+                    } else {
+                        doConnect.run();
+                    }
+                }
+            };
         } else {
-            toast("已选链路：" + combo + (turnedOn ? "，点下方「连接」开始" : ""));
+            pendingLinkSwitch = doConnect;
+        }
+        if (btNeedPick) {
+            // 必须先选到已配对的电脑蓝牙再发起连接，否则会以 bt_no_device 闪一下就失败
+            toast("请先选择已配对的电脑蓝牙");
+            showBondedBtPicker(new Runnable() {
+                @Override public void run() {
+                    if (pendingLinkSwitch != null) handler.post(pendingLinkSwitch);
+                }
+            });
+        } else if (needDisconnect) {
+            handler.postDelayed(pendingLinkSwitch, 450);
+            toast("已切换到 " + ChannelScheduler.displayName(link) + "，正在重连…");
+        } else {
+            handler.post(pendingLinkSwitch);
+            toast("已选择 " + ChannelScheduler.displayName(link) + "，正在连接…");
         }
         refreshUi();
+    }
+
+    /** 当前 USB 主机地址标签（ADB 转发 127.0.0.1 / USB 网络共享直连网关 IP）。 */
+    private String usbHostLabel() {
+        if (prefs.isUsbDirectMode()) {
+            String h = prefs.getUsbDirectHost();
+            if (h != null && h.trim().length() > 0) return h.trim();
+            String usbIp = com.dianxing.phonebridge.util.NetworkUtils.getUsbInterfaceIpv4();
+            if (com.dianxing.phonebridge.util.NetworkUtils.isUsbIpv4(usbIp)) {
+                return usbIp.substring(0, usbIp.lastIndexOf('.') + 1) + "1";
+            }
+        }
+        return "127.0.0.1";
+    }
+
+    private void updateUsbModeUi() {
+        boolean direct = prefs.isUsbDirectMode();
+        if (btnUsbModeAdb == null || btnUsbModeDirect == null) return;
+        btnUsbModeAdb.setBackgroundResource(direct ? R.drawable.bg_option : R.drawable.bg_option_on);
+        btnUsbModeAdb.setTextColor(getResources().getColor(direct ? R.color.pb_muted : R.color.pb_dark_text));
+        btnUsbModeDirect.setBackgroundResource(direct ? R.drawable.bg_option_on : R.drawable.bg_option);
+        btnUsbModeDirect.setTextColor(getResources().getColor(direct ? R.color.pb_dark_text : R.color.pb_muted));
+        if (boxUsbDirect != null) boxUsbDirect.setVisibility(direct ? View.VISIBLE : View.GONE);
+    }
+
+    private void detectUsbDirectHost() {
+        String usbIp = com.dianxing.phonebridge.util.NetworkUtils.getUsbInterfaceIpv4();
+        if (com.dianxing.phonebridge.util.NetworkUtils.isUsbIpv4(usbIp)) {
+            String gateway = usbIp.substring(0, usbIp.lastIndexOf('.') + 1) + "1";
+            String saved = prefs.getUsbDirectHost();
+            if (saved == null || saved.trim().length() == 0) {
+                prefs.setUsbDirectHost(gateway);
+            }
+            if (etUsbDirectHost != null) etUsbDirectHost.setText(prefs.getUsbDirectHost());
+            tvUsbDirectStatus.setText("已检测到手机 USB 网卡 " + usbIp + "，电脑 USB 网卡通常为 " + gateway
+                    + "。在手机「设置 → 更多连接方式 → USB 网络共享」开启后点「连接」即可，无需 adb 授权。");
+        } else {
+            tvUsbDirectStatus.setText("未检测到 USB 网络共享网卡：请在手机「设置 → 更多连接方式（或移动网络共享）→ USB 网络共享」开启，"
+                    + "保持数据线连接电脑；若系统不支持该选项，请使用 ADB 转发并在弹窗中允许 USB 调试授权。");
+        }
+    }
+
+    /** 后台探测 ADB 隧道与 USB 网络共享网卡，并把实时结果展示在 USB 面板，避免「无任何反应」。 */
+    private void refreshUsbDiagnostics() {
+        final int port = prefs.getPort() > 0 ? prefs.getPort() : Prefs.DEFAULT_PORT;
+        final String usbIp = com.dianxing.phonebridge.util.NetworkUtils.getUsbInterfaceIpv4();
+        final String gateway = com.dianxing.phonebridge.net.UsbLinkDiagnostics.inferGatewayFromUsbIp(usbIp);
+        usbTetherReady = !gateway.isEmpty();
+        if (usbTetherReady) {
+            String saved = prefs.getUsbDirectHost();
+            if (saved == null || saved.trim().length() == 0) {
+                prefs.setUsbDirectHost(gateway);
+                if (etUsbDirectHost != null) etUsbDirectHost.setText(gateway);
+            }
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final boolean adb = com.dianxing.phonebridge.net.UsbLinkDiagnostics.isAdbTunnelReady(port, 300);
+                usbAdbReady = adb;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (tvUsbDirectStatus == null) return;
+                        String adbText = adb ? "已就绪" : "未建立（电脑端 adb reverse 未生效，或手机未授权 USB 调试）";
+                        String tetherText = usbTetherReady
+                                ? "已开启（手机 " + usbIp + "，电脑网关 " + gateway + "）"
+                                : "未开启（点「开启 USB 网络共享」即可免 ADB 直连）";
+                        tvUsbDirectStatus.setText("USB 实时检测\n· ADB 隧道 127.0.0.1:" + port + "：" + adbText
+                                + "\n· USB 网络共享：" + tetherText
+                                + "\n· USB 3.2 Gen2 接 Gen1 口无反应时换 USB 2.0 口/数据线，或改用 Wi-Fi。");
+                    }
+                });
+            }
+        }, "usb-diag").start();
+    }
+
+    /** 当 USB 两条路径都未就绪时给出明确可操作的引导，而不是无声重试。 */
+    private void showUsbGuidance(final Runnable onProceed) {
+        try {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("USB 尚未就绪")
+                    .setMessage("未检测到电脑 ADB 隧道，也未开启手机 USB 网络共享。\n\n"
+                            + "① ADB：开发者选项 → 开启 USB 调试 → 插数据线 → 手机弹窗勾选「一律允许此计算机」并选「传输文件」；\n"
+                            + "② 免 ADB：开启手机「USB 网络共享」后选直连模式，无需 adb 权限；\n"
+                            + "③ USB 3.2 Gen2 接 Gen1 口若电脑无反应，换 USB 2.0 口或数据线，也可直接用 Wi-Fi。")
+                    .setPositiveButton("改用 Wi-Fi", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface d, int which) { toggleHomeLink(0); }
+                    })
+                    .setNeutralButton("开启 USB 网络共享", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface d, int which) {
+                            try { startActivity(new Intent("android.settings.TETHER_SETTINGS")); }
+                            catch (Throwable t) { toast("请到 设置 → 更多连接方式 → USB 网络共享"); }
+                        }
+                    })
+                    .setNegativeButton("仍要连接", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface d, int which) {
+                            if (onProceed != null) onProceed.run();
+                        }
+                    })
+                    .show();
+        } catch (Throwable t) {
+            toast("USB 尚未就绪：请开启 USB 调试授权或 USB 网络共享，也可改用 Wi-Fi");
+            if (onProceed != null) onProceed.run();
+        }
     }
 
     private String enabledLinksLabel() {
@@ -2715,7 +2961,7 @@ public class MainActivity extends Activity {
                         if (engine == null || engine.getState() != BridgeEngine.STATE_IDLE) return;
                         engine.setMode(targetMode);
                         prefs.setMode(targetMode);
-                        etHost.setText(targetMode == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+                        etHost.setText(targetMode == BridgeEngine.MODE_USB ? usbHostLabel() : prefs.getHost());
                         engine.connect();
                     }
                 }, 400);
@@ -2726,7 +2972,7 @@ public class MainActivity extends Activity {
         engine.setMode(targetMode);
         prefs.setMode(targetMode);
         // 只改变输入框显示，绝不把 127.0.0.1 写进 Wi-Fi 主机配置
-        etHost.setText(targetMode == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+        etHost.setText(targetMode == BridgeEngine.MODE_USB ? usbHostLabel() : prefs.getHost());
         if (!wasOn && ChannelScheduler.LINK_BT.equals(link)) openSystemLinkUi(link);
         toast(wasOn ? "已停用 " + ChannelScheduler.displayName(link)
                 : "已选择 " + ChannelScheduler.displayName(link) + (needReconnect ? "，正在重连…" : "，点「连接」生效"));
@@ -2749,7 +2995,7 @@ public class MainActivity extends Activity {
                     ? BridgeEngine.MODE_USB : BridgeEngine.MODE_WIFI;
             engine.setMode(back);
             prefs.setMode(back);
-            etHost.setText(back == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+            etHost.setText(back == BridgeEngine.MODE_USB ? usbHostLabel() : prefs.getHost());
             homePanel = back == BridgeEngine.MODE_USB ? 1 : 0;
             lastModeSeen = back;
             toast("已退出监听模式（用 Wi-Fi / USB 连接）");
@@ -2960,7 +3206,7 @@ public class MainActivity extends Activity {
             }
         }
         prefs.setMode(mode);
-        etHost.setText(mode == BridgeEngine.MODE_USB ? "127.0.0.1" : prefs.getHost());
+        etHost.setText(mode == BridgeEngine.MODE_USB ? usbHostLabel() : prefs.getHost());
         if (mode == BridgeEngine.MODE_USB && etPort.getText().toString().trim().length() == 0) {
             etPort.setText(String.valueOf(Prefs.DEFAULT_PORT));
         }
@@ -3002,8 +3248,19 @@ public class MainActivity extends Activity {
             return;
         }
         if (mode == BridgeEngine.MODE_USB) {
-            // USB 通过 adb reverse 走 127.0.0.1，绝不覆盖已保存的 Wi-Fi 电脑地址
-            host = "127.0.0.1";
+            // 默认 adb reverse → 127.0.0.1；免 ADB 的 USB 网络共享直连 → 电脑 USB 网卡 IP。
+            // 两者都绝不覆盖已保存的 Wi-Fi 电脑地址。
+            if (prefs.isUsbDirectMode()) {
+                String direct = etUsbDirectHost != null ? etUsbDirectHost.getText().toString().trim() : "";
+                if (direct.length() == 0 || "127.0.0.1".equals(direct) || "localhost".equals(direct)) {
+                    toast("USB 直连需要填写电脑 USB 网卡 IP（如 192.168.42.1），或点「自动检测」");
+                    return;
+                }
+                prefs.setUsbDirectHost(direct);
+                host = direct;
+            } else {
+                host = "127.0.0.1";
+            }
             etHost.setText(host);
         } else {
             if (host.length() == 0 || "127.0.0.1".equals(host) || "localhost".equals(host)) {
@@ -3027,8 +3284,25 @@ public class MainActivity extends Activity {
             pinSyncGuard = false;
         }
         engine.setPin(pin);
-        engine.connect();
-        refreshUi();
+        final Runnable doConnect = new Runnable() {
+            @Override public void run() {
+                if (engine == null || engine.isBusy()) return;
+                engine.connect();
+                refreshUi();
+            }
+        };
+        final boolean checkUsbAdb = mode == BridgeEngine.MODE_USB && !prefs.isUsbDirectMode();
+        if (checkUsbAdb) {
+            refreshUsbDiagnostics();
+            handler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (!usbAdbReady && !usbTetherReady) showUsbGuidance(doConnect);
+                    else doConnect.run();
+                }
+            }, 400);
+        } else {
+            doConnect.run();
+        }
     }
 
     // ---------------------------------------------------------------------

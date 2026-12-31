@@ -39,7 +39,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.15";
+    public static final String APP_VERSION = "1.2.16";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -1074,26 +1074,24 @@ public class BridgeEngine {
             }
             String wifiHost = resolveWifiHost();
             int wifiPort = prefs.getPort();
-            // USB 为主时若 Wi-Fi 可用且用户未禁用 Wi-Fi 附加链路，自动把 Wi-Fi 加入并行链路
-            if (ChannelScheduler.LINK_USB.equals(primary) && isUsableWifiHost(wifiHost)) {
-                enabledLinks.add(ChannelScheduler.LINK_WIFI);
-            }
-            // 主链路必须与用户选择的连接方式一致，不能被 enabledLinks 里的 USB 隐式劫持
-            enabledLinks.add(primary);
             if (ChannelScheduler.LINK_WIFI.equals(primary) && !isUsableWifiHost(wifiHost)) {
                 conn = null;
                 errorEvent("bad_host", "Wi-Fi 方式需要填写电脑局域网 IP（不能是 127.0.0.1），或从“发现的电脑”中选择设备");
                 return;
             }
+            String usbHost = resolveUsbHost();
+            // 严格按用户显式勾选的链路组合建链：总览单选时只建立这一条，
+            // 绝不因为 USB 拨号时有可用 Wi-Fi 地址就隐式把 Wi-Fi 拉起来。
+            List<String> targets = com.dianxing.phonebridge.net.LinkSelection.resolveTargets(primary, enabledLinks);
             discovery.stop();
             peers = new ArrayList<Discovery.Peer>();
             state = STATE_CONNECTING;
             statusDetail = ChannelScheduler.LINK_BT.equals(primary)
                     ? "蓝牙 RFCOMM " + btDeviceAddress
                     : ChannelScheduler.displayName(primary)
-                    + (ChannelScheduler.LINK_USB.equals(primary) ? " 127.0.0.1:" + Protocol.TCP_PORT
+                    + (ChannelScheduler.LINK_USB.equals(primary) ? " " + usbHost + ":" + Protocol.TCP_PORT
                         : " " + wifiHost + ":" + wifiPort);
-            Log.i(TAG, "开始多链路连接（主链路 " + statusDetail + "）");
+            Log.i(TAG, "开始连接（主链路 " + statusDetail + "，本次链路 " + targets + "）");
 
             // 清理旧链路实例与调度映射，避免重连/重复 connect 时残留条目
             synchronized (connections) {
@@ -1106,7 +1104,7 @@ public class BridgeEngine {
             primaryLinkName = primary;
 
             // 主链路：所有链路统一使用按实例归属的 linkCallback，避免副链路晋升为主连接后仍忽略硬件开关
-            String mainHost = ChannelScheduler.LINK_USB.equals(primary) ? "127.0.0.1" : wifiHost.trim();
+            String mainHost = ChannelScheduler.LINK_USB.equals(primary) ? usbHost : wifiHost.trim();
             int mainPort = ChannelScheduler.LINK_USB.equals(primary) ? Protocol.TCP_PORT : wifiPort;
             BridgeConnection main = createLink(primary, mainHost, mainPort, pin, info);
             conn = main;
@@ -1116,11 +1114,11 @@ public class BridgeEngine {
                 main.startDialer(mainHost, mainPort, pin);
             }
 
-            // 附加链路（可任意组合：局域网 + 有线 + 蓝牙）
-            for (String extra : new String[] { ChannelScheduler.LINK_WIFI, ChannelScheduler.LINK_USB, ChannelScheduler.LINK_BT }) {
-                if (extra.equals(primary) || !enabledLinks.contains(extra)) continue;
+            // 附加链路仅在「多链路」配置页显式勾选组合后才建立
+            for (String extra : targets) {
+                if (extra.equals(primary)) continue;
                 if (ChannelScheduler.LINK_WIFI.equals(extra) && !isUsableWifiHost(wifiHost)) continue;
-                String extraHost = ChannelScheduler.LINK_USB.equals(extra) ? "127.0.0.1" : wifiHost.trim();
+                String extraHost = ChannelScheduler.LINK_USB.equals(extra) ? usbHost : wifiHost.trim();
                 int extraPort = ChannelScheduler.LINK_USB.equals(extra) ? Protocol.TCP_PORT : wifiPort;
                 BridgeConnection ec = createLink(extra, extraHost, extraPort, pin, info);
                 if (ChannelScheduler.LINK_BT.equals(extra)) {
@@ -1132,6 +1130,29 @@ public class BridgeEngine {
             linkScheduler.applyPlan(linkScheduler.planJson());
             notifyChanged();
         }
+    }
+
+    /**
+     * 解析 USB 目标主机：
+     * - 默认 ADB 端口转发 → 127.0.0.1:47811（需手机开启 USB 调试并允许本机授权）；
+     * - 免 ADB 的「USB 网络共享直连」→ 使用 RNDIS 网关 IP（如 192.168.42.1 / 192.168.137.1），
+     *   先取用户指定值，未指定时按手机 USB 网卡地址自动推导。
+     */
+    private String resolveUsbHost() {
+        if (prefs.isUsbDirectMode()) {
+            String saved = prefs.getUsbDirectHost();
+            if (saved != null && saved.trim().length() > 0
+                    && !"127.0.0.1".equals(saved.trim()) && !"localhost".equals(saved.trim())) {
+                return saved.trim();
+            }
+            String usbIp = NetworkUtils.getUsbInterfaceIpv4();
+            if (NetworkUtils.isUsbIpv4(usbIp)) {
+                String inferred = usbIp.substring(0, usbIp.lastIndexOf('.') + 1) + "1";
+                prefs.setUsbDirectHost(inferred);
+                return inferred;
+            }
+        }
+        return "127.0.0.1";
     }
 
     /** Wi-Fi 目标必须是有效的局域网地址；127.0.0.1 / localhost 属于 USB 链路，不能混用。 */
@@ -1179,15 +1200,21 @@ public class BridgeEngine {
         return Messages.StreamState.videoOff(null);
     }
 
+    /** 选主链路：当前主链路仍 ACTIVE 时保持粘滞，避免 USB/Wi-Fi 反复闪断时主链路标签来回跳。 */
     private BridgeConnection pickBestActiveLink() {
-        BridgeConnection best = null;
+        String sticky = primaryLinkName;
         synchronized (connections) {
+            if (sticky != null && sticky.length() > 0) {
+                BridgeConnection cur = connections.get(ChannelScheduler.normalize(sticky));
+                if (cur != null && cur.getState() == BridgeConnection.STATE_ACTIVE) return cur;
+            }
+            BridgeConnection best = null;
             for (BridgeConnection c : new java.util.LinkedHashSet<BridgeConnection>(connections.values())) {
                 if (c == null || c.getState() != BridgeConnection.STATE_ACTIVE) continue;
                 if (best == null || linkPriority(c.getLink()) > linkPriority(best.getLink())) best = c;
             }
+            return best;
         }
-        return best;
     }
 
     private void handleDialLinkConnected(final String link, BridgeConnection owner, BridgeConnection.HandshakeInfo info) {
@@ -1565,7 +1592,12 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.15、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.16、蓝牙已开启且已配对");
+            }
+            if (mode == MODE_USB || "usb".equals(primaryLinkName)) {
+                return prefs.isUsbDirectMode()
+                        ? "USB 网络共享直连失败：请确认手机已开启「USB 网络共享」、电脑 IP 正确且电脑端已启动"
+                        : "ADB 隧道未建立：请开启「USB 调试」并在手机弹窗勾选允许本机，或改用 USB 网络共享直连（免 ADB）";
             }
             return "无法连接到电脑，请检查 IP、端口与网络";
         }
@@ -1586,6 +1618,9 @@ public class BridgeEngine {
         }
         if ("write_failed".equals(reason)) {
             return "网络发送失败，连接已断开";
+        }
+        if ("unstable_link".equals(reason)) {
+            return "该链路短时间反复断开，已暂停自动重连；请确认电脑端已启动同版本、网线/Wi-Fi 正常后重新点选链路";
         }
         if ("connection_closed".equals(reason)) {
             return "连接已被对端关闭";

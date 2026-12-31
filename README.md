@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.15`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.16`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -44,6 +44,20 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.16（2026-12-31）
+
+- **修复总览链路误连与闪断风暴（USB 强制拉起 Wi-Fi / 主链路来回跳）**：
+  - 删除 `BridgeEngine.connect()` 中「USB 为主且检测到 Wi-Fi 地址就自动把 Wi-Fi 加入链路组合」的隐式逻辑，连接过程不再篡改用户勾选的链路集合；默认链路组合改为单条 Wi-Fi。
+  - 总览页三张链路卡改为**单选互斥、点击即连接**：点 Wi-Fi 只连 Wi-Fi，点 USB 只连 USB，点蓝牙只连蓝牙；需要多链路并行时到「多链路」配置页显式勾选组合，并改为点「应用」即时断开重连生效。
+  - 修复「握手成功几十毫秒即被关闭 → 清零重连计数 → 永远 1000ms 无限闪断」的死循环：新增连续闪断统计与指数退避（1/2/4/8/15s + 抖动），连续 6 次短时断开自动暂停该链路重连并给出明确提示；只有稳定在线超过 10 秒才复位退避。主链路增加粘滞，在线时不再被更高优先级链路抢占，消除「当前主链路=USB/Wi-Fi」来回跳。
+  - 修复点击蓝牙卡时未选配对电脑就先发起连接导致 `bt_no_device` 闪退的问题：先选配对设备再自动连接。
+- **USB 新设备兼容性与首次授权引导（含免 ADB 直连）**：
+  - USB 面板新增实时诊断：后台探测 `127.0.0.1:47811` ADB 隧道与手机 RNDIS「USB 网络共享」网卡，显示「已就绪 / 未建立」及具体解决步骤；点 USB 卡或「连接」时若两条路径都未就绪，弹出可操作引导（打开开发者选项 / 开启 USB 网络共享 / 一键改用 Wi-Fi），不再「无任何反应」。
+  - 新增**免 ADB 的 USB 网络共享直连**模式：开启手机「USB 网络共享」后由 RNDIS 网卡自动推导电脑网关 IP（如 `192.168.42.1` / `192.168.137.1`），也可手动指定；链路仍按 USB 处理，无需 adb reverse、无需 USB 调试授权。
+  - 针对 USB 3.2 Gen2 手机接 USB 3.2 Gen1 电脑口识别异常的情况，明确提示换 USB 2.0 口/数据线或改用 Wi-Fi/蓝牙，避免整个软件不可用。
+- **电脑端左上角品牌图标统一 3A**：Windows WPF 主窗口左上角由旧「PB」文字块替换为 3A 荧光绿底墨黑桥扣图标，Linux 顶栏同步加入 3A 图标；窗口/任务栏图标仍为同一图形源。
+- 同步产出 Android / Windows 10·11 / Linux 全平台 **1.2.16** 安装包。
 
 ### 1.2.15（2026-12-31）
 
@@ -219,9 +233,9 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.15.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.15.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
-- **Linux（x86_64）**：从 GitHub Releases `v1.2.15` 选择 `PhoneBridge-1.2.15-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.15_amd64.deb`（`sudo apt install ./phonebridge_1.2.15_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.15-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.16.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.16.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Linux（x86_64）**：从 GitHub Releases `v1.2.16` 选择 `PhoneBridge-1.2.16-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.16_amd64.deb`（`sudo apt install ./phonebridge_1.2.16_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.16-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 

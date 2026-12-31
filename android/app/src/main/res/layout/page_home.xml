@@ -675,7 +675,7 @@
                     android:textSize="9sp" />
             </LinearLayout>
 
-            <!-- 常驻多链路状态带：三路状态同屏可见，点卡片勾选/取消该链路（多选并行） -->
+            <!-- 常驻三路状态带：三路状态同屏可见，点卡片单选并立即连接该链路（多链路并行请到「多链路」页勾选） -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="44dp"
@@ -980,13 +980,142 @@
                     android:visibility="gone">
 
                     <TextView
+                        android:id="@+id/btnUsbDevSettings"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center"
+                        android:padding="6dp"
+                        android:text="打开「开发者选项」（首次开启 USB 调试）"
+                        android:textColor="@color/pb_text"
+                        android:textSize="11sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnUsbTether"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginRight="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:gravity="center"
+                            android:padding="6dp"
+                            android:text="开启 USB 网络共享"
+                            android:textColor="@color/pb_text"
+                            android:textSize="10sp" />
+
+                        <TextView
+                            android:id="@+id/btnUsbRefresh"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:gravity="center"
+                            android:padding="6dp"
+                            android:text="重新检测 USB"
+                            android:textColor="@color/pb_text"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnUsbModeAdb"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginRight="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_option_on"
+                            android:gravity="center"
+                            android:padding="6dp"
+                            android:text="ADB 转发（需授权）"
+                            android:textColor="@color/pb_dark_text"
+                            android:textSize="10sp" />
+
+                        <TextView
+                            android:id="@+id/btnUsbModeDirect"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_option"
+                            android:gravity="center"
+                            android:padding="6dp"
+                            android:text="USB 网络共享（免 ADB）"
+                            android:textColor="@color/pb_muted"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/boxUsbDirect"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <EditText
+                            android:id="@+id/etUsbDirectHost"
+                            android:layout_width="match_parent"
+                            android:layout_height="34dp"
+                            android:background="@drawable/bg_input"
+                            android:hint="电脑 USB 网卡 IP，如 192.168.42.1"
+                            android:inputType="text"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="@color/pb_text"
+                            android:textColorHint="@color/pb_muted"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/btnUsbDetect"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="end"
+                            android:layout_marginTop="3dp"
+                            android:padding="2dp"
+                            android:text="自动检测 USB 直连地址 ›"
+                            android:textColor="@color/pb_lime"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvUsbDirectStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:lineSpacingExtra="1dp"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="10sp" />
+
+                    <TextView
                         android:id="@+id/tvUsbHint"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
                         android:lineSpacingExtra="1dp"
-                        android:text="USB 连接说明（adb reverse）\n1. 数据线连接手机与电脑并开启“USB 调试”\n2. 电脑端 PhoneBridge 自动执行 adb reverse tcp:47811 tcp:47811\n3. 点击下方「连接」连接 127.0.0.1:47811"
+                        android:text="新设备首次使用 USB：\n① ADB 转发：开启「USB 调试」→ 插数据线 → 手机弹窗勾选「一律允许此计算机」并点允许 → 电脑端自动执行 adb reverse 后连 127.0.0.1:47811。\n② 免 ADB：直接在手机开启「USB 网络共享」，电脑端无需 adb 权限，直连电脑 USB 网卡 IP:47811。\n③ USB 3.2 Gen2 接 Gen1 口若电脑无反应，换 USB 2.0 口或数据线，或改用 Wi-Fi / 蓝牙。"
                         android:textColor="@color/pb_muted"
+                        android:textSize="10sp" />
+
+                    <TextView
+                        android:id="@+id/btnUsbUseWifi"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="end"
+                        android:layout_marginTop="3dp"
+                        android:padding="2dp"
+                        android:text="USB 识别不了？一键改用 Wi-Fi ›"
+                        android:textColor="@color/pb_lime"
                         android:textSize="10sp" />
                 </LinearLayout>
 
