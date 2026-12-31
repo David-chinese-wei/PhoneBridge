@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.11`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.16`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -34,7 +34,7 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 | 麦克风 | AudioRecord 16k/44.1k/48k 单声道 PCM16 | 接收 → 虚拟麦克风（NAudio WasapiOut → `CABLE Input`）、电平监测、真实设备状态 |
 | 扬声器 | AudioTrack 48k/44.1k 立体声播放、音量调节 | WASAPI Loopback 捕获系统输出 → 重采样 PCM16 → 回传手机、电平监测 |
 | 触控板 | 独立模块「触控板」分页：最多 5 触点采集、左侧快捷工具栏、折叠灵敏度面板、屏幕方向切换、左/右键轻点 | 驱动模式（自带 UMDF2 + 系统 VHF 精确触控板驱动，`0x61` → PTP Report）→ Win11 原生注入（修复句柄赋值）→ `SendInput` / Linux uinput / XTest |
-| 电脑键盘 | 同一模块「键盘」分页：调用系统默认输入法（中文候选确认后上屏）+ 粘滞修饰键 + 电脑特殊键条（`0x62`） | Windows `SendInput` Unicode + 快捷键组合（支持中文/emoji）；Linux uinput/XTest；macOS 不支持 |
+| 电脑键盘 | 同一模块「键盘」分页：调用系统默认输入法（中文候选确认后上屏）+ 粘滞修饰键 + 一键快捷键槽位（预置 Ctrl+A/C/V/X/Z 等 + 6 个自定义槽，长按编辑）+ 电脑特殊键条（`0x62`） | Windows `SendInput` Unicode + 快捷键组合（支持中文/emoji）；Linux uinput/XTest；macOS 不支持 |
 | 控制与状态 | 三通道独立开关、参数设置、运行状态、日志、权限引导 | 三模块开关、设置中心、实时性能（FPS/码率/RTT/丢帧/CPU/内存）、日志、系统托盘、开机启动、最小化到托盘 |
 
 协议：**PhoneBridge Core Protocol v1**（`protocol/protocol.md`），帧版本化、通道复用、心跳/超时/自动重连、PIN 配对、幂等状态同步。
@@ -44,6 +44,53 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.16（2026-12-31）
+
+- **修复总览链路误连与闪断风暴（USB 强制拉起 Wi-Fi / 主链路来回跳）**：
+  - 删除 `BridgeEngine.connect()` 中「USB 为主且检测到 Wi-Fi 地址就自动把 Wi-Fi 加入链路组合」的隐式逻辑，连接过程不再篡改用户勾选的链路集合；默认链路组合改为单条 Wi-Fi。
+  - 总览页三张链路卡改为**单选互斥、点击即连接**：点 Wi-Fi 只连 Wi-Fi，点 USB 只连 USB，点蓝牙只连蓝牙；需要多链路并行时到「多链路」配置页显式勾选组合，并改为点「应用」即时断开重连生效。
+  - 修复「握手成功几十毫秒即被关闭 → 清零重连计数 → 永远 1000ms 无限闪断」的死循环：新增连续闪断统计与指数退避（1/2/4/8/15s + 抖动），连续 6 次短时断开自动暂停该链路重连并给出明确提示；只有稳定在线超过 10 秒才复位退避。主链路增加粘滞，在线时不再被更高优先级链路抢占，消除「当前主链路=USB/Wi-Fi」来回跳。
+  - 修复点击蓝牙卡时未选配对电脑就先发起连接导致 `bt_no_device` 闪退的问题：先选配对设备再自动连接。
+- **USB 新设备兼容性与首次授权引导（含免 ADB 直连）**：
+  - USB 面板新增实时诊断：后台探测 `127.0.0.1:47811` ADB 隧道与手机 RNDIS「USB 网络共享」网卡，显示「已就绪 / 未建立」及具体解决步骤；点 USB 卡或「连接」时若两条路径都未就绪，弹出可操作引导（打开开发者选项 / 开启 USB 网络共享 / 一键改用 Wi-Fi），不再「无任何反应」。
+  - 新增**免 ADB 的 USB 网络共享直连**模式：开启手机「USB 网络共享」后由 RNDIS 网卡自动推导电脑网关 IP（如 `192.168.42.1` / `192.168.137.1`），也可手动指定；链路仍按 USB 处理，无需 adb reverse、无需 USB 调试授权。
+  - 针对 USB 3.2 Gen2 手机接 USB 3.2 Gen1 电脑口识别异常的情况，明确提示换 USB 2.0 口/数据线或改用 Wi-Fi/蓝牙，避免整个软件不可用。
+- **电脑端左上角品牌图标统一 3A**：Windows WPF 主窗口左上角由旧「PB」文字块替换为 3A 荧光绿底墨黑桥扣图标，Linux 顶栏同步加入 3A 图标；窗口/任务栏图标仍为同一图形源。
+- 同步产出 Android / Windows 10·11 / Linux 全平台 **1.2.16** 安装包。
+
+### 1.2.15（2026-12-31）
+
+- **键盘快捷键槽位与自定义组合键（参考「自定义键盘(可定义组合键)」交互）**：
+  - 键盘页新增一排**一键快捷键槽位**：预置 `Ctrl+A / Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+Z / Ctrl+Shift+Esc / Shift+Win+S / Alt+F4`，点击即发组合键，无需先点亮修饰键再用输入法打字；另预留 **6 个空白自定义槽位**。
+  - 点空白槽位或**长按任意槽位**打开自定义编辑器：多选 Ctrl / Shift / Alt / Win 修饰键 + 从 A–Z、0–9、F1–F12、Esc/Tab/Enter/方向键等主键网格中点选，实时预览组合名，支持保存、删除槽位与恢复默认预设；槽位本地持久化，重启不丢。
+  - 同时修复「点亮修饰键 + 手机输入法打字」的组合键触发：取提交文本首个 ASCII 字母/数字（兼容中文输入法一次提交 `"c "` 或先结束组合态），并加 150ms 同键去重，避免重复触发。
+  - 快捷键不弹软键盘即可使用，保持「点击才调出键盘」；同步产出 Android / Windows 10·11 / Linux 全平台 **1.2.15** 安装包。
+
+### 1.2.14（2026-12-31）
+
+- **彻底移除码率硬上限，按所选分辨率/帧率跑满链路实际能力**：
+  - 删除 `H264Encoder.chooseBitrate` 的 24Mbps 与自适应控制器的 40Mbps 固定封顶（仅保留 `int` 类型溢出保护），不再出现「设定上限后实际速率只跑到上限百分之几」的问题；起步码率提高到约 `0.40 bit/pixel`（720p30 ≈ 11Mbps、1080p30 ≈ 25Mbps），给 VBR 硬编留足余量。
+  - 自适应探测重构为**无上限 AIMD + 产出饱和检测**：无拥塞时持续乘性上调目标码率，不设「实测达到目标百分之几」的限速门槛；出现积压/丢帧/高 RTT 时退让到贴近实测吞吐，只给音频与控制帧留少量余量；连续上调后实测吞吐不再增长时动态停在饱和点，链路转好后继续上探。
+  - 拥塞丢帧改为**只统计当前视频承载链路**，避免蓝牙等其它链路丢帧误压 Wi-Fi / USB 视频码率；`linkSnapshots().maxMbps` 改名 `refMbps` 并明确其仅为选路打分权重、不是带宽上限。
+  - 「速率探测」日志增加饱和轮次，便于确认编码器产出是否已到顶；新增单测验证起步码率无 24Mbps 封顶且无整数溢出。
+  - 同步产出 Android / Windows 10·11 / Linux 全平台 **1.2.14** 安装包。
+
+### 1.2.13（2026-12-31）
+
+- **传输速率全面优化（Wi-Fi / USB2.0 重点，不设人为带宽上限）**：
+  - **H.264 码率无上限自适应探测（AIMD）**：按当前分辨率/帧率对应的基准码率起步，每 1.5 秒依据实测发送速率、队列积压、丢帧增量与 RTT 乘性上调探测链路真实容量，出现拥塞时乘性退让；仅保留 40Mbps 防溢出护栏，不做业务限速，USB / Wi-Fi 能跑多高跑多高，稳态下自然为音频与控制帧预留约 10~15% 余量。支持通过 `MediaCodec.setParameters(KEY_BIT_RATE)` 在编码运行中动态调速，兼容 Android 6.0。
+  - **发送/接收 IO 吞吐优化**：Android 帧头与负载分离写入消除每帧整帧内存拷贝；TCP 输出加 64KB 缓冲并按延迟策略刷出（控制/音频立即刷出，视频在队列排空或 8ms 时刷出），发送缓冲提升至 512KB；电脑端接收缓冲提升至 2MB 并加 64KB 缓冲流，大幅减少 24 字节帧头带来的系统调用。
+  - **拥塞判定修复**：视频队列容量提升至 10 帧，拥塞阈值放宽至 8 帧、RTT 滞回放宽至 1500ms，且按具体链路（而非主会话）读取队列水位，避免 USB/Wi-Fi 稍有波动就丢 P 帧并反复请求 IDR 导致吞吐塌缩。
+  - **速率诊断日志**：每 3 秒输出一次视频承载链路的实测 kbps、自适应目标码率、视频/音频积压、丢帧增量与 RTT，便于定位瓶颈在采集编码端还是链路传输端。
+  - 同步产出 Android / Windows 10·11 / Linux 全平台 **1.2.13** 安装包。
+
+### 1.2.12（2026-12-31）
+
+- **三端应用图标统一为「荧光绿桥扣」方案（3A）**：
+  - Android 端 `mipmap-*`（mdpi / hdpi / xhdpi / xxhdpi / xxxhdpi，含圆形图标）、自适应图标背景 `#C9F36A` 与透明前景全部替换为新版桥扣图形，解决 Android 1.2.11 仍显示旧「手机 + 箭头」图标的问题；Windows 10/11 与 Linux 保持同一套图标，**Android / Windows 10·11 / Linux 三端图标完全一致**。
+  - 图形为荧光青柠绿（`#C9F36A`）圆角底 + 墨黑（`#0D1611`）双开口环与中央横梁，呼应 App 内荧光绿品牌色，在 16–64px 小尺寸下仍保持清晰辨识度。
+  - 同步更新 Android / Windows / Linux 版本号与安装包，全平台统一 **1.2.12**。
 
 ### 1.2.11（2026-12-31）
 
@@ -186,9 +233,9 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.11.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.11.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
-- **Linux（x86_64）**：从 GitHub Releases `v1.2.11` 选择 `PhoneBridge-1.2.11-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.11_amd64.deb`（`sudo apt install ./phonebridge_1.2.11_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.11-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.16.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.16.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Linux（x86_64）**：从 GitHub Releases `v1.2.16` 选择 `PhoneBridge-1.2.16-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.16_amd64.deb`（`sudo apt install ./phonebridge_1.2.16_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.16-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 
