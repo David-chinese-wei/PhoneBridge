@@ -378,7 +378,19 @@ public sealed class ChannelScheduler
             : null;
         double quota = control ? 100 : (route?.Quota ?? 100);
 
-        if (audio && _audioSticky.TryGetValue(channel, out string? stickyLink))
+        // 链路优先级：USB 在线时只用 USB；没有 USB 才轮到 Wi-Fi / 蓝牙（同级次优先）。
+        bool usbActiveAllowed = false;
+        foreach (LinkState usbState in _links.Values)
+        {
+            if (usbState.Session.IsClosed) continue;
+            if (!string.Equals(usbState.Link, LinkKinds.Usb, StringComparison.OrdinalIgnoreCase)) continue;
+            if (allowed != null && !allowed.Contains(usbState.Link)) continue;
+            usbActiveAllowed = true;
+            break;
+        }
+
+        if (audio && _audioSticky.TryGetValue(channel, out string? stickyLink)
+            && (!usbActiveAllowed || string.Equals(stickyLink, LinkKinds.Usb, StringComparison.OrdinalIgnoreCase)))
         {
             foreach (LinkState state in _links.Values)
             {
@@ -395,7 +407,7 @@ public sealed class ChannelScheduler
         bool avoidBt = channel == "video" && (allowed == null || !allowed.Contains(LinkKinds.Bt))
             && _links.Values.Any(l => !l.Session.IsClosed && l.Link != LinkKinds.Bt);
 
-        LinkState? best = PickScoredLocked(channel, allowed, avoidBt, audio, control, quota);
+        LinkState? best = PickScoredLocked(channel, allowed, avoidBt, audio, control, quota, usbActiveAllowed);
         if (best == null && allowed != null)
         {
             // 分流白名单兜底：指定链路全部不在线时，回退到任意在线链路，绝不静默丢光所有数据
@@ -414,7 +426,7 @@ public sealed class ChannelScheduler
         return best;
     }
 
-    private LinkState? PickScoredLocked(string channel, HashSet<string>? allowed, bool avoidBt, bool audio, bool control, double quota)
+    private LinkState? PickScoredLocked(string channel, HashSet<string>? allowed, bool avoidBt, bool audio, bool control, double quota, bool usbOnly = false)
     {
         LinkState? best = null;
         double bestScore = double.MaxValue;
@@ -422,6 +434,7 @@ public sealed class ChannelScheduler
         {
             if (state.Session.IsClosed) continue;
             if (allowed != null && !allowed.Contains(state.Link)) continue;
+            if (usbOnly && state.Link != LinkKinds.Usb) continue;
             if (avoidBt && state.Link == LinkKinds.Bt) continue;
 
             double mbps = _plan.LinkMbps.TryGetValue(state.Link, out double m) ? m : LinkKinds.ReferenceMbps(state.Link);

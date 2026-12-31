@@ -56,7 +56,7 @@ import java.util.Map;
  */
 public class TrackpadActivity extends Activity {
     private static final String SP_NAME = "trackpad_prefs";
-    private static final long MOVE_INTERVAL_MS = 14L; // 移动事件最多 ~70Hz，按下/抬起立即发
+    private static final long MOVE_INTERVAL_MS = 8L; // ~125Hz：降低触控板拖动延迟，按下/抬起立即发
 
     private BridgeEngine engine;
     private boolean bound = false;

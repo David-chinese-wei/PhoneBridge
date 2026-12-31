@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
     // 预览
     private SurfaceView svPreview;
     private TextView tvPreviewHint, tvChipRes, tvChipFps, tvChipEngine, tvCameraState, tvCameraHint;
-    private TextView btnSwitchCam, btnTorch;
+    private TextView btnSwitchCam, btnTorch, btnPreviewScan;
     private Switch swVideo, swMic, swSpeaker;
     private TextView tvVideoState, tvMicState, tvSpeakerState;
 
@@ -383,6 +383,7 @@ public class MainActivity extends Activity {
         tvCameraHint = (TextView) findViewById(R.id.tvCameraHint);
         btnSwitchCam = (TextView) findViewById(R.id.btnSwitchCam);
         btnTorch = (TextView) findViewById(R.id.btnTorch);
+        btnPreviewScan = (TextView) findViewById(R.id.btnPreviewScan);
         swVideo = (Switch) findViewById(R.id.swVideo);
         swMic = (Switch) findViewById(R.id.swMic);
         swSpeaker = (Switch) findViewById(R.id.swSpeaker);
@@ -1059,6 +1060,14 @@ public class MainActivity extends Activity {
                 }
             }
         });
+        // 预览页相机画面下方常驻「扫码连接电脑」：已连接时也可见，扫码后走同一套 REQ_QR 处理逻辑
+        if (btnPreviewScan != null) {
+            btnPreviewScan.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    btnScan.performClick();
+                }
+            });
+        }
 
         tileClock.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1866,7 +1875,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.17、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.18、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -2284,7 +2293,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.17";
+            return "1.2.18";
         }
     }
 

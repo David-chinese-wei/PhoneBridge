@@ -224,7 +224,8 @@ public sealed class VirtualMicOutput : IDisposable
                     _deviceSampleFormat = sampleFormat;
                     DeviceSampleRate = format.SampleRate;
                     DeviceChannels = format.Channels;
-                    _buffer = new WatermarkWaveProvider(format, prebufferMs: 60, maxBufferMs: 260);
+                    // 麦克风同样加大预缓冲：启动 120ms、最多 800ms，避免网络到达抖动造成欠载清队列。
+                    _buffer = new WatermarkWaveProvider(format, prebufferMs: 120, maxBufferMs: 800);
                     _wasapi = new WasapiOut(matched, AudioClientShareMode.Shared, true, 20);
                     _wasapi.PlaybackStopped += OnPlaybackStopped;
                     _wasapi.Init(_buffer);

@@ -39,7 +39,7 @@ public sealed class BridgeEngine : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Channel<Action> _workChannel = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Channel<MicPlaybackItem> _micPlayChannel = Channel.CreateBounded<MicPlaybackItem>(
-        new BoundedChannelOptions(24) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        new BoundedChannelOptions(200) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
     private long _lastMicTsUs;
 
     private readonly record struct MicPlaybackItem(byte[] Pcm, int SampleRate);
@@ -2189,6 +2189,16 @@ public sealed class BridgeEngine : IDisposable
     {
         Session? session = _session;
         if (session == null || session.IsClosed)
+        {
+            return;
+        }
+
+        // 硬性阻止「麦克风 → 扬声器」回放：Windows 默认输出是 VB-CABLE 时，回环里混着手机麦克风
+        // （虚拟麦克风写入的就是同一个 CABLE Input）。用户要求麦克风与扬声器彻底分开，
+        // 因此麦克风通道开启期间直接不回传这一路回环（不再依赖 NLMS 残差，保证一滴都不漏）。
+        // 关闭麦克风后扬声器回传照常工作。
+        if (session.GetChannelState(StreamChannel.Microphone).IsOn
+                && VirtualMicOutput.VirtualCableMatchScore(_loopback?.CaptureDeviceName ?? string.Empty) >= 0)
         {
             return;
         }

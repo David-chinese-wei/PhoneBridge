@@ -21,9 +21,11 @@ import java.util.Iterator;
 public class SpeakerPlayer {
     private static final String TAG = "Speaker";
     /** 最大队列 6 块 × 20ms = 120ms 上限，满则丢最旧。 */
-    private static final int MAX_QUEUE = 6;
+    // 预缓冲加大：之前 40ms 启动水位在跨链路抖动下极易欠载 → 反复静音重缓冲（爆音/卡顿）。
+    // 120ms 启动 + 最多 800ms 队列，宁可晚几十毫秒也不丢数据。
+    private static final int MAX_QUEUE = 40;
     /** 启动 / 欠载恢复预缓冲：2 块 × 20ms = 40ms。 */
-    private static final int PREBUFFER_BLOCKS = 2;
+    private static final int PREBUFFER_BLOCKS = 6;
 
     private static final class Block {
         final byte[] pcm;

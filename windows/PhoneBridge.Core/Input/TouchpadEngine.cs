@@ -242,6 +242,10 @@ public sealed class TouchpadEngine : IDisposable
     private int _twoFingerMaxCount;
     private bool _twoFingerGesture;
     private double _wheelAccum;
+    // 相对移动平滑（参考 One Euro Filter 的低通思路）：小抖动被衰减，快速移动时跟随；
+    // 用浮点残差累计，避免每帧四舍五入丢步造成“慢速拖不动”。
+    private double _smoothDx, _smoothDy;
+    private double _fracDx, _fracDy;
 
     public TouchpadEngine(bool enabled = true, double cursorSensitivity = 1.5, double scrollSensitivity = 1.0, double pinchSensitivity = 1.0)
     {
@@ -579,6 +583,8 @@ public sealed class TouchpadEngine : IDisposable
         _wheelAccum = 0;
         _twoFingerMaxCount = 0;
         _twoFingerGesture = false;
+        _smoothDx = _smoothDy = 0;
+        _fracDx = _fracDy = 0;
     }
 
     private void TryLogSafe(string msg)
@@ -601,6 +607,9 @@ public sealed class TouchpadEngine : IDisposable
                     MouseButtonEvent(0, right: false, clickTap: true);
             }
             ReleaseFallbackAll();
+            // 必须清掉上个手势的 _lastRawNorm/_fallbackDownCount：否则下一次手指落在任何位置时，
+            // 第一帧会拿旧位置做差 → 光标先被拽走一大段（“以电脑鼠标为基准跳动”的根因）。
+            ReleaseFallbackState();
             return;
         }
 
@@ -639,8 +648,19 @@ public sealed class TouchpadEngine : IDisposable
             int screenW = OperatingSystem.IsWindows() ? GetSystemMetrics(0) : 1920;
             if (screenW <= 0) screenW = 1920;
             double pixelFactor = screenW / 7000.0 * cursorGain;
-            int mx = (int)Math.Round(sx / count * pixelFactor);
-            int my = (int)Math.Round(sy / count * pixelFactor);
+            double rawDx = sx / count * pixelFactor;
+            double rawDy = sy / count * pixelFactor;
+            // 平滑系数：慢速小幅抖动衰减，大幅快速移动仍跟随；不引入固定延迟队列。
+            double speed = Math.Sqrt(rawDx * rawDx + rawDy * rawDy);
+            double alpha = Math.Min(1.0, 0.45 + speed / 90.0);
+            _smoothDx += (rawDx - _smoothDx) * alpha;
+            _smoothDy += (rawDy - _smoothDy) * alpha;
+            double accX = _smoothDx + _fracDx;
+            double accY = _smoothDy + _fracDy;
+            int mx = (int)Math.Round(accX, MidpointRounding.AwayFromZero);
+            int my = (int)Math.Round(accY, MidpointRounding.AwayFromZero);
+            _fracDx = accX - mx;
+            _fracDy = accY - my;
             if (mx != 0 || my != 0) SendMouseMove(mx, my);
         }
         else if (count == 2)

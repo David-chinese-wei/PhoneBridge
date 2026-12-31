@@ -121,6 +121,20 @@
                         android:textSize="10sp" />
                 </LinearLayout>
             </com.dianxing.phonebridge.ui.AspectFrameLayout>
+
+            <!-- 预览画面下方的空地：扫码连接电脑（已连接时也显示，可随时扫另一台电脑换机） -->
+            <TextView
+                android:id="@+id/btnPreviewScan"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:text="扫码连接电脑  ·  扫电脑端二维码"
+                android:textColor="@color/pb_text"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- 右列：控制 + 开关 -->
