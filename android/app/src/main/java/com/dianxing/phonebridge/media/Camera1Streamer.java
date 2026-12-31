@@ -328,7 +328,12 @@ public class Camera1Streamer {
                 safeAddBuffer(cam, data);
                 return;
             }
-            nextFrameNs = nowNs + frameIntervalNs;
+            // 相位推进式节流：nextFrameNs += interval（不是 now+interval）。
+            // 以前在 20fps 输入下选 15fps 会把每个可用帧都跳过一帧 → 只剩 ~10fps；
+            // 正确累加后平均正好 ~15fps（丢掉的是多余帧，不是目标帧）。
+            long nextDue = nextFrameNs + frameIntervalNs;
+            if (nextDue < nowNs) nextDue = nowNs; // 长时间停顿后重新对齐，不补帧风暴
+            nextFrameNs = nextDue;
             CameraCallback callback = cb;
             int w = previewWidth;
             int h = previewHeight;

@@ -59,7 +59,8 @@ public sealed class TaskManagerCounters : IDisposable
                 return;
             }
 
-            Add("cpu", @"\Processor Information(_Total)\% Processor Time");
+            // 任务管理器显示的是 % Processor Utility（含睿频/频率加权），不是 % Processor Time。
+            Add("cpu", @"\Processor Information(_Total)\% Processor Utility");
             Add("mem_available_mb", @"\Memory\Available MBytes");
             Add("mem_committed_bytes", @"\Memory\Committed Bytes");
             Add("mem_commit_limit", @"\Memory\Commit Limit");
