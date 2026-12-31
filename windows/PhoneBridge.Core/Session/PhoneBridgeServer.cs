@@ -495,6 +495,10 @@ public sealed class PhoneBridgeServer : IDisposable
 
                 session.Run();
                 StateChanged?.Invoke();
+                // 会话仍在运行：HandleStreamAsync 必须等到它真正结束才返回。
+                // 蓝牙 RFCOMM 的 OnConnectionReceived 在 await 返回后会立刻释放 stream/socket：
+                // 以前 Run() 后直接 return → 握手刚成功几十毫秒流就被释放（connection_lost 闪断）。
+                await session.WaitForClosedAsync().ConfigureAwait(false);
                 return;
             }
         }

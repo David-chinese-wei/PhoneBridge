@@ -237,6 +237,9 @@ public sealed class Session
     /// <summary>会话彻底关闭（仅触发一次）。</summary>
     public event Action<Session, string>? Closed;
 
+    /// <summary>会话彻底关闭后完成；蓝牙 RFCOMM 的调用方据此才知道何时可以释放底层流。</summary>
+    public Task WaitForClosedAsync() => _closedTcs.Task;
+
     internal void ApplyRemoteHello(HelloMessage hello)
     {
         _remoteHello = hello;
