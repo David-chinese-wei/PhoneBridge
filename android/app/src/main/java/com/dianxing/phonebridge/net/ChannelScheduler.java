@@ -499,20 +499,9 @@ public class ChannelScheduler {
         int quota = cs == null ? 100 : cs.quota;
         Set<String> allowed = !respectAllowed || cs == null || cs.allowed.isEmpty() ? null : cs.allowed;
         String preferredPrimary = getPreferredPrimaryLink();
-        // 链路优先级：USB 在线时只用 USB；没有 USB 时才在 Wi-Fi / 蓝牙（同级次优先）中评分选择。
-        // 三链路同时在线时不再把视频帧丢到高抖动的 Wi-Fi/蓝牙上，降低相机延迟。
-        boolean usbActiveAllowed = false;
-        for (LinkState usbSt : links.values()) {
-            if (LINK_USB.equals(usbSt.link) && usbSt.conn.getState() == BridgeConnection.STATE_ACTIVE
-                    && (allowed == null || allowed.contains(usbSt.link))) {
-                usbActiveAllowed = true;
-                break;
-            }
-        }
-
         if (audio && respectAllowed) {
             String sticky = audioSticky.get(channel);
-            if (sticky != null && (!usbActiveAllowed || LINK_USB.equals(sticky))) {
+            if (sticky != null) {
                 for (LinkState st : links.values()) {
                     if (!sticky.equals(st.link)) continue;
                     if (st.conn.getState() != BridgeConnection.STATE_ACTIVE) continue;
@@ -541,7 +530,6 @@ public class ChannelScheduler {
         for (LinkState st : links.values()) {
             if (st.conn.getState() != BridgeConnection.STATE_ACTIVE) continue;
             if (allowed != null && !allowed.contains(st.link)) continue;
-            if (usbActiveAllowed && !LINK_USB.equals(st.link)) continue;
             if (avoidBt && LINK_BT.equals(st.link)) continue;
             double mbps = referenceMbps(st.link);
             int pending = st.conn.pendingVideoForLink(st.link) + st.conn.pendingAudioForLink(st.link);

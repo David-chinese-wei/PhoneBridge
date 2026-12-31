@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-1.2.19}"
+VERSION="${1:-1.2.20}"
 DIST="$ROOT/dist"
 PUB="$DIST/PhoneBridge-linux-x64"
 APPDIR="/tmp/phonebridge-appdir-$VERSION"
