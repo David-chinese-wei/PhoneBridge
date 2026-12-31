@@ -10,6 +10,7 @@ import android.view.SurfaceHolder;
 
 import com.dianxing.phonebridge.media.CameraController;
 import com.dianxing.phonebridge.media.CameraCallback;
+import com.dianxing.phonebridge.media.H264Encoder;
 import com.dianxing.phonebridge.media.MicStreamer;
 import com.dianxing.phonebridge.media.SpeakerPlayer;
 import com.dianxing.phonebridge.net.BridgeConnection;
@@ -38,7 +39,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.12";
+    public static final String APP_VERSION = "1.2.13";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -106,6 +107,11 @@ public class BridgeEngine {
     private volatile boolean videoStarting = false;
     private volatile Messages.VideoConfig videoPending = null;
     private volatile Messages.VideoConfig videoActual = null;
+    /** 自适应码率当前目标（0=未初始化），按实测吞吐无上限探测，拥塞时退让。 */
+    private volatile int abrBitrateBps = 0;
+    private long abrLastDropVideo = 0;
+    private long abrLastLogMs = 0;
+    private String abrLastLink = null;
     private volatile String primaryLinkName;
     private volatile String cameraEngineName = "";
     private volatile boolean torchOn = false;
@@ -146,9 +152,13 @@ public class BridgeEngine {
         Thread tickThread = new Thread(new Runnable() {
             @Override
             public void run() {
+                int ticks = 0;
                 while (!destroyed) {
                     syncListenerSchedulerLinks();
                     linkScheduler.tick();
+                    if (++ticks % 3 == 0) {
+                        adaptVideoBitrate();
+                    }
                     try {
                         Thread.sleep(500);
                     } catch (InterruptedException ignore) {
@@ -172,6 +182,73 @@ public class BridgeEngine {
                 return c != null ? c.getLink() : null;
             }
         });
+    }
+
+    /**
+     * 视频码率自适应探测（AIMD，不设人为带宽上限）：
+     * 以当前分辨率/帧率对应的基准码率起步，无拥塞时乘性上调探测链路真实容量，
+     * 一旦出现队列积压、丢帧或高 RTT 就乘性退让，稳态下自然为音频/控制帧预留约 10~15% 余量。
+     * 仅保留 40Mbps 防溢出护栏，USB2.0 / Wi-Fi 能跑多高就跑多高。
+     */
+    private void adaptVideoBitrate() {
+        if (!videoOn || videoActual == null || !"h264".equalsIgnoreCase(videoActual.format)) {
+            abrBitrateBps = 0;
+            abrLastLink = null;
+            return;
+        }
+        String vlink = linkScheduler.videoLink();
+        if (vlink == null) return;
+        ChannelScheduler.LinkSnapshot vs = null;
+        for (ChannelScheduler.LinkSnapshot s : linkScheduler.linkSnapshots()) {
+            if (s.active && vlink.equals(s.link)) {
+                vs = s;
+                break;
+            }
+        }
+        if (vs == null) return;
+        if (!vlink.equals(abrLastLink)) {
+            abrLastLink = vlink;
+            abrBitrateBps = 0;
+            abrLastDropVideo = linkScheduler.totalDroppedVideo();
+        }
+        int cur = abrBitrateBps;
+        if (cur <= 0) {
+            cur = H264Encoder.chooseBitrate(videoActual.width, videoActual.height, videoActual.fps);
+            abrBitrateBps = cur;
+            abrLastDropVideo = linkScheduler.totalDroppedVideo();
+            cameraController.setVideoBitrate(cur);
+            return;
+        }
+        long dropped = linkScheduler.totalDroppedVideo();
+        long dropDelta = dropped - abrLastDropVideo;
+        abrLastDropVideo = dropped;
+        int pending = linkScheduler.pendingVideoOnLink(vlink);
+        int audioPending = linkScheduler.pendingAudioOnLink(vlink);
+        double txKbps = vs.txKbps;
+        double rtt = vs.rttMs;
+
+        int target;
+        if (pending >= 6 || dropDelta > 0 || rtt > 900) {
+            double factor = (pending >= 9 || dropDelta > 2) ? 0.70 : 0.85;
+            target = (int) (cur * factor);
+        } else {
+            // 音频在途时涨幅收敛，给实时音频预留余量；否则尽快爬到链路容量上限
+            double factor = audioPending > 0 ? 1.12
+                    : (txKbps >= cur / 1000.0 * 0.80 ? 1.25 : 1.35);
+            target = (int) (cur * factor);
+        }
+        target = Math.max(400_000, Math.min(40_000_000, target));
+        if (Math.abs(target - cur) >= 150_000) {
+            abrBitrateBps = target;
+            cameraController.setVideoBitrate(target);
+        }
+        long now = System.currentTimeMillis();
+        if (now - abrLastLogMs >= 3000) {
+            abrLastLogMs = now;
+            Log.i(TAG, "速率探测[" + vlink + "] 实测=" + (int) txKbps + "kbps 目标=" + (target / 1000)
+                    + "kbps 视频积压=" + pending + " 音频积压=" + audioPending + " 丢帧+" + dropDelta
+                    + " RTT=" + (int) rtt + "ms");
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -1456,7 +1533,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.12、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.13、蓝牙已开启且已配对");
             }
             return "无法连接到电脑，请检查 IP、端口与网络";
         }

@@ -269,4 +269,24 @@ public class FrameCodecTest {
         FrameCodec.readFully(tricky, out, 0, 4);
         assertArrayEquals(data, out);
     }
+
+    @Test
+    public void writeFrameUnflushedMatchesEncodeAndRoundTrips() throws IOException {
+        byte[] payload = new byte[64 * 1024];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) (i * 13 + 7);
+        }
+        Frame f = new Frame(Protocol.TYPE_VIDEO_FRAME, Protocol.CH_VIDEO,
+                Protocol.FLAG_VIDEO_H264, 0x1A2B3C4DL, payload);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        FrameCodec.writeFrameUnflushed(bos, f);
+        byte[] wire = bos.toByteArray();
+        assertArrayEquals(FrameCodec.encode(f), wire);
+        Frame decoded = FrameCodec.readFrame(new ByteArrayInputStream(wire));
+        assertNotNull(decoded);
+        assertArrayEquals(payload, decoded.payload);
+        assertEquals(Protocol.TYPE_VIDEO_FRAME, decoded.type);
+        assertEquals(Protocol.CH_VIDEO, decoded.channel);
+        assertEquals(Protocol.FLAG_VIDEO_H264, decoded.flags);
+    }
 }

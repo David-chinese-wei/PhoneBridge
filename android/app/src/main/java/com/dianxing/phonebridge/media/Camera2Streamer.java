@@ -720,6 +720,12 @@ public class Camera2Streamer {
         if (h != null) h.requestKeyFrame();
     }
 
+    /** 运行时调整 H.264 目标码率，由自适应码率控制器按实测吞吐调用。 */
+    public void setVideoBitrate(int bps) {
+        H264Encoder h = h264;
+        if (h != null) h.setBitrate(bps);
+    }
+
     private void startH264IfRequested(final Messages.VideoConfig req, int w, int h) {
         H264Encoder old = h264;
         h264 = null;

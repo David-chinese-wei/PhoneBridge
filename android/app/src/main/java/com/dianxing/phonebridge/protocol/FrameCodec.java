@@ -59,8 +59,23 @@ public final class FrameCodec {
 
     /** 将一帧完整写入输出流并 flush。调用方负责同步。 */
     public static void writeFrame(OutputStream out, Frame f) throws IOException {
-        out.write(encode(f));
+        writeFrameUnflushed(out, f);
         out.flush();
+    }
+
+    /**
+     * 帧头与负载分离写入，避免每帧分配并拷贝一份 24+len 的大数组。
+     * 调用方负责同步；是否需要 flush 由调用方按延迟/吞吐策略决定。
+     */
+    public static void writeFrameUnflushed(OutputStream out, Frame f) throws IOException {
+        int len = f.payload == null ? 0 : f.payload.length;
+        if (len > Protocol.MAX_PAYLOAD) {
+            throw new IllegalArgumentException("payload too large: " + len);
+        }
+        out.write(encodeHeader(f.type, f.channel, f.flags, f.seq, len, f.timestamp));
+        if (len > 0) {
+            out.write(f.payload, 0, len);
+        }
     }
 
     /**

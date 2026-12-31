@@ -67,6 +67,7 @@ public class H264Encoder {
     private volatile long lastInputQueuedMs;
     private volatile long startedAtMs;
     private volatile long lastKeyFrameReqMs;
+    private volatile long lastBitrateMs;
     private volatile boolean errorNotified;
     private Listener listener;
 
@@ -90,6 +91,23 @@ public class H264Encoder {
         long pxPerSec = (long) width * height * Math.max(10, fps);
         int bps = (int) (pxPerSec * 0.20);
         return Math.max(1_500_000, Math.min(24_000_000, bps));
+    }
+
+    /** 运行中动态调整 H.264 目标码率（API 19+，老设备不支持时安全忽略）。不设人为上限，由实测链路吞吐探测决定。 */
+    public void setBitrate(int bps) {
+        MediaCodec c = codec;
+        if (!running || c == null || bps < 200_000) return;
+        long now = System.currentTimeMillis();
+        if (now - lastBitrateMs < 900) return;
+        lastBitrateMs = now;
+        try {
+            Bundle b = new Bundle();
+            b.putInt(MediaFormat.KEY_BIT_RATE, bps);
+            c.setParameters(b);
+            bitrateBps = bps;
+        } catch (Throwable t) {
+            Log.w(TAG, "动态调整编码码率失败: " + t.getMessage());
+        }
     }
 
     /** 字节缓冲输入模式启动（兼容老设备 / Camera1 回退路径）。 */
@@ -156,6 +174,7 @@ public class H264Encoder {
             lastOutputMs = startedAtMs;
             lastInputQueuedMs = 0;
             lastKeyFrameReqMs = 0;
+            lastBitrateMs = 0;
             errorNotified = false;
             Thread t = new Thread(new Runnable() {
                 @Override

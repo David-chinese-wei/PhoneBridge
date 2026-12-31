@@ -344,6 +344,14 @@ public class CameraController {
         if (s2 != null) s2.requestKeyFrame();
     }
 
+    /** 运行时调整 H.264 目标码率（自适应码率）。 */
+    public void setVideoBitrate(int bps) {
+        Camera1Streamer s1 = cam1;
+        Camera2Streamer s2 = cam2;
+        if (s1 != null) s1.setVideoBitrate(bps);
+        if (s2 != null) s2.setVideoBitrate(bps);
+    }
+
     /** 切换前后摄像头；若正在运行则重启采集。返回切换后的朝向（front/back）。 */
     public String switchCamera() {
         Messages.VideoConfig req;

@@ -8,6 +8,7 @@ import com.dianxing.phonebridge.protocol.Protocol;
 
 import org.json.JSONObject;
 
+import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.EOFException;
 import java.io.IOException;
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 单条 TCP 连接上的 PBCP 会话承载：
  * - 拨号方（dialer）与监听方（listener）两种角色；
- * - 独立读线程 + 写线程，每通道有界队列（视频 2 帧 / 音频 6 块 / 控制 64 条，满则丢最旧）；
+ * - 独立读线程 + 写线程，每通道有界队列（视频 6 帧 / 音频 16 块 / 控制 64 条，满则丢最旧）；
  * - 握手状态机、PIN 重试、心跳 2s / 10s 超时、STATS 每秒、BYE、拨号方自动重连（1/2/3/5s 退避）。
  */
 public class BridgeConnection {
@@ -43,7 +44,7 @@ public class BridgeConnection {
     public static final int STATE_LISTENING = 5;
 
     private static final int CTRL_QUEUE_CAP = 128;
-    private static final int VIDEO_QUEUE_CAP = 6;
+    private static final int VIDEO_QUEUE_CAP = 10;
     private static final int AUDIO_QUEUE_CAP = 16;
 
     /** 蓝牙 RFCOMM 服务 UUID（与 Windows 端 RfcommServiceProvider 一致）。 */
@@ -58,7 +59,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.12";
+        public String appVersion = "1.2.13";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -517,7 +518,7 @@ public class BridgeConnection {
             sock.connect(new InetSocketAddress(h, p), 5000);
             sock.setTcpNoDelay(true);
             sock.setSoTimeout(0);
-            try { sock.setSendBufferSize(256 * 1024); sock.setReceiveBufferSize(2 * 1024 * 1024); } catch (Throwable ignore) { }
+            try { sock.setSendBufferSize(512 * 1024); sock.setReceiveBufferSize(2 * 1024 * 1024); } catch (Throwable ignore) { }
             synchronized (lock) {
                 if (!running) {
                     closeQuietly(sock);
@@ -602,7 +603,7 @@ public class BridgeConnection {
                 sock.setTcpNoDelay(true);
                 sock.setSoTimeout(0);
                 // 发送缓冲限 256KB（参考 scrcpy 背压思路：避免内核悄悄缓存数秒视频造成延迟越滚越大）
-                sock.setSendBufferSize(256 * 1024);
+                sock.setSendBufferSize(512 * 1024);
                 sock.setReceiveBufferSize(2 * 1024 * 1024);
             } catch (IOException ignore) {
                 // 忽略设置失败
@@ -1113,6 +1114,7 @@ public class BridgeConnection {
         volatile boolean closing;
         volatile boolean handshakeDone;
         volatile String closeReason;
+        long lastFlushMs = System.currentTimeMillis();
         boolean nonRetryable; // 拨号方：握手失败且不应自动重连
 
         final Object qLock = new Object();
@@ -1154,7 +1156,8 @@ public class BridgeConnection {
             this.closer = sock;
             try {
                 this.in = sock.getInputStream();
-                this.out = sock.getOutputStream();
+                // 64KB 输出缓冲：高码率下合并视频帧写入，减少 syscall；写线程按延迟策略决定 flush 时机
+                this.out = new BufferedOutputStream(sock.getOutputStream(), 64 * 1024);
             } catch (IOException e) {
                 log("获取 socket 流失败: " + e.getMessage());
                 closeReason = "socket_init_failed";
@@ -1347,8 +1350,9 @@ public class BridgeConnection {
                     if (os == null) {
                         break;
                     }
-                    FrameCodec.writeFrame(os, f);
+                    FrameCodec.writeFrameUnflushed(os, f);
                     int len;
+                    boolean moreQueued;
                     synchronized (qLock) {
                         len = f.payload == null ? 0 : f.payload.length;
                         bytesSent += Protocol.HEADER_SIZE + len;
@@ -1358,6 +1362,13 @@ public class BridgeConnection {
                         } else if (f.type == Protocol.TYPE_AUDIO_FRAME && f.channel == Protocol.CH_MICROPHONE) {
                             winAudioBytes += len;
                         }
+                        moreQueued = !controlQ.isEmpty() || !micQ.isEmpty() || !speakerQ.isEmpty() || !videoQ.isEmpty();
+                    }
+                    // 控制/音频帧立即刷出保证低延迟；视频帧在队列排空或距上次刷出 8ms 时刷出，兼顾吞吐与延迟
+                    long nowFlush = System.currentTimeMillis();
+                    if (f.type != Protocol.TYPE_VIDEO_FRAME || !moreQueued || nowFlush - lastFlushMs >= 8L) {
+                        os.flush();
+                        lastFlushMs = nowFlush;
                     }
                     OnFrameSentListener fl = frameSentListener;
                     if (fl != null) {

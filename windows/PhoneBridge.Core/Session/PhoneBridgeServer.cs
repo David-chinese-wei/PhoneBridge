@@ -252,13 +252,17 @@ public sealed class PhoneBridgeServer : IDisposable
         {
             remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
             client.NoDelay = true;
+            // 大接收缓冲：USB2.0 adb reverse / 高速 Wi-Fi 下避免 TCP 接收窗口成为吞吐瓶颈
+            client.ReceiveBufferSize = 2 * 1024 * 1024;
+            client.SendBufferSize = 512 * 1024;
         }
         catch
         {
             // ignore
         }
 
-        return HandleStreamAsync(client.GetStream(), remote, serverCt, client: client);
+        // 64KB 缓冲流：把 24 字节帧头与负载的读取合并为批量 socket 读，减少 syscall
+        return HandleStreamAsync(new BufferedStream(client.GetStream(), 64 * 1024), remote, serverCt, client: client);
     }
 
     /// <summary>接入一条任意全双工字节流（蓝牙 RFCOMM 等），复用同一套 HELLO/PIN 握手与多会话管理。</summary>

@@ -334,8 +334,8 @@ public class ChannelScheduler {
 
             double rtt = st.conn.currentRttMs();
             if (st.latencyDropping) {
-                if (rtt < 450) st.latencyDropping = false;
-            } else if (rtt > 700) {
+                if (rtt < 900) st.latencyDropping = false;
+            } else if (rtt > 1500) {
                 st.latencyDropping = true;
             }
             if (st.latencyDropping && !keyframe) {
@@ -397,7 +397,36 @@ public class ChannelScheduler {
 
     private boolean isUsableH264Link(LinkState st) {
         return st != null && st.conn.getState() == BridgeConnection.STATE_ACTIVE
-                && st.conn.pendingVideoForLink(st.link) < 16 && st.conn.currentRttMs() < 900;
+                && st.conn.pendingVideoForLink(st.link) < 24 && st.conn.currentRttMs() < 1500;
+    }
+
+    /** 当前 H.264 视频承载链路标签（供自适应码率控制器读取实测吞吐）。 */
+    public String videoLink() {
+        synchronized (lock) {
+            return videoStickyLink;
+        }
+    }
+
+    /** 视频累计丢帧数（供自适应码率控制器计算丢帧增量）。 */
+    public long totalDroppedVideo() {
+        synchronized (lock) {
+            long n = 0;
+            for (LinkState st : links.values()) n += st.droppedVideo;
+            return n;
+        }
+    }
+
+    /** 指定链路的视频/音频待发队列长度（供自适应码率控制器评估拥塞与预留余量）。 */
+    public int pendingVideoOnLink(String link) {
+        LinkState st;
+        synchronized (lock) { st = links.get(normalize(link)); }
+        return st == null ? 0 : st.conn.pendingVideoForLink(st.link);
+    }
+
+    public int pendingAudioOnLink(String link) {
+        LinkState st;
+        synchronized (lock) { st = links.get(normalize(link)); }
+        return st == null ? 0 : st.conn.pendingAudioForLink(st.link);
     }
 
     /** 合并并限频关键帧请求：500ms 内最多触发一次，且同一时刻最多只有一个请求线程在跑，杜绝线程风暴。 */
@@ -443,8 +472,9 @@ public class ChannelScheduler {
     }
 
     private boolean isCongestedLocked(LinkState st, String channel) {
-        if (CH_VIDEO.equals(channel)) return st.conn.pendingVideo() >= 6;
-        return st.conn.pendingAudio() >= 6;
+        // 按具体链路读取队列水位（旧实现用 pendingVideo() 在监听模式下会读到主会话而非当前链路）
+        if (CH_VIDEO.equals(channel)) return st.conn.pendingVideoForLink(st.link) >= 8;
+        return st.conn.pendingAudioForLink(st.link) >= 8;
     }
 
     private LinkState pickLocked(String channel) {
