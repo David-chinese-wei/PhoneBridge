@@ -9,9 +9,9 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.10`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.11`），源码在 `main` 分支。
 
-PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
+PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
 - 📷 **摄像头**：手机摄像头 → 电脑实时预览 + 虚拟摄像头（可在 OBS / Zoom / Teams / 浏览器中选择）
 - 🎤 **麦克风**：手机麦克风 → 电脑虚拟麦克风（配合免费驱动 VB-CABLE，系统应用可直接选用）
@@ -21,7 +21,7 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
   - **电脑键盘**：与触控板同一模块内的独立分页，**直接调用手机默认输入法**打字上屏电脑（支持中文候选、英文、符号、emoji），附 Ctrl/Shift/Alt/Win 粘滞修饰键和 Esc/Tab/方向/F1–F12 特殊键条。
   - **跨系统识别与自动降级**：Windows 优先虚拟触控板驱动 → Win11 原生触控注入（`Build ≥ 22000`）→ `SendInput` 鼠标模拟；Linux 优先 `/dev/uinput` → X11 XTest；macOS 本期明确不支持（界面显示不支持，不报错不闪退）。
 
-免费、开源、无账号、无云服务、无 Root、不依赖厂商云、不收集个人数据。双端均为原生应用（Android Java 原生 / Windows WPF .NET 8），**不是网页套壳**。
+免费、开源、无账号、无云服务、无 Root、不依赖厂商云、不收集个人数据。三端均为原生应用（Android Java 原生 / Windows WPF .NET 8 / Linux Avalonia .NET 8），**不是网页套壳**。
 
 ---
 
@@ -45,6 +45,20 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
 
+### 1.2.11（2026-12-31）
+
+- **Linux 桌面客户端正式上线，Android / Windows 10 / Windows 11 / Linux 全平台同步**：
+  - 新增 `linux/PhoneBridge.Linux`（.NET 8 + Avalonia），复用 `PhoneBridge.Core` 的会话、UDP 发现、H.264/Opus 协议与触控板/键盘引擎；多链路连接总览页、蓝牙服务状态、输入后端状态、设置与运行日志均可在桌面查看。
+  - Linux 蓝牙通过原生 `AF_BLUETOOTH / BTPROTO_RFCOMM` 监听，并尽力用 `sdptool` / BlueZ D-Bus 注册 SPP 与自定义 UUID 的 SDP 记录；触控板与键盘沿用 `/dev/uinput` → X11 XTest 自动降级（deb 包附带 `99-phonebridge-uinput.rules` udev 规则）。
+  - 同步产出 **AppImage / deb / tar.gz** 三种 Linux 安装包；Windows 10/11 共用同一份 Setup exe，Android APK 独立发布，全平台统一 **1.2.11**。
+- **蓝牙协议 4.2–5.4 兼容与能力协商**：
+  - `HELLO` / `HELLO_ACK` 新增向后兼容的 `bluetoothInfo`（`minSpec=4.2`、`spec` 本机控制器版本、`transport=br-edr`、`profile=spp`、`maxFrameBytes`、`encrypted`），旧客户端省略字段时按 4.2 基线运行，不破坏既有握手。
+  - Windows 读取本机蓝牙适配器规范版本并注入 `PhoneBridgeServer.LocalBluetoothInfoProvider`；Android 声明 4.2 兼容基线并据协商结果限制蓝牙帧大小、保留加密/非加密回退；Linux 从 `hciconfig` / `bluetoothctl` 读取版本并上报。
+  - 同步更新 [protocol/protocol.md](protocol/protocol.md) §13 蓝牙 RFCOMM 章节。
+- **总览首页多链路连接区域重做（解决「反人类」交互）**：
+  - 常驻 **Wi-Fi / USB / 蓝牙三路链路状态带**，在线、连接中、重连中、未启用、失败原因一目了然，点击卡片即可直接勾选/取消参与链路，不再需要「保存并重连」二次确认。
+  - 底部单一「连接」按钮按当前状态自动切换（连接 / 断开 / 监听 / 停止监听），标签与按钮位置恒定；点击链路不再跳系统设置或悄悄断开已有会话，在线方式胶囊实时同步 `Wi-Fi + USB + 蓝牙` 组合。
+
 ### 1.2.10（2026-12-31）
 
 - **总览页整理，消除混乱与跳动**：
@@ -55,7 +69,7 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
   - 修正纯蓝牙模式在监控页被误显示为「监听」的问题（`MODE_TEXTS` 补齐蓝牙项并修正索引上限）。
   - 总览右上角新增在线方式胶囊，「在线链路」与胶囊实时同步所有在线链路组合（如 `Wi-Fi + USB`），不再依赖 PC 统计包更新。
 - **统一连接操作**：蓝牙面板移除与底部重复的绿色主连接按钮，Wi-Fi / USB / 蓝牙均由底部「连接」执行；切到「蓝牙」标签且未选设备时自动弹出已配对设备选择器，同时保留「蓝牙附加链路」开关以与 Wi-Fi/USB 并行。
-- **更新日志补全**：补齐 1.0.0 ~ 1.2.10 每个版本的更新摘要；补写 GitHub Release `v1.2.9` 的空日志，并修正 App 内残留的旧版本号文本。
+- **更新日志补全**：补齐 1.0.0 ~ 1.2.11 每个版本的更新摘要；补写 GitHub Release `v1.2.9` 的空日志，并修正 App 内残留的旧版本号文本。
 
 ### 1.2.9（2026-12-30）
 
@@ -172,8 +186,9 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.10.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.10.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.11.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.11.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Linux（x86_64）**：从 GitHub Releases `v1.2.11` 选择 `PhoneBridge-1.2.11-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.11_amd64.deb`（`sudo apt install ./phonebridge_1.2.11_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.11-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 
