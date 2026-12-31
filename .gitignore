@@ -4,6 +4,8 @@ android/build/
 android/app/build/
 android/local.properties
 windows/**/bin/
+!windows/PhoneBridge.VCam/packages/**/bin/
+!windows/PhoneBridge.VCam/packages/**/bin/**
 windows/**/obj/
 linux/**/bin/
 linux/**/obj/
