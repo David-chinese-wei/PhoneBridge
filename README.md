@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.11`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.12`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -44,6 +44,13 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.12（2026-12-31）
+
+- **三端应用图标统一为「荧光绿桥扣」方案（3A）**：
+  - Android 端 `mipmap-*`（mdpi / hdpi / xhdpi / xxhdpi / xxxhdpi，含圆形图标）、自适应图标背景 `#C9F36A` 与透明前景全部替换为新版桥扣图形，解决 Android 1.2.11 仍显示旧「手机 + 箭头」图标的问题；Windows 10/11 与 Linux 保持同一套图标，**Android / Windows 10·11 / Linux 三端图标完全一致**。
+  - 图形为荧光青柠绿（`#C9F36A`）圆角底 + 墨黑（`#0D1611`）双开口环与中央横梁，呼应 App 内荧光绿品牌色，在 16–64px 小尺寸下仍保持清晰辨识度。
+  - 同步更新 Android / Windows / Linux 版本号与安装包，全平台统一 **1.2.12**。
 
 ### 1.2.11（2026-12-31）
 
@@ -186,9 +193,9 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.11.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.11.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
-- **Linux（x86_64）**：从 GitHub Releases `v1.2.11` 选择 `PhoneBridge-1.2.11-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.11_amd64.deb`（`sudo apt install ./phonebridge_1.2.11_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.11-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.12.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.12.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Linux（x86_64）**：从 GitHub Releases `v1.2.12` 选择 `PhoneBridge-1.2.12-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.12_amd64.deb`（`sudo apt install ./phonebridge_1.2.12_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.12-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 
