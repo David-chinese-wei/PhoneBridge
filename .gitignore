@@ -5,6 +5,8 @@ android/app/build/
 android/local.properties
 windows/**/bin/
 windows/**/obj/
+linux/**/bin/
+linux/**/obj/
 windows/.vs/
 dist/e2e/
 *.user
