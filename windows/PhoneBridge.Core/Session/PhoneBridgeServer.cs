@@ -261,8 +261,10 @@ public sealed class PhoneBridgeServer : IDisposable
             // ignore
         }
 
-        // 64KB 缓冲流：把 24 字节帧头与负载的读取合并为批量 socket 读，减少 syscall
-        return HandleStreamAsync(new BufferedStream(client.GetStream(), 64 * 1024), remote, serverCt, client: client);
+        // 64KB 缓冲流：把 24 字节帧头与负载的读取合并为批量 socket 读，减少 syscall。
+        // 读写必须使用各自独立的 BufferedStream：单个 BufferedStream 在读缓冲非空时禁止写入
+        // （握手后一发送 STREAM_STATE 就抛异常 → send_failed → 无限重连，1.2.16 连接问题的根因）。
+        return HandleStreamAsync(new DuplexBufferedStream(client.GetStream(), 64 * 1024), remote, serverCt, client: client);
     }
 
     /// <summary>接入一条任意全双工字节流（蓝牙 RFCOMM 等），复用同一套 HELLO/PIN 握手与多会话管理。</summary>
