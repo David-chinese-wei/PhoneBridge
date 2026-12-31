@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PhoneBridge
+GenericName=Phone as PC Camera, Audio, Trackpad & Keyboard
+Comment=Share Android phone camera, microphone, speaker, trackpad and keyboard over Wi-Fi, USB or Bluetooth
+Exec=PhoneBridge
+Icon=phonebridge
+Terminal=false
+Categories=Utility;Network;AudioVideo;
+StartupNotify=true
+X-GenericName[zh_CN]=手机连接电脑
+X-Comment[zh_CN]=通过 Wi-Fi / USB / 蓝牙把手机摄像头、麦克风、扬声器、触控板与键盘共享给电脑

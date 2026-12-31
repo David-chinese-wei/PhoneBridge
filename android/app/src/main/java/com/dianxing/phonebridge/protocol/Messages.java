@@ -258,6 +258,46 @@ public final class Messages {
     // HELLO / HELLO_ACK
     // ---------------------------------------------------------------------
 
+    /**
+     * 蓝牙 4.2–5.4 能力协商（可选字段，旧端自动忽略）：
+     * 基线兼容 Bluetooth 4.2 BR/EDR + SPP RFCOMM；5.x 设备声明更高版本，
+     * 实际按双方 min(spec) 保守执行。
+     */
+    public static class BluetoothInfo {
+        public String minSpec = "4.2";
+        public String spec = "4.2";
+        public String transport = "br-edr";
+        public String profile = "spp";
+        public String uuid = "";
+        public int maxFrameBytes = 1013;
+        public boolean encrypted = false;
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            put(o, "minSpec", minSpec == null ? "4.2" : minSpec);
+            put(o, "spec", spec == null ? "4.2" : spec);
+            put(o, "transport", transport == null ? "br-edr" : transport);
+            put(o, "profile", profile == null ? "spp" : profile);
+            put(o, "uuid", uuid == null ? "" : uuid);
+            put(o, "maxFrameBytes", maxFrameBytes > 0 ? maxFrameBytes : 1013);
+            put(o, "encrypted", encrypted);
+            return o;
+        }
+
+        public static BluetoothInfo fromJson(JSONObject o) {
+            BluetoothInfo b = new BluetoothInfo();
+            if (o == null) return b;
+            b.minSpec = o.optString("minSpec", "4.2");
+            b.spec = o.optString("spec", "4.2");
+            b.transport = o.optString("transport", "br-edr");
+            b.profile = o.optString("profile", "spp");
+            b.uuid = o.optString("uuid", "");
+            b.maxFrameBytes = o.optInt("maxFrameBytes", 1013);
+            b.encrypted = o.optBoolean("encrypted", false);
+            return b;
+        }
+    }
+
     public static class Hello {
         public int protocol = Protocol.VERSION;
         public String role = Protocol.ROLE_ANDROID;
@@ -266,7 +306,7 @@ public final class Messages {
         public String model = "";
         public String osVersion = "";
         public int sdk = 0;
-        public String appVersion = "1.2.10";
+        public String appVersion = "1.2.11";
         public String pin = "";
         /** 本连接使用的物理链路：wifi / usb / bt。 */
         public String link = "wifi";
@@ -275,6 +315,8 @@ public final class Messages {
         public boolean speaker = true;
         /** 是否支持 Opus 音频压缩（蓝牙链路用，双方协商启用）。 */
         public boolean opusAudio = true;
+        /** 蓝牙 4.2–5.4 能力声明（仅 bt 链路填充）。 */
+        public BluetoothInfo bluetooth = null;
         public StreamConfigSet config = new StreamConfigSet();
 
         public Hello() {
@@ -305,6 +347,9 @@ public final class Messages {
             put(caps, "speaker", speaker);
             put(caps, "opusAudio", opusAudio);
             put(o, "capabilities", caps);
+            if (bluetooth != null) {
+                put(o, "bluetooth", bluetooth.toJson());
+            }
             put(o, "config", config == null ? new StreamConfigSet().toJson() : config.toJson());
             return o;
         }
@@ -340,6 +385,10 @@ public final class Messages {
                 h.speaker = caps.optBoolean("speaker", true);
                 h.opusAudio = caps.optBoolean("opusAudio", caps.optBoolean("opus_audio", true));
             }
+            JSONObject bt = optObject(o, "bluetooth");
+            if (bt != null) {
+                h.bluetooth = BluetoothInfo.fromJson(bt);
+            }
             JSONObject cfg = optObject(o, "config");
             if (cfg != null) {
                 StreamConfigSet set = StreamConfigSet.fromJson(cfg);
@@ -370,6 +419,8 @@ public final class Messages {
         /** 服务端声明支持 Opus 蓝牙音频压缩；旧服务端为 false，保持 PCM 兼容。 */
         public boolean opusAudio = false;
         public String link = "";
+        /** 服务端蓝牙 4.2–5.4 能力声明（可选，旧服务端为 null）。 */
+        public BluetoothInfo bluetooth = null;
         public StreamConfigSet config = new StreamConfigSet();
 
         public JSONObject toJson() {
@@ -391,6 +442,9 @@ public final class Messages {
             put(o, "opusAudio", opusAudio);
             if (link != null && link.length() > 0) {
                 put(o, "link", link);
+            }
+            if (bluetooth != null) {
+                put(o, "bluetooth", bluetooth.toJson());
             }
             if (config != null) {
                 put(o, "config", config.toJson());
@@ -414,6 +468,10 @@ public final class Messages {
             a.serverTimeMs = o.optLong("serverTimeMs", 0L);
             a.opusAudio = o.optBoolean("opusAudio", o.optBoolean("opus_audio", false));
             a.link = o.optString("link", "");
+            JSONObject bt = optObject(o, "bluetooth");
+            if (bt != null) {
+                a.bluetooth = BluetoothInfo.fromJson(bt);
+            }
             JSONObject cfg = optObject(o, "config");
             if (cfg != null) {
                 StreamConfigSet set = StreamConfigSet.fromJson(cfg);

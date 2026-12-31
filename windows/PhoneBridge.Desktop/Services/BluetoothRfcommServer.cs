@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices.WindowsRuntime;
 using PhoneBridge.Core.Diagnostics;
+using PhoneBridge.Core.Protocol;
 using PhoneBridge.Core.Session;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Rfcomm;
@@ -70,6 +71,41 @@ public sealed class BluetoothRfcommServer : IDisposable
     public bool IsRunning { get; private set; }
     public string StatusText { get; private set; } = "未启动";
     public string LastError { get; private set; } = string.Empty;
+    /// <summary>本机蓝牙控制器规范（4.2 最低基线，目标设备常见 5.4）。</summary>
+    public BluetoothInfo LocalInfo { get; private set; } = new();
+
+    private static BluetoothInfo BuildLocalInfo(BluetoothAdapter adapter)
+    {
+        // WinRT 投影在不同 Windows SDK / .NET 版本上不一定暴露 HCI 版本属性；
+        // 能读到就上报真实版本，读不到则保守声明 4.2 兼容基线（不虚报、不破坏旧客户端）。
+        string spec = "4.2";
+        try
+        {
+            var majorProp = adapter.GetType().GetProperty("BluetoothMajorVersion");
+            var minorProp = adapter.GetType().GetProperty("BluetoothMinorVersion");
+            if (majorProp != null && minorProp != null)
+            {
+                uint major = Convert.ToUInt32(majorProp.GetValue(adapter));
+                uint minor = Convert.ToUInt32(minorProp.GetValue(adapter));
+                if (major >= 4 && major <= 9) spec = $"{major}.{minor}";
+            }
+        }
+        catch
+        {
+            // 保持 4.2 基线
+        }
+        return new BluetoothInfo
+        {
+            MinSpec = "4.2",
+            Spec = spec,
+            Transport = "br-edr",
+            Profile = "spp",
+            Uuid = ServiceUuid.ToString(),
+            // BT 4.2 老栈保守单帧上限；5.x 同样按基线协商，避免 4.2 对端分片异常
+            MaxFrameBytes = 1013,
+            Encrypted = true,
+        };
+    }
 
     /// <summary>收到蓝牙连接：(stream, remoteEndPoint, forcedLink)。</summary>
     public Func<Stream, string, string, Task>? OnConnection;
@@ -83,6 +119,9 @@ public sealed class BluetoothRfcommServer : IDisposable
             {
                 throw new InvalidOperationException("未检测到电脑蓝牙适配器（请确认已开启蓝牙或使用带蓝牙的主机）");
             }
+
+            LocalInfo = BuildLocalInfo(adapter);
+            PhoneBridgeServer.LocalBluetoothInfoProvider = () => LocalInfo;
 
             var specs = new[]
             {
@@ -117,8 +156,8 @@ public sealed class BluetoothRfcommServer : IDisposable
             IsRunning = true;
             LastError = errors.Count > 0 ? string.Join("；", errors) : string.Empty;
             StatusText = errors.Count == 0
-                ? "蓝牙 RFCOMM 已就绪（自定义 + SPP SDP 已注册，等待手机连接）"
-                : $"蓝牙 RFCOMM 部分就绪（{started}/2 服务）：{LastError}";
+                ? $"蓝牙 RFCOMM 已就绪（本机 BT {LocalInfo.Spec}，兼容 4.2+ · 自定义 + SPP SDP 已注册）"
+                : $"蓝牙 RFCOMM 部分就绪（BT {LocalInfo.Spec}，{started}/2 服务）：{LastError}";
             AppLog.Info(StatusText);
             return true;
         }

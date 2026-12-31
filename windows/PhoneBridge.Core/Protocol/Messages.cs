@@ -118,6 +118,32 @@ public sealed class StreamConfigSet
     };
 }
 
+/// <summary>
+/// 蓝牙链路能力协商（HELLO / HELLO_ACK 可选字段，旧端自动忽略）：
+/// 基线兼容 Bluetooth 4.2 BR/EDR + SPP RFCOMM；5.0~5.4 设备可声明更高版本，
+/// 实际传输按双方 min(spec) 与 min(maxFrameBytes) 保守执行，保证 4.2 设备互通。
+/// </summary>
+public sealed class BluetoothInfo
+{
+    /// <summary>支持的最低蓝牙规范版本，固定 4.2。</summary>
+    public string MinSpec { get; set; } = "4.2";
+    /// <summary>本机蓝牙控制器规范版本（如 4.2 / 5.0 / 5.4）。</summary>
+    public string Spec { get; set; } = "4.2";
+    /// <summary>物理传输：br-edr（SPP RFCOMM 依赖 BR/EDR，BLE-only 设备不支持）。</summary>
+    public string Transport { get; set; } = "br-edr";
+    /// <summary>应用层协议：spp（RFCOMM 串口仿真）。</summary>
+    public string Profile { get; set; } = "spp";
+    /// <summary>服务端注册的 SDP 服务 UUID。</summary>
+    public string? Uuid { get; set; }
+    /// <summary>单帧建议上限（BT 4.2 老栈保守值 1013 字节，链路层自行分片重组）。</summary>
+    public int MaxFrameBytes { get; set; } = 1013;
+    /// <summary>本连接是否使用加密 RFCOMM（null 表示未声明/由系统决定）。</summary>
+    public bool? Encrypted { get; set; }
+
+    public static BluetoothInfo ForLink(string? uuid, bool? encrypted)
+        => new() { Uuid = uuid, Encrypted = encrypted };
+}
+
 /// <summary>HELLO（type=0x01）。</summary>
 public sealed class HelloMessage
 {
@@ -134,6 +160,8 @@ public sealed class HelloMessage
     public string? Link { get; set; }
     public ClientCapabilities Capabilities { get; set; } = new();
     public StreamConfigSet Config { get; set; } = new();
+    /// <summary>可选：蓝牙 4.2–5.4 能力声明（仅 bt 链路有意义，旧端忽略）。</summary>
+    public BluetoothInfo? Bluetooth { get; set; }
 }
 
 /// <summary>HELLO_ACK（type=0x02）。失败时只填 protocol / ok / code / message。</summary>
@@ -153,6 +181,8 @@ public sealed class HelloAckMessage
     public string? Link { get; set; }
     /// <summary>服务端声明支持 Opus 蓝牙音频压缩（仅双方均支持且链路为 bt 时启用）。</summary>
     public bool? OpusAudio { get; set; }
+    /// <summary>可选：服务端蓝牙 4.2–5.4 能力声明。</summary>
+    public BluetoothInfo? Bluetooth { get; set; }
 }
 
 /// <summary>STREAM_STATE（type=0x12）。config 为通道相关的 JSON 对象。</summary>

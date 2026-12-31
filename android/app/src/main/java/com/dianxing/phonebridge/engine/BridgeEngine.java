@@ -38,7 +38,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.10";
+    public static final String APP_VERSION = "1.2.11";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -1456,7 +1456,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.10、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.11、蓝牙已开启且已配对");
             }
             return "无法连接到电脑，请检查 IP、端口与网络";
         }
@@ -2017,6 +2017,15 @@ public class BridgeEngine {
             bt = connections.get(ChannelScheduler.LINK_BT);
         }
         return bt == null ? "" : bt.getLastBluetoothError();
+    }
+
+    /** 最近一次成功建立的蓝牙 RFCOMM 候选标签（加密/非加密、UUID/通道），供总览页展示。 */
+    public String getLastBluetoothCipherLabel() {
+        BridgeConnection bt;
+        synchronized (connections) {
+            bt = connections.get(ChannelScheduler.LINK_BT);
+        }
+        return bt == null ? "" : bt.getLastBluetoothCipherLabel();
     }
 
     /** 手机下发分流计划到电脑（routes / quota / audio_priority）。 */

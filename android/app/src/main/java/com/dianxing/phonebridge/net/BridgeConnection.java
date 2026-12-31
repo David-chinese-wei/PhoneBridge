@@ -58,7 +58,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.10";
+        public String appVersion = "1.2.11";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -145,10 +145,16 @@ public class BridgeConnection {
     private volatile int reconnectAttempt = 0;
     private volatile String lastPin = "";
     private volatile String lastBluetoothError = "";
+    private volatile String lastBluetoothCipherLabel = "";
 
     /** 最近一次蓝牙连接失败原因，供 UI 展示（避免“直接不可用”且无提示）。 */
     public String getLastBluetoothError() {
         return lastBluetoothError;
+    }
+
+    /** 最近一次蓝牙 RFCOMM 成功建立的候选方式（加密/非加密、UUID/通道），供 UI 展示兼容状态。 */
+    public String getLastBluetoothCipherLabel() {
+        return lastBluetoothCipherLabel;
     }
 
     // guarded by lock
@@ -438,7 +444,8 @@ public class BridgeConnection {
                     if (errRef.get() == null) {
                         connected = cand;
                         cand = null; // 成功后交由 Session 持有
-                        log("蓝牙 RFCOMM 连接成功（" + label + "）");
+                        lastBluetoothCipherLabel = label;
+                        log("蓝牙 RFCOMM 连接成功（" + label + "，BT 4.2+ / SPP 兼容模式）");
                         break;
                     }
                     lastErr = label + ": " + errRef.get().getMessage();
@@ -1265,6 +1272,19 @@ public class BridgeConnection {
             h.appVersion = li.appVersion;
             h.pin = pin == null ? "" : pin;
             h.link = link;
+            if ("bt".equals(link)) {
+                // 基线兼容蓝牙 4.2 BR/EDR + SPP RFCOMM；Android API < 31 无法读取控制器版本，
+                // 保守声明 4.2，对端 5.4 设备自动按基线互通。
+                Messages.BluetoothInfo bt = new Messages.BluetoothInfo();
+                bt.minSpec = "4.2";
+                bt.spec = "4.2";
+                bt.transport = "br-edr";
+                bt.profile = "spp";
+                bt.uuid = BT_SERVICE_UUID.toString();
+                bt.maxFrameBytes = 1013;
+                bt.encrypted = false;
+                h.bluetooth = bt;
+            }
             if (li.config != null) {
                 h.config = li.config;
             }
@@ -1522,6 +1542,10 @@ public class BridgeConnection {
                     if (sessionOpus) {
                         log("蓝牙音频已启用 Opus 压缩（Concentus，48kHz）");
                     }
+                    if ("bt".equals(link) && ack.bluetooth != null) {
+                        log("蓝牙能力协商：本机 BT 4.2 基线 / 对端 BT " + ack.bluetooth.spec
+                                + "，SPP RFCOMM，单帧上限 " + ack.bluetooth.maxFrameBytes + " 字节");
+                    }
                     handshakeDone = true;
                     long now = System.currentTimeMillis();
                     activeSinceMs = now;
@@ -1618,6 +1642,20 @@ public class BridgeConnection {
                 ack.config = localInfo.config;
                 ack.opusAudio = hello.opusAudio && "bt".equals(linkKind);
                 ack.link = linkKind;
+                if ("bt".equals(linkKind)) {
+                    Messages.BluetoothInfo bt = new Messages.BluetoothInfo();
+                    bt.minSpec = "4.2";
+                    bt.spec = "4.2";
+                    bt.transport = "br-edr";
+                    bt.profile = "spp";
+                    bt.uuid = BT_SERVICE_UUID.toString();
+                    bt.maxFrameBytes = 1013;
+                    bt.encrypted = false;
+                    ack.bluetooth = bt;
+                    if (hello.bluetooth != null) {
+                        log("蓝牙能力协商：对端 BT " + hello.bluetooth.spec + " / 本机 BT 4.2 基线，SPP RFCOMM");
+                    }
+                }
                 sessionOpus = ack.opusAudio;
                 // 同一物理链路的新会话替换旧会话（例如重连后旧 socket 尚未超时）
                 java.util.List<Session> dupToClose = new java.util.ArrayList<Session>();

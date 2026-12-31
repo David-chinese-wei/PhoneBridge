@@ -37,6 +37,12 @@ public sealed class PhoneBridgeServer : IDisposable
 
     public ServerOptions Options => _options;
 
+    /// <summary>
+    /// 由宿主（Windows / Linux 桌面端）注入本机蓝牙 4.2–5.4 能力信息，供 HELLO_ACK 回传；
+    /// 未注入时回退为 4.2 基线，不破坏旧客户端。
+    /// </summary>
+    public static Func<BluetoothInfo?>? LocalBluetoothInfoProvider { get; set; }
+
     public bool IsRunning => Volatile.Read(ref _running) == 1;
 
     /// <summary>配置的监听端口。</summary>
@@ -437,6 +443,9 @@ public sealed class PhoneBridgeServer : IDisposable
                     Config = _options.BuildConfigSet(),
                     Link = link,
                     OpusAudio = session.OpusAudioEnabled,
+                    Bluetooth = link == LinkKinds.Bt
+                        ? (LocalBluetoothInfoProvider?.Invoke() ?? BluetoothInfo.ForLink(null, null))
+                        : null,
                 };
 
                 try
@@ -459,7 +468,14 @@ public sealed class PhoneBridgeServer : IDisposable
                     return;
                 }
 
-                AppLog.Info($"握手成功: {hello.Name}（{hello.DeviceId}）来自 {remote}，链路 {link}，会话 {session.SessionShortId}");
+                string btNegotiation = string.Empty;
+                if (link == LinkKinds.Bt)
+                {
+                    string peerSpec = hello.Bluetooth?.Spec ?? "4.2(旧端默认)";
+                    string localSpec = ack.Bluetooth?.Spec ?? "4.2";
+                    btNegotiation = $"，蓝牙规格 本机 {localSpec} / 对端 {peerSpec}（基线 4.2，SPP RFCOMM）";
+                }
+                AppLog.Info($"握手成功: {hello.Name}（{hello.DeviceId}）来自 {remote}，链路 {link}，会话 {session.SessionShortId}{btNegotiation}");
                 session.Closed += OnSessionClosed;
                 try
                 {

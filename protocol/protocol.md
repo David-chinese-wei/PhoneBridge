@@ -453,8 +453,27 @@ Android                                  Windows
 - `HELLO` 新增可选 `link`: `"wifi" | "usb" | "bt"`（拨号方声明本次 TCP/RFCOMM 连接对应的链路）。
 - `HELLO_ACK` 可用同名 `link` 回显。
 - 服务端按链路管理多个会话：**同一链路的新会话替换旧会话；不同链路可同时并行**（Wi-Fi / USB / 蓝牙 RFCOMM）。
-- 蓝牙 RFCOMM 使用 SDP UUID `a4f8e1b0-7c2d-4e35-9a10-6b5c0d8e2f41`；Windows 侧为 RFCOMM 服务端（`RfcommServiceProvider` + `StreamSocketListener`），Android 侧用 `createRfcommSocketToServiceRecord` 拨号。RFCOMM 上复用同一套帧格式与 HELLO/PIN 握手。
+- 蓝牙 RFCOMM 使用 SDP UUID `a4f8e1b0-7c2d-4e35-9a10-6b5c0d8e2f41`，并同时广播标准 SPP UUID `00001101-0000-1000-8000-00805f9b34fb`；Windows/Linux 侧为 RFCOMM 服务端，Android 侧按需尝试加密/非加密（secure / insecure）自定义 UUID、SPP UUID 及 RFCOMM 通道 1~4。RFCOMM 上复用同一套帧格式与 HELLO/PIN 握手。
 - 参考带宽（仅用于调度打分）：wifi 20 Mbps、usb 30 Mbps、bt 1.2 Mbps。
+
+### 13.1.1 蓝牙 4.2–5.4 协议兼容与能力协商（v1.2.11，向后兼容）
+- **兼容基线**：Bluetooth **4.2**（BR/EDR + SPP RFCOMM）。BLE-only 设备不支持（SPP 依赖 BR/EDR）；目标设备为 5.0~5.4 时自动向下兼容 4.2 基线。
+- `HELLO` / `HELLO_ACK` 新增可选 `bluetooth` 对象，旧端忽略未知字段；仅 `link == "bt"` 时填充：
+  ```json
+  "bluetooth": {
+    "minSpec": "4.2",
+    "spec": "4.2",
+    "transport": "br-edr",
+    "profile": "spp",
+    "uuid": "a4f8e1b0-7c2d-4e35-9a10-6b5c0d8e2f41",
+    "maxFrameBytes": 1013,
+    "encrypted": true
+  }
+  ```
+  - `spec`：本机控制器规范版本。Windows 读取 `BluetoothAdapter.BluetoothMajorVersion/MinorVersion`（常见 5.4）；Android API < 31 无法读取控制器规范，保守声明 `4.2`。
+  - `maxFrameBytes`：单帧建议上限，固定按 4.2 老栈保守值 `1013` 字节；帧格式仍为流式 8 字节头 + payload，由 RFCOMM 链路层分片重组，无需改帧编码。
+- **保护级别回退**：服务端优先 `BluetoothEncryptionWithAuthentication`，失败后重建 `StreamSocketListener` 并回退 `BluetoothEncryptionAllowNullAuthentication`（兼容无输入/显示能力的 Windows 适配器与 Android 6.0 Just Works 配对）。
+- 音频在蓝牙链路上协商启用 Concentus Opus（48kHz/1ch），与蓝牙规范版本无关；BT 4.2 老链路因带宽有限默认禁止承载 H.264 视频。
 
 ### 13.2 新增 CONTROL 命令
 

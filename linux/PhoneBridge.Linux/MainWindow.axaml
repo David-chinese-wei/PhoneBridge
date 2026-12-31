@@ -1,0 +1,185 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PhoneBridge.Linux.MainWindow"
+        Title="PhoneBridge 1.2.11 · Linux 桌面端"
+        Width="960" Height="700" MinWidth="760" MinHeight="560"
+        Background="#0E130C" Foreground="#E6F0E2"
+        FontFamily="Inter, Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+
+    <Window.Styles>
+        <Style Selector="TextBlock.h1">
+            <Setter Property="FontSize" Value="20" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="#C9F36A" />
+        </Style>
+        <Style Selector="TextBlock.h2">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="#C9F36A" />
+        </Style>
+        <Style Selector="TextBlock.muted">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="#98A69A" />
+        </Style>
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="#161E13" />
+            <Setter Property="BorderBrush" Value="#2A3A24" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="14" />
+        </Style>
+        <Style Selector="Border.linkOn">
+            <Setter Property="Background" Value="#1D2B18" />
+            <Setter Property="BorderBrush" Value="#7EE0A0" />
+        </Style>
+        <Style Selector="Button.primary">
+            <Setter Property="Background" Value="#C9F36A" />
+            <Setter Property="Foreground" Value="#10160D" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="14,7" />
+        </Style>
+        <Style Selector="Button.secondary">
+            <Setter Property="Background" Value="#243120" />
+            <Setter Property="Foreground" Value="#DDEBD6" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12,7" />
+        </Style>
+        <Style Selector="Button.danger">
+            <Setter Property="Background" Value="#3C1E1A" />
+            <Setter Property="Foreground" Value="#FF9C94" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12,7" />
+        </Style>
+        <Style Selector="TextBox">
+            <Setter Property="Background" Value="#10160D" />
+            <Setter Property="Foreground" Value="#E6F0E2" />
+            <Setter Property="BorderBrush" Value="#2A3A24" />
+            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="CornerRadius" Value="6" />
+        </Style>
+        <Style Selector="CheckBox">
+            <Setter Property="Foreground" Value="#DDEBD6" />
+        </Style>
+    </Window.Styles>
+
+    <Grid RowDefinitions="Auto,*,Auto" Margin="18,14,18,12">
+
+        <!-- 顶栏 -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+            <StackPanel Orientation="Vertical" Spacing="2">
+                <TextBlock Text="PhoneBridge · 多链路连接总览" Classes="h1" />
+                <TextBlock Text="点星科技 · Linux 桌面端 1.2.11 · 手机摄像头 / 麦克风 / 扬声器 / 触控板 / 键盘"
+                           Classes="muted" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock x:Name="ServiceStatusText" Text="服务未启动" Classes="muted" VerticalAlignment="Center" />
+                <Button x:Name="BtnToggleService" Content="启动服务" Classes="primary" Click="BtnToggleService_Click" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 主体 -->
+        <Grid Grid.Row="1" ColumnDefinitions="1.05*,14,1*">
+
+            <!-- 左列：多链路总览 + 状态 -->
+            <StackPanel Grid.Column="0" Orientation="Vertical" Spacing="12">
+
+                <Border Classes="card">
+                    <StackPanel Orientation="Vertical" Spacing="10">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="多链路连接总览" Classes="h2" />
+                            <TextBlock x:Name="ConnectionModeText" Text="未连接" Classes="muted" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,8,*,8,*">
+                            <Border x:Name="CardWifi" Classes="card" Padding="10,8">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="Wi-Fi" FontWeight="Bold" Foreground="#C9F36A" />
+                                    <TextBlock x:Name="WifiStateText" Text="等待接入" FontSize="11" />
+                                    <TextBlock x:Name="WifiDetailText" Text="局域网 TCP" Classes="muted" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="CardUsb" Grid.Column="2" Classes="card" Padding="10,8">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="USB" FontWeight="Bold" Foreground="#C9F36A" />
+                                    <TextBlock x:Name="UsbStateText" Text="等待接入" FontSize="11" />
+                                    <TextBlock x:Name="UsbDetailText" Text="adb reverse" Classes="muted" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="CardBt" Grid.Column="4" Classes="card" Padding="10,8">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="蓝牙" FontWeight="Bold" Foreground="#C9F36A" />
+                                    <TextBlock x:Name="BtStateText" Text="未启用" FontSize="11" />
+                                    <TextBlock x:Name="BtDetailText" Text="RFCOMM SPP" Classes="muted" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <TextBlock x:Name="HintText" Classes="muted" TextWrapping="Wrap"
+                                   Text="Wi-Fi / USB / 蓝牙可同时在线；绿色边框表示当前链路在线，加粗为首选链路。" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                    <StackPanel Orientation="Vertical" Spacing="8">
+                        <TextBlock Text="连接与本机信息" Classes="h2" />
+                        <Grid ColumnDefinitions="100,*" RowDefinitions="Auto,6,Auto,6,Auto,6,Auto">
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="监听地址" Classes="muted" />
+                            <TextBlock x:Name="EndpointText" Grid.Row="0" Grid.Column="1" Text="—" />
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="在线设备" Classes="muted" />
+                            <TextBlock x:Name="RemoteText" Grid.Row="2" Grid.Column="1" Text="未连接" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="蓝牙服务" Classes="muted" />
+                            <TextBlock x:Name="BtServiceText" Grid.Row="4" Grid.Column="1" Text="未启动" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="6" Grid.Column="0" Text="输入后端" Classes="muted" />
+                            <TextBlock x:Name="InputBackendText" Grid.Row="6" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                        </Grid>
+                        <Button x:Name="BtnDisconnect" Content="断开全部连接" Classes="danger"
+                                HorizontalAlignment="Left" Margin="0,6,0,0" Click="BtnDisconnect_Click" />
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+
+            <!-- 右列：设置 + 日志 -->
+            <StackPanel Grid.Column="2" Orientation="Vertical" Spacing="12">
+
+                <Border Classes="card">
+                    <StackPanel Orientation="Vertical" Spacing="8">
+                        <TextBlock Text="服务设置" Classes="h2" />
+                        <Grid ColumnDefinitions="90,*" RowDefinitions="Auto,7,Auto,7,Auto">
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="设备名称" Classes="muted" VerticalAlignment="Center" />
+                            <TextBox x:Name="TbName" Grid.Row="0" Grid.Column="1" />
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="TCP 端口" Classes="muted" VerticalAlignment="Center" />
+                            <TextBox x:Name="TbPort" Grid.Row="2" Grid.Column="1" />
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="配对 PIN" Classes="muted" VerticalAlignment="Center" />
+                            <TextBox x:Name="TbPin" Grid.Row="4" Grid.Column="1" PasswordChar="●" />
+                        </Grid>
+                        <StackPanel Orientation="Vertical" Spacing="4" Margin="0,4,0,0">
+                            <CheckBox x:Name="CbBluetooth" Content="启用蓝牙 RFCOMM 服务（兼容蓝牙 4.2+，目标 5.4）" />
+                            <CheckBox x:Name="CbTouchpad" Content="允许手机作为电脑触控板（uinput / XTest 自动降级）" />
+                            <CheckBox x:Name="CbKeyboard" Content="允许手机默认输入法作为电脑键盘" />
+                        </StackPanel>
+                        <Button x:Name="BtnSaveSettings" Content="保存设置" Classes="secondary"
+                                HorizontalAlignment="Left" Margin="0,4,0,0" Click="BtnSaveSettings_Click" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                    <StackPanel Orientation="Vertical" Spacing="6">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="运行日志" Classes="h2" />
+                            <Button x:Name="BtnClearLog" Content="清空" Classes="secondary" Padding="8,3" Click="BtnClearLog_Click" />
+                        </Grid>
+                        <TextBox x:Name="LogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                 Height="220" FontSize="11" FontFamily="Monospace" />
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </Grid>
+
+        <!-- 状态栏 -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="14" Margin="0,10,0,0">
+            <TextBlock x:Name="FooterText" Classes="muted" Text="就绪" />
+            <TextBlock Classes="muted" Text="蓝牙基线 4.2 · SPP RFCOMM · HELLO 能力协商 · 多链路并行" HorizontalAlignment="Right" />
+        </StackPanel>
+    </Grid>
+</Window>
