@@ -1875,7 +1875,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.18、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.19、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -2293,7 +2293,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.18";
+            return "1.2.19";
         }
     }
 
@@ -2703,7 +2703,9 @@ public class MainActivity extends Activity {
                 refreshUi();
             }
         };
-        if (enabledLinks.contains(ChannelScheduler.LINK_USB)) {
+        // 只有“单选 USB”时才弹 USB 未就绪引导；只要还选了 Wi-Fi/蓝牙，就立刻按组合连接，
+        // USB 不在时网络/蓝牙链路也要能独立连上（USB 会在后台继续自动重试）。
+        if (enabledLinks.size() == 1 && enabledLinks.contains(ChannelScheduler.LINK_USB)) {
             refreshUsbDiagnostics();
             pendingLinkSwitch = new Runnable() {
                 @Override public void run() {
@@ -3309,7 +3311,8 @@ public class MainActivity extends Activity {
                 refreshUi();
             }
         };
-        final boolean checkUsbAdb = mode == BridgeEngine.MODE_USB && !prefs.isUsbDirectMode();
+        final boolean checkUsbAdb = mode == BridgeEngine.MODE_USB && !prefs.isUsbDirectMode()
+                && enabledLinks.size() == 1;
         if (checkUsbAdb) {
             refreshUsbDiagnostics();
             handler.postDelayed(new Runnable() {
