@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.13`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.14`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -44,6 +44,15 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.14（2026-12-31）
+
+- **彻底移除码率硬上限，按所选分辨率/帧率跑满链路实际能力**：
+  - 删除 `H264Encoder.chooseBitrate` 的 24Mbps 与自适应控制器的 40Mbps 固定封顶（仅保留 `int` 类型溢出保护），不再出现「设定上限后实际速率只跑到上限百分之几」的问题；起步码率提高到约 `0.40 bit/pixel`（720p30 ≈ 11Mbps、1080p30 ≈ 25Mbps），给 VBR 硬编留足余量。
+  - 自适应探测重构为**无上限 AIMD + 产出饱和检测**：无拥塞时持续乘性上调目标码率，不设「实测达到目标百分之几」的限速门槛；出现积压/丢帧/高 RTT 时退让到贴近实测吞吐，只给音频与控制帧留少量余量；连续上调后实测吞吐不再增长时动态停在饱和点，链路转好后继续上探。
+  - 拥塞丢帧改为**只统计当前视频承载链路**，避免蓝牙等其它链路丢帧误压 Wi-Fi / USB 视频码率；`linkSnapshots().maxMbps` 改名 `refMbps` 并明确其仅为选路打分权重、不是带宽上限。
+  - 「速率探测」日志增加饱和轮次，便于确认编码器产出是否已到顶；新增单测验证起步码率无 24Mbps 封顶且无整数溢出。
+  - 同步产出 Android / Windows 10·11 / Linux 全平台 **1.2.14** 安装包。
 
 ### 1.2.13（2026-12-31）
 
@@ -202,9 +211,9 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.13.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.13.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
-- **Linux（x86_64）**：从 GitHub Releases `v1.2.13` 选择 `PhoneBridge-1.2.13-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.13_amd64.deb`（`sudo apt install ./phonebridge_1.2.13_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.13-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.14.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.14.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Linux（x86_64）**：从 GitHub Releases `v1.2.14` 选择 `PhoneBridge-1.2.14-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.14_amd64.deb`（`sudo apt install ./phonebridge_1.2.14_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.14-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 

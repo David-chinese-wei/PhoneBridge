@@ -93,4 +93,18 @@ public class H264EncoderTest {
         byte[] expected = new byte[] {101, 103, 105, 107, 100, 102, 104, 106};
         Assert.assertArrayEquals(expected, i420uv);
     }
+
+    @Test
+    public void chooseBitrateHasNoFixedMbpsCap() {
+        // 720p30 起步给足余量（约 0.40 bit/pixel ≈ 11Mbps），不再按 0.20 保守起步
+        int b720 = H264Encoder.chooseBitrate(1280, 720, 30);
+        Assert.assertTrue(b720 > 10_000_000);
+        // 4K60 必须突破旧的 24Mbps 封顶，且不发生 int 溢出
+        int b4k = H264Encoder.chooseBitrate(3840, 2160, 60);
+        Assert.assertTrue(b4k > 24_000_000);
+        Assert.assertTrue(b4k > 0);
+        // 极端参数仅做整数安全钳制，不能变成负数或 0
+        int huge = H264Encoder.chooseBitrate(100000, 100000, 120);
+        Assert.assertTrue(huge > 0);
+    }
 }

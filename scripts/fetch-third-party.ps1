@@ -2,7 +2,7 @@
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/fetch-third-party.ps1 [-Repo owner/repo] [-Tag v1.2.1]
 param(
     [string]$Repo = "David-chinese-wei/PhoneBridge",
-    [string]$Tag  = "v1.2.13"
+    [string]$Tag  = "v1.2.14"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot

@@ -34,7 +34,8 @@ public class ChannelScheduler {
         public boolean active;
         public int state = -1; // BridgeConnection.STATE_*，供 UI 精确区分在线/连接中/监听/空闲
         public double txKbps;
-        public double maxMbps;
+        /** 链路选择打分用的参考权重，不是带宽/码率上限。 */
+        public double refMbps;
         public long totalBytes;
         public long droppedVideo;
         public long droppedAudio;
@@ -89,6 +90,7 @@ public class ChannelScheduler {
         channels.get(CH_SPEAKER).quota = 15;
     }
 
+    /** 仅用于链路选择打分的相对权重，不限制实际发送或编码码率。 */
     public static double referenceMbps(String link) {
         if (LINK_USB.equals(link)) return 200.0;
         if (LINK_BT.equals(link)) return 2.0;
@@ -407,13 +409,20 @@ public class ChannelScheduler {
         }
     }
 
-    /** 视频累计丢帧数（供自适应码率控制器计算丢帧增量）。 */
+    /** 视频累计丢帧数（全部链路合计）。 */
     public long totalDroppedVideo() {
         synchronized (lock) {
             long n = 0;
             for (LinkState st : links.values()) n += st.droppedVideo;
             return n;
         }
+    }
+
+    /** 指定链路的视频丢帧数（供自适应码率控制器只按当前视频承载链路判断拥塞）。 */
+    public long droppedVideoOnLink(String link) {
+        LinkState st;
+        synchronized (lock) { st = links.get(normalize(link)); }
+        return st == null ? 0 : st.droppedVideo;
     }
 
     /** 指定链路的视频/音频待发队列长度（供自适应码率控制器评估拥塞与预留余量）。 */
@@ -578,7 +587,7 @@ public class ChannelScheduler {
                 s.state = st.conn.getState();
                 s.active = s.state == BridgeConnection.STATE_ACTIVE;
                 s.txKbps = Math.round(st.txKbps * 10) / 10.0;
-                s.maxMbps = referenceMbps(st.link);
+                s.refMbps = referenceMbps(st.link);
                 s.totalBytes = st.totalBytes;
                 s.droppedVideo = st.droppedVideo;
                 s.droppedAudio = st.droppedAudio;

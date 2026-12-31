@@ -87,16 +87,23 @@ public class H264Encoder {
         return inputSurface;
     }
 
+    /**
+     * 按分辨率/帧率给出起步码率，不设任何带宽上限。
+     * 留足余量（约 0.40 bit/pixel），使 VBR 硬编一开始就有足够压缩空间；
+     * 真正的码率天花板由链路实测吞吐与拥塞信号动态探测，绝不用固定 Mbps 封顶
+     * （否则硬编实际输出常只有设定值的百分之几十，永远跑不满链路）。
+     * 仅做 int 类型溢出保护，不代表带宽限制。
+     */
     public static int chooseBitrate(int width, int height, int fps) {
         long pxPerSec = (long) width * height * Math.max(10, fps);
-        int bps = (int) (pxPerSec * 0.20);
-        return Math.max(1_500_000, Math.min(24_000_000, bps));
+        long bps = pxPerSec * 40L / 100L;
+        return (int) Math.max(2_000_000L, Math.min(Integer.MAX_VALUE, bps));
     }
 
-    /** 运行中动态调整 H.264 目标码率（API 19+，老设备不支持时安全忽略）。不设人为上限，由实测链路吞吐探测决定。 */
+    /** 运行中动态调整 H.264 目标码率（API 19+，老设备不支持时安全忽略）。不设人为上限。 */
     public void setBitrate(int bps) {
         MediaCodec c = codec;
-        if (!running || c == null || bps < 200_000) return;
+        if (!running || c == null || bps <= 0) return;
         long now = System.currentTimeMillis();
         if (now - lastBitrateMs < 900) return;
         lastBitrateMs = now;
