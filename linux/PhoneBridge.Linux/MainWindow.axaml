@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="PhoneBridge.Linux.MainWindow"
-        Title="PhoneBridge 1.2.14 · Linux 桌面端"
+        Title="PhoneBridge 1.2.15 · Linux 桌面端"
         Width="960" Height="700" MinWidth="760" MinHeight="560"
         Background="#0E130C" Foreground="#E6F0E2"
         FontFamily="Inter, Noto Sans CJK SC, Microsoft YaHei, sans-serif">
@@ -69,7 +69,7 @@
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
             <StackPanel Orientation="Vertical" Spacing="2">
                 <TextBlock Text="PhoneBridge · 多链路连接总览" Classes="h1" />
-                <TextBlock Text="点星科技 · Linux 桌面端 1.2.14 · 手机摄像头 / 麦克风 / 扬声器 / 触控板 / 键盘"
+                <TextBlock Text="点星科技 · Linux 桌面端 1.2.15 · 手机摄像头 / 麦克风 / 扬声器 / 触控板 / 键盘"
                            Classes="muted" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">

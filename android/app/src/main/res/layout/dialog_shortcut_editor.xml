@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_dialog"
+    android:orientation="vertical"
+    android:paddingLeft="16dp"
+    android:paddingTop="14dp"
+    android:paddingRight="16dp"
+    android:paddingBottom="14dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="自定义快捷键"
+        android:textColor="@color/pb_text"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:text="点亮修饰键 → 选择主键 → 保存，之后点槽位即可一键发送"
+        android:textColor="@color/pb_muted"
+        android:textSize="11sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/editModCtrl"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:layout_marginRight="4dp"
+            android:background="@drawable/bg_tp_tool"
+            android:gravity="center"
+            android:text="Ctrl"
+            android:textColor="@color/pb_text"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/editModShift"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:layout_marginRight="4dp"
+            android:background="@drawable/bg_tp_tool"
+            android:gravity="center"
+            android:text="Shift"
+            android:textColor="@color/pb_text"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/editModAlt"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:layout_marginRight="4dp"
+            android:background="@drawable/bg_tp_tool"
+            android:gravity="center"
+            android:text="Alt"
+            android:textColor="@color/pb_text"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/editModWin"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tp_tool"
+            android:gravity="center"
+            android:text="Win"
+            android:textColor="@color/pb_text"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvShortcutPreview"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center"
+        android:text="预览："
+        android:textColor="@color/pb_lime"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <GridView
+        android:id="@+id/shortcutKeyGrid"
+        android:layout_width="match_parent"
+        android:layout_height="186dp"
+        android:layout_marginTop="8dp"
+        android:horizontalSpacing="5dp"
+        android:numColumns="6"
+        android:scrollbars="vertical"
+        android:verticalSpacing="5dp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btnShortcutDelete"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:layout_marginRight="5dp"
+            android:background="@drawable/bg_tp_tool"
+            android:gravity="center"
+            android:text="删除槽位"
+            android:textColor="@color/pb_err"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnShortcutReset"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:layout_marginRight="5dp"
+            android:background="@drawable/bg_tp_tool"
+            android:gravity="center"
+            android:text="恢复默认"
+            android:textColor="@color/pb_muted"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnShortcutCancel"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:layout_marginRight="5dp"
+            android:background="@drawable/bg_tp_tool"
+            android:gravity="center"
+            android:text="取消"
+            android:textColor="@color/pb_text"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnShortcutSave"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tp_tool_on"
+            android:gravity="center"
+            android:text="保存"
+            android:textColor="@color/pb_dark_text"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

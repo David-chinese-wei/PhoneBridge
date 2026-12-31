@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、扬声器音频可能卡顿、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.14`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.15`），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -34,7 +34,7 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 | 麦克风 | AudioRecord 16k/44.1k/48k 单声道 PCM16 | 接收 → 虚拟麦克风（NAudio WasapiOut → `CABLE Input`）、电平监测、真实设备状态 |
 | 扬声器 | AudioTrack 48k/44.1k 立体声播放、音量调节 | WASAPI Loopback 捕获系统输出 → 重采样 PCM16 → 回传手机、电平监测 |
 | 触控板 | 独立模块「触控板」分页：最多 5 触点采集、左侧快捷工具栏、折叠灵敏度面板、屏幕方向切换、左/右键轻点 | 驱动模式（自带 UMDF2 + 系统 VHF 精确触控板驱动，`0x61` → PTP Report）→ Win11 原生注入（修复句柄赋值）→ `SendInput` / Linux uinput / XTest |
-| 电脑键盘 | 同一模块「键盘」分页：调用系统默认输入法（中文候选确认后上屏）+ 粘滞修饰键 + 电脑特殊键条（`0x62`） | Windows `SendInput` Unicode + 快捷键组合（支持中文/emoji）；Linux uinput/XTest；macOS 不支持 |
+| 电脑键盘 | 同一模块「键盘」分页：调用系统默认输入法（中文候选确认后上屏）+ 粘滞修饰键 + 一键快捷键槽位（预置 Ctrl+A/C/V/X/Z 等 + 6 个自定义槽，长按编辑）+ 电脑特殊键条（`0x62`） | Windows `SendInput` Unicode + 快捷键组合（支持中文/emoji）；Linux uinput/XTest；macOS 不支持 |
 | 控制与状态 | 三通道独立开关、参数设置、运行状态、日志、权限引导 | 三模块开关、设置中心、实时性能（FPS/码率/RTT/丢帧/CPU/内存）、日志、系统托盘、开机启动、最小化到托盘 |
 
 协议：**PhoneBridge Core Protocol v1**（`protocol/protocol.md`），帧版本化、通道复用、心跳/超时/自动重连、PIN 配对、幂等状态同步。
@@ -44,6 +44,14 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.15（2026-12-31）
+
+- **键盘快捷键槽位与自定义组合键（参考「自定义键盘(可定义组合键)」交互）**：
+  - 键盘页新增一排**一键快捷键槽位**：预置 `Ctrl+A / Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+Z / Ctrl+Shift+Esc / Shift+Win+S / Alt+F4`，点击即发组合键，无需先点亮修饰键再用输入法打字；另预留 **6 个空白自定义槽位**。
+  - 点空白槽位或**长按任意槽位**打开自定义编辑器：多选 Ctrl / Shift / Alt / Win 修饰键 + 从 A–Z、0–9、F1–F12、Esc/Tab/Enter/方向键等主键网格中点选，实时预览组合名，支持保存、删除槽位与恢复默认预设；槽位本地持久化，重启不丢。
+  - 同时修复「点亮修饰键 + 手机输入法打字」的组合键触发：取提交文本首个 ASCII 字母/数字（兼容中文输入法一次提交 `"c "` 或先结束组合态），并加 150ms 同键去重，避免重复触发。
+  - 快捷键不弹软键盘即可使用，保持「点击才调出键盘」；同步产出 Android / Windows 10·11 / Linux 全平台 **1.2.15** 安装包。
 
 ### 1.2.14（2026-12-31）
 
@@ -211,9 +219,9 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.14.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.14.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
-- **Linux（x86_64）**：从 GitHub Releases `v1.2.14` 选择 `PhoneBridge-1.2.14-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.14_amd64.deb`（`sudo apt install ./phonebridge_1.2.14_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.14-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
+- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.15.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.15.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
+- **Linux（x86_64）**：从 GitHub Releases `v1.2.15` 选择 `PhoneBridge-1.2.15-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.15_amd64.deb`（`sudo apt install ./phonebridge_1.2.15_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.15-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 

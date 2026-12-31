@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-1.2.14}"
+VERSION="${1:-1.2.15}"
 DIST="$ROOT/dist"
 PUB="$DIST/PhoneBridge-linux-x64"
 APPDIR="/tmp/phonebridge-appdir-$VERSION"
@@ -48,7 +48,16 @@ if [ ! -f "$TOOL" ]; then
   chmod +x "$TOOL"
 fi
 rm -f "$DIST/PhoneBridge-$VERSION-linux-x64.AppImage"
-"$TOOL" --appimage-extract-and-run "$APPDIR" "$DIST/PhoneBridge-$VERSION-linux-x64.AppImage"
+RUNTIME="/tmp/pb-runtime-x86_64"
+if [ ! -f "$RUNTIME" ]; then
+  curl -fL --max-time 180 -o "$RUNTIME" \
+    "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64" || true
+fi
+if [ -s "$RUNTIME" ]; then
+  "$TOOL" --appimage-extract-and-run --runtime-file "$RUNTIME" "$APPDIR" "$DIST/PhoneBridge-$VERSION-linux-x64.AppImage"
+else
+  "$TOOL" --appimage-extract-and-run "$APPDIR" "$DIST/PhoneBridge-$VERSION-linux-x64.AppImage"
+fi
 
 echo "==> 生成 deb"
 DEBDIR="/tmp/phonebridge-deb-$VERSION"

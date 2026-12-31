@@ -1,6 +1,7 @@
 package com.dianxing.phonebridge.ui;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -16,11 +17,16 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
+import android.widget.GridView;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -32,6 +38,7 @@ import com.dianxing.phonebridge.R;
 import com.dianxing.phonebridge.engine.BridgeEngine;
 import com.dianxing.phonebridge.service.BridgeService;
 import com.dianxing.phonebridge.trackpad.KeyboardPacket;
+import com.dianxing.phonebridge.trackpad.KeyboardShortcut;
 import com.dianxing.phonebridge.trackpad.TrackpadPacket;
 
 import java.util.ArrayList;
@@ -66,10 +73,14 @@ public class TrackpadActivity extends Activity {
 
     private View tpPage, kbPage, tpSensPanel;
     private TextView tabTouchpad, tabKeyboard, btnModCtrl, btnModShift, btnModAlt, btnModWin;
+    private LinearLayout kbShortcutSlots;
+    private List<KeyboardShortcut.Slot> shortcutSlots;
     private ImeEditText imeInput;
     private boolean keyboardPageShown = false;
     private int stickyMods = 0;
     private int rotationStep = 0;
+    private long lastComboMs = 0L;
+    private int lastComboKey = -1;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -117,6 +128,9 @@ public class TrackpadActivity extends Activity {
         scrollSens = clampSens(sp.getFloat("scroll", 1.0f));
         pinchSens = clampSens(sp.getFloat("pinch", 1.0f));
         rotationStep = sp.getInt("rotation_step", 0);
+        String savedSlots = sp.getString("shortcut_slots", "");
+        shortcutSlots = (savedSlots == null || savedSlots.trim().length() == 0)
+                ? KeyboardShortcut.defaultSlots() : KeyboardShortcut.deserialize(savedSlots);
         applyRotation(false);
 
         tvCursorVal = (TextView) findViewById(R.id.tvCursorVal);
@@ -228,11 +242,21 @@ public class TrackpadActivity extends Activity {
                     return;
                 }
                 int mods = stickyMods;
-                // 单字符英文字母 + 修饰键 → 发送组合快捷键（例如点亮 Ctrl 后在输入法敲 c 即 Ctrl+C）
-                if (mods != 0 && text.length() == 1) {
-                    char ch = text.charAt(0);
-                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-                        e.sendKeyboardTap(Character.toUpperCase(ch), mods);
+                // 点亮修饰键 + 输入法打字 → 取首个 ASCII 字母/数字发组合快捷键
+                // （中文输入法常一次提交 "c " 或先 finishComposingText 再 commitText，故取首字符并做短时去重）
+                if (mods != 0 && text.length() > 0) {
+                    char ch = 0;
+                    for (int i = 0; i < text.length(); i++) {
+                        char c = text.charAt(i);
+                        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                                || (c >= '0' && c <= '9')) {
+                            ch = c;
+                            break;
+                        }
+                    }
+                    if (ch != 0) {
+                        int vk = (ch >= 'a' && ch <= 'z') ? Character.toUpperCase(ch) : ch;
+                        if (!isDuplicateCombo(mods, vk)) e.sendKeyboardTap(vk, mods);
                         clearStickyMods();
                         return;
                     }
@@ -319,6 +343,192 @@ public class TrackpadActivity extends Activity {
         imeInput.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showImeKeyboard(); }
         });
+        kbShortcutSlots = (LinearLayout) findViewById(R.id.kbShortcutSlots);
+        renderShortcutSlots();
+    }
+
+    private boolean isDuplicateCombo(int mods, int vk) {
+        long now = System.currentTimeMillis();
+        int key = (mods << 8) | vk;
+        if (now - lastComboMs < 150L && lastComboKey == key) return true;
+        lastComboMs = now;
+        lastComboKey = key;
+        return false;
+    }
+
+    /** 渲染一键快捷键槽位：点击直接发送组合键，长按（或空白槽点击）打开自定义编辑器。 */
+    private void renderShortcutSlots() {
+        if (kbShortcutSlots == null) return;
+        kbShortcutSlots.removeAllViews();
+        if (shortcutSlots == null) shortcutSlots = KeyboardShortcut.defaultSlots();
+        float density = getResources().getDisplayMetrics().density;
+        for (int i = 0; i < shortcutSlots.size(); i++) {
+            final int idx = i;
+            final KeyboardShortcut.Slot slot = shortcutSlots.get(i);
+            TextView btn = new TextView(this);
+            boolean empty = slot.isEmpty();
+            btn.setText(empty ? "＋ 自定义" : slot.label());
+            btn.setTextSize(empty ? 10f : 11f);
+            btn.setTextColor(empty ? 0xFFC9F36A : 0xFFEDF3E9);
+            btn.setGravity(android.view.Gravity.CENTER);
+            btn.setBackgroundResource(R.drawable.bg_tp_tool);
+            btn.setSingleLine(false);
+            btn.setMaxLines(2);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    (int) (78 * density), (int) (42 * density));
+            lp.setMargins((int) (3 * density), 0, (int) (3 * density), 0);
+            btn.setLayoutParams(lp);
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (slot.isEmpty()) openShortcutEditor(idx);
+                    else sendShortcutSlot(slot);
+                }
+            });
+            btn.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    openShortcutEditor(idx);
+                    return true;
+                }
+            });
+            kbShortcutSlots.addView(btn);
+        }
+    }
+
+    private void sendShortcutSlot(KeyboardShortcut.Slot slot) {
+        BridgeEngine e = engine;
+        if (e == null || !e.isConnected()) {
+            toast("未连接电脑");
+            return;
+        }
+        e.sendKeyboardTap(slot.vk, slot.mods);
+        clearStickyMods();
+    }
+
+    private void persistShortcutSlots() {
+        try {
+            getSharedPreferences(SP_NAME, Context.MODE_PRIVATE).edit()
+                    .putString("shortcut_slots", KeyboardShortcut.serialize(shortcutSlots))
+                    .apply();
+        } catch (Throwable ignore) { }
+    }
+
+    /** 自定义快捷键编辑器：修饰键多选 + 主键网格 + 实时预览 + 保存/删除/恢复默认。 */
+    private void openShortcutEditor(final int index) {
+        if (shortcutSlots == null) shortcutSlots = KeyboardShortcut.defaultSlots();
+        final KeyboardShortcut.Slot current = shortcutSlots.get(index);
+        final View root = LayoutInflater.from(this).inflate(R.layout.dialog_shortcut_editor, null);
+        final TextView editCtrl = (TextView) root.findViewById(R.id.editModCtrl);
+        final TextView editShift = (TextView) root.findViewById(R.id.editModShift);
+        final TextView editAlt = (TextView) root.findViewById(R.id.editModAlt);
+        final TextView editWin = (TextView) root.findViewById(R.id.editModWin);
+        final TextView preview = (TextView) root.findViewById(R.id.tvShortcutPreview);
+        final GridView keyGrid = (GridView) root.findViewById(R.id.shortcutKeyGrid);
+        final int[] modsHolder = new int[] { current.isEmpty() ? KeyboardPacket.MOD_CTRL : current.mods };
+        final int[] vkHolder = new int[] { current.isEmpty() ? 'A' : current.vk };
+        final List<KeyboardShortcut.KeyOption> options = KeyboardShortcut.keyOptions();
+
+        final Runnable refresh = new Runnable() {
+            @Override public void run() {
+                int m = modsHolder[0];
+                int v = vkHolder[0];
+                applyEditMod(editCtrl, KeyboardPacket.MOD_CTRL, m);
+                applyEditMod(editShift, KeyboardPacket.MOD_SHIFT, m);
+                applyEditMod(editAlt, KeyboardPacket.MOD_ALT, m);
+                applyEditMod(editWin, KeyboardPacket.MOD_WIN, m);
+                String label = KeyboardShortcut.formatLabel(m, v);
+                preview.setText("预览：" + (label.length() > 0 ? label : "请选择修饰键和主键"));
+                ((BaseAdapter) keyGrid.getAdapter()).notifyDataSetChanged();
+            }
+        };
+
+        View.OnClickListener modToggle = new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int bit = 0;
+                if (v == editCtrl) bit = KeyboardPacket.MOD_CTRL;
+                else if (v == editShift) bit = KeyboardPacket.MOD_SHIFT;
+                else if (v == editAlt) bit = KeyboardPacket.MOD_ALT;
+                else if (v == editWin) bit = KeyboardPacket.MOD_WIN;
+                modsHolder[0] ^= bit;
+                refresh.run();
+            }
+        };
+        editCtrl.setOnClickListener(modToggle);
+        editShift.setOnClickListener(modToggle);
+        editAlt.setOnClickListener(modToggle);
+        editWin.setOnClickListener(modToggle);
+
+        keyGrid.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return options.size(); }
+            @Override public Object getItem(int position) { return options.get(position); }
+            @Override public long getItemId(int position) { return position; }
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                final KeyboardShortcut.KeyOption opt = options.get(position);
+                TextView btn = (TextView) convertView;
+                if (btn == null) {
+                    btn = new TextView(TrackpadActivity.this);
+                    btn.setTextSize(12f);
+                    btn.setGravity(android.view.Gravity.CENTER);
+                    btn.setLayoutParams(new AbsListView.LayoutParams(
+                            AbsListView.LayoutParams.MATCH_PARENT, (int) (36 * getResources().getDisplayMetrics().density)));
+                }
+                boolean selected = opt.vk == vkHolder[0];
+                btn.setText(opt.name);
+                btn.setBackgroundResource(selected ? R.drawable.bg_tp_tool_on : R.drawable.bg_tp_tool);
+                btn.setTextColor(selected ? 0xFF10160D : 0xFFEDF3E9);
+                btn.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        vkHolder[0] = opt.vk;
+                        refresh.run();
+                    }
+                });
+                return btn;
+            }
+        });
+
+        final AlertDialog dialog = new AlertDialog.Builder(this).setView(root).create();
+        root.findViewById(R.id.btnShortcutSave).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!KeyboardShortcut.isValid(modsHolder[0], vkHolder[0])) {
+                    toast("请至少选择一个修饰键和主键");
+                    return;
+                }
+                shortcutSlots.set(index, new KeyboardShortcut.Slot(modsHolder[0], vkHolder[0]));
+                persistShortcutSlots();
+                renderShortcutSlots();
+                toast("已保存 " + KeyboardShortcut.formatLabel(modsHolder[0], vkHolder[0]));
+                dialog.dismiss();
+            }
+        });
+        root.findViewById(R.id.btnShortcutDelete).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                shortcutSlots.set(index, new KeyboardShortcut.Slot(0, 0));
+                persistShortcutSlots();
+                renderShortcutSlots();
+                toast("已清空槽位");
+                dialog.dismiss();
+            }
+        });
+        root.findViewById(R.id.btnShortcutReset).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                shortcutSlots = KeyboardShortcut.defaultSlots();
+                persistShortcutSlots();
+                renderShortcutSlots();
+                toast("已恢复默认快捷键槽位");
+                dialog.dismiss();
+            }
+        });
+        root.findViewById(R.id.btnShortcutCancel).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dialog.dismiss(); }
+        });
+        refresh.run();
+        dialog.show();
+    }
+
+    private void applyEditMod(TextView btn, int bit, int mods) {
+        boolean on = (mods & bit) != 0;
+        btn.setBackgroundResource(on ? R.drawable.bg_tp_tool_on : R.drawable.bg_tp_tool);
+        btn.setTextColor(on ? 0xFF10160D : 0xFFEDF3E9);
+        btn.setTypeface(null, on ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
     }
 
     private void sendSpecialKey(int vk, int extraMods) {

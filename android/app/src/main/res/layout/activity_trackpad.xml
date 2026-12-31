@@ -405,10 +405,29 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="点亮修饰键 → 再按字母或右侧功能键即组合快捷键"
+                android:text="点下方槽位一键发快捷键 · 长按可自定义"
                 android:textColor="@color/pb_muted"
                 android:textSize="11sp" />
         </LinearLayout>
+
+        <!-- 一键快捷键槽位（预置 Ctrl+C / Ctrl+V 等 + 空白自定义槽，长按编辑） -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="4dp"
+            android:background="@color/pb_inset"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/kbShortcutSlots"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingLeft="6dp"
+                android:paddingRight="6dp" />
+        </HorizontalScrollView>
 
         <!-- 特殊键横向滚动条（程序动态生成 Esc/Tab/方向/F1-F12 等） -->
         <HorizontalScrollView

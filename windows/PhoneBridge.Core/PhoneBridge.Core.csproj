@@ -7,7 +7,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>PhoneBridge.Core</RootNamespace>
     <AssemblyName>PhoneBridge.Core</AssemblyName>
-    <Version>1.2.14</Version>
+    <Version>1.2.15</Version>
     <Company>点星科技</Company>
     <Product>PhoneBridge</Product>
   </PropertyGroup>
