@@ -3,7 +3,7 @@
 ; 安装内容来自 dist\PhoneBridge-win-x64（dotnet publish 自包含产物）。
 
 #define AppName "PhoneBridge"
-#define AppVersion "1.2.23"
+#define AppVersion "1.2.24"
 #define AppPublisher "点星科技 (Dianxing Tech)"
 #define AppExe "PhoneBridge.exe"
 #define SourceDir "..\..\dist\PhoneBridge-win-x64"
@@ -59,6 +59,9 @@ Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Phon
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PhoneBridge TCP 47811"" dir=in action=allow protocol=TCP localport=47811 profile=any"; Flags: runhidden
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PhoneBridge UDP 47810"" dir=in action=allow protocol=UDP localport=47810 profile=any"; Flags: runhidden
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PhoneBridge UDP 47812"" dir=in action=allow protocol=UDP localport=47812 profile=any"; Flags: runhidden
+; Windows 11 虚拟摄像头由 Frame Server（LocalService）加载媒体源 DLL。
+; 用户把程序装到自己的用户目录时，LocalService 默认无法遍历该目录，会导致 IMFVirtualCamera.Start 返回 E_ACCESSDENIED。
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant *S-1-5-19:(OI)(CI)RX /T /C /Q"; Flags: runhidden waituntilterminated
 ; 安装虚拟精确式触控板驱动（全自动；若失败不阻塞主程序安装，用户可稍后在设置页重试）
 Filename: "{app}\PhoneBridge.TouchpadDriver.exe"; Parameters: "--install --silent --ignore-errors"; Flags: runhidden waituntilterminated
 ; 注册 DirectShow virtual camera（softcam，MIT）
