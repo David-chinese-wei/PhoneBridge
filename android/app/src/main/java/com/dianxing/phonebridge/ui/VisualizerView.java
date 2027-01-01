@@ -2,6 +2,7 @@ package com.dianxing.phonebridge.ui;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -22,6 +23,7 @@ public class VisualizerView extends View {
     private final float[] levels = new float[BARS];
 
     private volatile float targetLevel = 0f;
+    private int accentColor = 0xFFC9F36A;
     private long lastFrameMs = 0;
     private long startMs = 0;
     private boolean attached = false;
@@ -70,6 +72,12 @@ public class VisualizerView extends View {
         targetLevel = level;
     }
 
+    public void setAccentColor(int color) {
+        accentColor = color;
+        barPaint.setShader(null);
+        invalidate();
+    }
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -100,8 +108,11 @@ public class VisualizerView extends View {
         float level = targetLevel;
 
         if (barPaint.getShader() == null) {
+            int mid = Color.rgb(Color.red(accentColor) * 4 / 5,
+                    Color.green(accentColor) * 4 / 5, Color.blue(accentColor) * 4 / 5);
+            int bottom = CoverColors.withAlpha(accentColor, 0x66);
             barPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[] { 0xFFC9F36A, 0xFFA9D94E, 0x66C9F36A }, new float[] { 0f, 0.55f, 1f }, Shader.TileMode.CLAMP));
+                    new int[] { accentColor, mid, bottom }, new float[] { 0f, 0.55f, 1f }, Shader.TileMode.CLAMP));
         }
 
         for (int i = 0; i < BARS; i++) {

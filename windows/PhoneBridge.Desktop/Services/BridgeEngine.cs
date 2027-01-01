@@ -71,6 +71,12 @@ public sealed class BridgeEngine : IDisposable
     private long _lastMediaQueryTick;
     private long _lastMediaAtTick;
     private WindowsMediaSession.MediaSessionInfo _lastMedia = new();
+    private string _lastMediaCoverHashSent = "none";
+    private long _lastMediaCoverSentTick;
+    private static readonly bool AudioDiag = Environment.GetEnvironmentVariable("PHONEBRIDGE_AUDIO_DIAG") == "1";
+    private long _audioDiagLastTick;
+    private long _audioDiagLastChunks;
+    private long _audioDiagLastSourceBytes;
     private int _started;
 
     // ---- 视频管线 ----
@@ -245,6 +251,13 @@ public sealed class BridgeEngine : IDisposable
         if (all.Count == 0) return null;
         Session primary = (_session != null && !_session.IsClosed) ? _session : all[0];
         SessionMetrics merged = primary.GetMetrics();
+        // 视频/音频帧每次只经调度器选中的一条链路发送，因此“当前码率”不能跨链路相加：
+        // 各会话的统计窗口相位不同，直接相加会把 1 秒内的正常抖动放大成 1.2~1.6Mbps 的假波动。
+        // 取各链路同一时刻的最大真实速率；累计字节数仍然相加。
+        double rxFps = merged.RxFps;
+        double rxVideoKbps = merged.RxVideoKbps;
+        double rxAudioKbps = merged.RxAudioKbps;
+        double txAudioKbps = merged.TxAudioKbps;
         foreach (Session s in all)
         {
             if (ReferenceEquals(s, primary)) continue;
@@ -255,10 +268,10 @@ public sealed class BridgeEngine : IDisposable
             merged.TotalMicBytes += m.TotalMicBytes;
             merged.TotalTxAudioFrames += m.TotalTxAudioFrames;
             merged.TotalTxAudioBytes += m.TotalTxAudioBytes;
-            merged.RxFps += m.RxFps;
-            merged.RxVideoKbps += m.RxVideoKbps;
-            merged.RxAudioKbps += m.RxAudioKbps;
-            merged.TxAudioKbps += m.TxAudioKbps;
+            rxFps = Math.Max(rxFps, m.RxFps);
+            rxVideoKbps = Math.Max(rxVideoKbps, m.RxVideoKbps);
+            rxAudioKbps = Math.Max(rxAudioKbps, m.RxAudioKbps);
+            txAudioKbps = Math.Max(txAudioKbps, m.TxAudioKbps);
             merged.DroppedVideo += m.DroppedVideo;
             merged.DroppedAudio += m.DroppedAudio;
             merged.QueueVideo += m.QueueVideo;
@@ -266,6 +279,10 @@ public sealed class BridgeEngine : IDisposable
             merged.QueueSpeaker += m.QueueSpeaker;
             merged.QueueControl += m.QueueControl;
         }
+        merged.RxFps = rxFps;
+        merged.RxVideoKbps = rxVideoKbps;
+        merged.RxAudioKbps = rxAudioKbps;
+        merged.TxAudioKbps = txAudioKbps;
 
         // 多链路并行时手机按会话各自发送 STATS：汇总各链路真实发送帧率/码率，避免主会话恰好没分到流而显示 0
         var remotes = all.Select(s => s.GetMetrics().RemoteStats).Where(r => r != null).Cast<StatsMessage>().ToList();
@@ -1592,6 +1609,18 @@ public sealed class BridgeEngine : IDisposable
 
             long nowTick = Environment.TickCount64;
 
+            if (AudioDiag && nowTick - _audioDiagLastTick >= 1000)
+            {
+                long chunks = _loopback?.ChunksEmitted ?? 0;
+                long sourceBytes = _loopback?.SourceBytes ?? 0;
+                double dt = Math.Max(0.001, (nowTick - _audioDiagLastTick) / 1000.0);
+                SessionMetrics? dm = GetMetrics();
+                AppLog.Info($"音频诊断: loopback块/秒={(chunks - _audioDiagLastChunks) / dt:0.0} 源字节/秒={(sourceBytes - _audioDiagLastSourceBytes) / dt:0} 统计TxPCM={dm?.TxAudioKbps ?? 0:0}kbps 丢块={dm?.DroppedAudio ?? 0} 队列Mic={dm?.QueueMic ?? 0} 队列Speaker={dm?.QueueSpeaker ?? 0}");
+                _audioDiagLastChunks = chunks;
+                _audioDiagLastSourceBytes = sourceBytes;
+                _audioDiagLastTick = nowTick;
+            }
+
             // 电脑状态（CPU / 内存 / 运行时长）每秒上报一次，供手机仪表盘“PC 监控”与趋势图显示
             if (nowTick - _lastPcStatsTick >= 1000)
             {
@@ -1676,6 +1705,17 @@ public sealed class BridgeEngine : IDisposable
             // 供手机“音乐播放器”模块显示电脑播放状态、曲目、进度、音量与实时电平（每 ~400ms 一次）
             SystemAudioLoopback? loopback = _loopback;
             double level = loopback != null ? Math.Clamp(loopback.Level, 0.0, 1.0) : 0;
+            string coverHash = string.IsNullOrEmpty(mi.ArtworkHash) ? "none" : mi.ArtworkHash;
+            string? coverToSend = null;
+            if (!string.Equals(coverHash, _lastMediaCoverHashSent, StringComparison.Ordinal)
+                || nowTick - _lastMediaCoverSentTick >= 5000)
+            {
+                coverToSend = mi.Artwork != null && mi.Artwork.Length > 0
+                    ? Convert.ToBase64String(mi.Artwork)
+                    : string.Empty;
+                _lastMediaCoverHashSent = coverHash;
+                _lastMediaCoverSentTick = nowTick;
+            }
             _scheduler.SendControl(new ControlMessage
             {
                 Command = "media_state",
@@ -1687,6 +1727,8 @@ public sealed class BridgeEngine : IDisposable
                 PositionMs = posMs,
                 DurationMs = mi.DurationMs,
                 HasSession = mi.HasSession,
+                CoverHash = coverHash,
+                Cover = coverToSend,
             });
         }
         catch (Exception ex)
@@ -2193,16 +2235,6 @@ public sealed class BridgeEngine : IDisposable
             return;
         }
 
-        // 硬性阻止「麦克风 → 扬声器」回放：Windows 默认输出是 VB-CABLE 时，回环里混着手机麦克风
-        // （虚拟麦克风写入的就是同一个 CABLE Input）。用户要求麦克风与扬声器彻底分开，
-        // 因此麦克风通道开启期间直接不回传这一路回环（不再依赖 NLMS 残差，保证一滴都不漏）。
-        // 关闭麦克风后扬声器回传照常工作。
-        if (session.GetChannelState(StreamChannel.Microphone).IsOn
-                && VirtualMicOutput.VirtualCableMatchScore(_loopback?.CaptureDeviceName ?? string.Empty) >= 0)
-        {
-            return;
-        }
-
         // WiFi 链路同时走独立 UDP+Opus 音频（手机端在 UDP 活跃时自动忽略重复 TCP 包，UDP 被拦则无缝落回 TCP）
         UdpAudioLink? udp = _udpAudio;
         if (udp != null && udp.IsRunning)
@@ -2222,25 +2254,10 @@ public sealed class BridgeEngine : IDisposable
     {
         if (!ReferenceEquals(_session, session))
         {
-            // 副链路收到手机主动切换（如 broadcastStreamState 先到副链路）：转发到主会话并驱动设备启停，绝不直接忽略
-            if (fromRemote && !session.IsClosed)
-            {
-                Session? primary = _session;
-                if (primary != null && !primary.IsClosed)
-                {
-                    bool changed = primary.SetLocalChannelState(channel, state.IsOn, state.Video, state.Audio);
-                    if (!changed)
-                    {
-                        // 主会话槽位已是该状态（例如双链路广播另一路先到），确保本机设备状态也已应用
-                        foreach (Session other in GetActiveSessions())
-                        {
-                            if (!ReferenceEquals(other, primary) && !ReferenceEquals(other, session)) other.SyncChannelSlotsFrom(primary);
-                        }
-                        PostWork(() => ApplyChannelState(primary, channel, primary.GetChannelState(channel)));
-                        RaiseStateChanged();
-                    }
-                }
-            }
+            // 只有主链路是通道状态的权威来源。副链路上的 STREAM_STATE 可能是重连/分流瞬间的迟到帧，
+            // 若拿它去覆盖主链路，会让麦克风/扬声器在两条链路之间来回启停（实测每秒数十次）。
+            // 主链路自己会按同一顺序收到本地开关和所有对端变更；主链路断开时，
+            // 晋升逻辑会把主链路状态复制给接管会话。
             return;
         }
 

@@ -306,7 +306,7 @@ public final class Messages {
         public String model = "";
         public String osVersion = "";
         public int sdk = 0;
-        public String appVersion = "1.2.21";
+        public String appVersion = "1.2.22";
         public String pin = "";
         /** 本连接使用的物理链路：wifi / usb / bt。 */
         public String link = "wifi";
@@ -694,10 +694,16 @@ public final class Messages {
         public String artist = "";      // 艺术家
         public long positionMs = 0;     // 播放位置（毫秒）
         public long durationMs = 0;     // 总时长（毫秒）
+        public String coverBase64 = "";  // 专辑封面 JPEG 的 base64（可能为空）
+        public String coverHash = "";    // 封面哈希（none 表示无封面；用于避免重复解码）
         public boolean valid = false;   // 是否收到过 media_state
         public long updatedAtMs = 0;    // 本地接收时刻（SystemClock.elapsedRealtime）
 
         public static MediaState fromJson(JSONObject c) {
+            return fromJson(c, null);
+        }
+
+        public static MediaState fromJson(JSONObject c, MediaState previous) {
             MediaState m = new MediaState();
             if (c == null) {
                 return m;
@@ -714,6 +720,17 @@ public final class Messages {
             m.artist = a == null ? "" : a;
             m.positionMs = Math.max(0, c.optLong("positionMs", 0));
             m.durationMs = Math.max(0, c.optLong("durationMs", 0));
+            String newHash = c.optString("coverHash", "");
+            m.coverHash = newHash == null ? "" : newHash;
+            if (c.has("cover")) {
+                String cover = c.optString("cover", "");
+                m.coverBase64 = cover == null ? "" : cover;
+            } else if (previous != null) {
+                m.coverBase64 = previous.coverBase64 == null ? "" : previous.coverBase64;
+                if (m.coverHash.length() == 0) {
+                    m.coverHash = previous.coverHash == null ? "" : previous.coverHash;
+                }
+            }
             m.valid = true;
             return m;
         }

@@ -295,6 +295,10 @@ public sealed class ControlMessage
     public long? DurationMs { get; set; }
     /// <summary>media_state：是否存在系统媒体会话。</summary>
     public bool? HasSession { get; set; }
+    /// <summary>media_state：专辑封面 JPEG 的 base64（仅在变化或每 5 秒补发时携带，避免每 400ms 重传）。</summary>
+    public string? Cover { get; set; }
+    /// <summary>media_state：封面内容哈希；none 表示当前曲目无封面。</summary>
+    public string? CoverHash { get; set; }
     /// <summary>pc_stats：CPU 使用率（0..100）、内存已用/总量（MB）、系统运行秒数。</summary>
     public double? CpuPercent { get; set; }
     public int? MemUsedMb { get; set; }

@@ -223,6 +223,44 @@ public class MessagesTest {
     }
 
     @Test
+    public void mediaStateCarriesCoverWhenOmittedAndClearsWhenEmpty() throws Exception {
+        JSONObject withCover = new JSONObject();
+        withCover.put("command", "media_state");
+        withCover.put("title", "和解");
+        withCover.put("artist", "刀酱");
+        withCover.put("coverHash", "abc123");
+        withCover.put("cover", "aGVsbG8=");
+        withCover.put("durationMs", 210000L);
+
+        Messages.MediaState first = Messages.MediaState.fromJson(withCover);
+        assertEquals("和解", first.title);
+        assertEquals("abc123", first.coverHash);
+        assertEquals("aGVsbG8=", first.coverBase64);
+        assertEquals(210000L, first.durationMs);
+
+        // 后续 400ms 的 media_state 不再带 cover 时沿用上一张封面，避免反复解码/闪烁
+        JSONObject noCover = new JSONObject();
+        noCover.put("command", "media_state");
+        noCover.put("title", "和解");
+        noCover.put("coverHash", "abc123");
+        noCover.put("positionMs", 1000L);
+        Messages.MediaState second = Messages.MediaState.fromJson(noCover, first);
+        assertEquals("aGVsbG8=", second.coverBase64);
+        assertEquals("abc123", second.coverHash);
+        assertEquals(1000L, second.positionMs);
+
+        // 切到无封面曲目时 PC 会显式发空 cover，此时必须清掉旧封面
+        JSONObject cleared = new JSONObject();
+        cleared.put("command", "media_state");
+        cleared.put("title", "另一首");
+        cleared.put("coverHash", "none");
+        cleared.put("cover", "");
+        Messages.MediaState third = Messages.MediaState.fromJson(cleared, second);
+        assertEquals("", third.coverBase64);
+        assertEquals("none", third.coverHash);
+    }
+
+    @Test
     public void controlBuilders() throws Exception {
         JSONObject c1 = Messages.controlSetVideoConfig(640, 480, 30);
         assertEquals("set_video_config", c1.getString("command"));

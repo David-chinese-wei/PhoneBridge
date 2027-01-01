@@ -500,7 +500,7 @@ public class SessionHandshakeTests
     }
 
     [Fact]
-    public async Task StreamState_IdenticalState_IsNotEchoed_AndChangesAreAppliedOnce()
+    public async Task StreamState_RemoteChanges_AreAppliedWithoutEcho()
     {
         using var server = new PhoneBridgeServer(CreateOptions(string.Empty));
         await server.StartAsync();
@@ -515,18 +515,10 @@ public class SessionHandshakeTests
         await client.SendStreamStateAsync(StreamStateMessage.Off(StreamChannelNames.Video));
         Assert.True(await client.ExpectNoStreamStateAsync(450));
 
-        // 2) 对端发 video on（带 rotation/mirror 实际值）→ 应用并回发实际生效 state+config
+        // 2) 对端发 video on（带 rotation/mirror 实际值）→ 只应用，不回发
         var requested = new VideoConfig { Width = 640, Height = 480, Fps = 30, Format = "mjpeg", Rotation = 90, Mirror = true };
         await client.SendStreamStateAsync(StreamStateMessage.VideoOn(requested));
-        StreamStateMessage? reply = await client.ReadStreamStateAsync();
-        Assert.NotNull(reply);
-        Assert.Equal("video", reply!.Channel);
-        Assert.Equal("on", reply.State);
-        Assert.True(reply.TryGetVideoConfig(out VideoConfig actual));
-        Assert.Equal(640, actual.Width);
-        Assert.Equal(480, actual.Height);
-        Assert.Equal(90, actual.Rotation);
-        Assert.True(actual.Mirror);
+        Assert.True(await client.ExpectNoStreamStateAsync(450));
 
         ChannelState state = session.GetChannelState(StreamChannel.Video);
         Assert.True(state.IsOn);
@@ -537,13 +529,9 @@ public class SessionHandshakeTests
         Assert.True(await client.ExpectNoStreamStateAsync(450));
         Assert.True(session.GetChannelState(StreamChannel.Video).IsOn);
 
-        // 4) 对端发 video off → 应用并回发 off
+        // 4) 对端发 video off → 只应用，不回发
         await client.SendStreamStateAsync(StreamStateMessage.Off(StreamChannelNames.Video));
-        StreamStateMessage? offReply = await client.ReadStreamStateAsync();
-        Assert.NotNull(offReply);
-        Assert.Equal("video", offReply!.Channel);
-        Assert.Equal("off", offReply.State);
-        Assert.Null(offReply.Config);
+        Assert.True(await client.ExpectNoStreamStateAsync(450));
         Assert.False(session.GetChannelState(StreamChannel.Video).IsOn);
 
         // 5) 重复 off → 不回发
@@ -553,23 +541,16 @@ public class SessionHandshakeTests
         // 6) 麦克风 on/off 同样幂等
         var mic = new AudioConfig { SampleRate = 44100, Channels = 1, Format = "pcm_s16le" };
         await client.SendStreamStateAsync(StreamStateMessage.AudioOn(StreamChannelNames.Microphone, mic));
-        StreamStateMessage? micReply = await client.ReadStreamStateAsync();
-        Assert.NotNull(micReply);
-        Assert.Equal("microphone", micReply!.Channel);
-        Assert.Equal("on", micReply.State);
-        Assert.True(micReply.TryGetAudioConfig(out AudioConfig micActual));
-        Assert.Equal(44100, micActual.SampleRate);
-        Assert.Equal(1, micActual.Channels);
+        Assert.True(await client.ExpectNoStreamStateAsync(450));
+        Assert.Equal(44100, session.GetChannelState(StreamChannel.Microphone).Audio!.SampleRate);
+        Assert.Equal(1, session.GetChannelState(StreamChannel.Microphone).Audio!.Channels);
         Assert.True(session.GetChannelState(StreamChannel.Microphone).IsOn);
 
         await client.SendStreamStateAsync(StreamStateMessage.AudioOn(StreamChannelNames.Microphone, mic));
         Assert.True(await client.ExpectNoStreamStateAsync(450));
 
         await client.SendStreamStateAsync(StreamStateMessage.Off(StreamChannelNames.Microphone));
-        StreamStateMessage? micOff = await client.ReadStreamStateAsync();
-        Assert.NotNull(micOff);
-        Assert.Equal("microphone", micOff!.Channel);
-        Assert.Equal("off", micOff.State);
+        Assert.True(await client.ExpectNoStreamStateAsync(450));
         Assert.False(session.GetChannelState(StreamChannel.Microphone).IsOn);
     }
 
@@ -691,16 +672,12 @@ public class SessionHandshakeTests
             Assert.Contains(channelChanges, c => c.On && c.Audio != null && c.Audio.SampleRate == 16000 && c.Audio.Channels == 1);
         }
 
-        // 对端 STREAM_STATE speaker on{48000/2} 与当前 16000/1 不一致 → 应用并回发 on{48000/2}
+        // 对端 STREAM_STATE speaker on{48000/2} 与当前 16000/1 不一致 → 应用，不回发
         var remoteRequest = new AudioConfig { SampleRate = 48000, Channels = 2, Format = "pcm_s16le" };
         await client.SendStreamStateAsync(StreamStateMessage.AudioOn(StreamChannelNames.Speaker, remoteRequest));
-        StreamStateMessage? applied = await client.ReadStreamStateAsync();
-        Assert.NotNull(applied);
-        Assert.Equal("on", applied!.State);
-        Assert.True(applied.TryGetAudioConfig(out AudioConfig appliedCfg));
-        Assert.Equal(48000, appliedCfg.SampleRate);
-        Assert.Equal(2, appliedCfg.Channels);
+        Assert.True(await client.ExpectNoStreamStateAsync(450));
         Assert.Equal(48000, session.GetChannelState(StreamChannel.Speaker).Audio!.SampleRate);
+        Assert.Equal(2, session.GetChannelState(StreamChannel.Speaker).Audio!.Channels);
 
         // 对端重复相同请求 → 幂等不回复
         await client.SendStreamStateAsync(StreamStateMessage.AudioOn(StreamChannelNames.Speaker, remoteRequest));

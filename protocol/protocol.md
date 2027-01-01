@@ -490,7 +490,8 @@ Android                                  Windows
 | link_status | 电脑 → 手机 | 见 13.4 | 约 1 s 推送各链路/通道实时统计 |
 
 ### 13.3 media_state / pc_stats 字段
-`media_state`：`volume`(0..1) `level`(0..1) `playing`(bool) `title` `artist` `positionMs` `durationMs` `hasSession`。
+`media_state`：`volume`(0..1) `level`(0..1) `playing`(bool) `title` `artist` `positionMs` `durationMs` `hasSession` `coverHash` `cover`（可选）。
+`cover` 为当前曲目专辑封面的 JPEG base64（Windows 端从系统媒体会话 Thumbnail 读取并压到最长边 320px）。为控制体积，PC 仅在封面哈希变化或每 5 秒补发一次时携带 `cover`；手机端收到 `coverHash` 变化才重新解码，未携带 `cover` 时沿用上一张。`coverHash=none` 表示无封面，随后的 `cover=""` 会清空旧封面。
 
 `pc_stats`：`cpuPercent` `memUsedMb` `memTotalMb` `uptimeSec` `netDownKbps` `netUpKbps` `diskFreeGb` `diskTotalGb` `cpuFreqMhz` `cpuLogical` `pcName` `osCaption`，
 新增：`gpuPercent` `diskActivePercent` `diskReadKbps` `diskWriteKbps` `activeNicName` `memCommitMb` `memCommitLimitMb` `statsSource`。

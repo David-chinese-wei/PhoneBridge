@@ -1,5 +1,9 @@
-using System.Runtime.InteropServices;
+using System.IO;
+using System.Security.Cryptography;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Windows.Media.Control;
+using Windows.Storage.Streams;
 
 namespace PhoneBridge.Desktop.Services;
 
@@ -17,11 +21,19 @@ public sealed class WindowsMediaSession
         public long PositionMs { get; init; }
         public long DurationMs { get; init; }
         public bool IsPlaying { get; init; }
+        /// <summary>当前曲目专辑封面（缩小后的 JPEG，约 320px）；无封面为 null。仅曲目变化时重新读取。</summary>
+        public byte[]? Artwork { get; init; }
+        /// <summary>封面内容哈希（无封面为 none），手机端据此判断是否需要重新解码。</summary>
+        public string ArtworkHash { get; init; } = "none";
     }
 
     private readonly object _sync = new();
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private DateTime _managerTime;
+    private string _artworkKey = string.Empty;
+    private byte[]? _artworkCache;
+    private string _artworkHash = "none";
+    private long _artworkAttemptTick;
 
     private GlobalSystemMediaTransportControlsSessionManager? GetManagerLocked()
     {
@@ -81,20 +93,103 @@ public sealed class WindowsMediaSession
                     // ignore
                 }
 
+                string title = props?.Title ?? string.Empty;
+                string artist = props?.Artist ?? string.Empty;
+                string album = props?.AlbumTitle ?? string.Empty;
+                string artworkKey = title + "\u001f" + artist + "\u001f" + album;
+                long nowTick = Environment.TickCount64;
+                if (!string.Equals(artworkKey, _artworkKey, StringComparison.Ordinal)
+                    || (_artworkCache == null && nowTick - _artworkAttemptTick > 3000))
+                {
+                    _artworkKey = artworkKey;
+                    _artworkAttemptTick = nowTick;
+                    _artworkCache = TryReadArtwork(props?.Thumbnail);
+                    _artworkHash = _artworkCache != null && _artworkCache.Length > 0
+                        ? Convert.ToHexString(SHA256.HashData(_artworkCache).AsSpan(0, 8)).ToLowerInvariant()
+                        : "none";
+                }
+
                 return new MediaSessionInfo
                 {
                     HasSession = true,
-                    Title = props?.Title ?? string.Empty,
-                    Artist = props?.Artist ?? string.Empty,
+                    Title = title,
+                    Artist = artist,
                     PositionMs = posMs,
                     DurationMs = durationMs,
                     IsPlaying = info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                    Artwork = _artworkCache,
+                    ArtworkHash = _artworkHash,
                 };
             }
             catch
             {
                 return new MediaSessionInfo();
             }
+        }
+    }
+
+    /// <summary>从系统媒体会话的 Thumbnail 读取专辑封面，并压成最长边 320px 的 JPEG。</summary>
+    private static byte[]? TryReadArtwork(IRandomAccessStreamReference? thumbnail)
+    {
+        if (thumbnail == null) return null;
+        try
+        {
+            using IRandomAccessStreamWithContentType stream =
+                thumbnail.OpenReadAsync().AsTask().GetAwaiter().GetResult();
+            if (stream.Size == 0 || stream.Size > 16 * 1024 * 1024)
+            {
+                return null;
+            }
+
+            int length = (int)stream.Size;
+            byte[] raw = new byte[length];
+            using (DataReader reader = new DataReader(stream.GetInputStreamAt(0)))
+            {
+                uint loaded = reader.LoadAsync((uint)length).AsTask().GetAwaiter().GetResult();
+                if (loaded == 0)
+                {
+                    return null;
+                }
+
+                reader.ReadBytes(raw);
+            }
+
+            return ResizeJpeg(raw, 320);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>只缩小不放大，保持比例；输出 JPEG 供 base64 传输（比原图小得多）。</summary>
+    private static byte[]? ResizeJpeg(byte[] source, int maxSide)
+    {
+        try
+        {
+            using MemoryStream input = new(source, writable: false);
+            BitmapDecoder decoder = BitmapDecoder.Create(
+                input, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count == 0) return null;
+            BitmapFrame frame = decoder.Frames[0];
+            BitmapSource sourceBitmap = frame;
+            double scale = Math.Min(1.0, maxSide / (double)Math.Max(frame.PixelWidth, frame.PixelHeight));
+            if (scale < 0.999)
+            {
+                TransformedBitmap resized = new(frame, new ScaleTransform(scale, scale));
+                resized.Freeze();
+                sourceBitmap = resized;
+            }
+
+            JpegBitmapEncoder encoder = new() { QualityLevel = 82 };
+            encoder.Frames.Add(BitmapFrame.Create(sourceBitmap));
+            using MemoryStream output = new();
+            encoder.Save(output);
+            return output.ToArray();
+        }
+        catch
+        {
+            return null;
         }
     }
 

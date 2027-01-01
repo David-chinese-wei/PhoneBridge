@@ -364,6 +364,14 @@
         "hasSession": {
           "type": "boolean"
         },
+        "cover": {
+          "type": "string",
+          "description": "media_state 专辑封面 JPEG 的 base64；变化时或每 5 秒补发时携带"
+        },
+        "coverHash": {
+          "type": "string",
+          "description": "media_state 封面内容哈希；none 表示无封面"
+        },
         "durationMs": {
           "type": "integer"
         },
@@ -763,6 +771,12 @@
         },
         "hasSession": {
           "type": "boolean"
+        },
+        "cover": {
+          "type": "string"
+        },
+        "coverHash": {
+          "type": "string"
         }
       }
     },

@@ -40,7 +40,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.21";
+    public static final String APP_VERSION = "1.2.22";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -104,6 +104,8 @@ public class BridgeEngine {
     private volatile long reconnectDelayMs = 0;
     private volatile String statusDetail = "";
     private volatile BridgeConnection.StatsSnapshot stats = new BridgeConnection.StatsSnapshot();
+    private final java.util.Map<String, BridgeConnection.StatsSnapshot> linkStats =
+            new java.util.HashMap<String, BridgeConnection.StatsSnapshot>();
 
     // 通道状态（实际生效值）
     private volatile boolean videoOn = false;
@@ -526,7 +528,7 @@ public class BridgeEngine {
             runOnMain(new Runnable() {
                 @Override
                 public void run() {
-                    handleRemoteStreamState(s);
+                    handleRemoteStreamState(null, s);
                 }
             });
         }
@@ -1106,6 +1108,7 @@ public class BridgeEngine {
                 connections.clear();
             }
             linkScheduler.clear();
+            linkStats.clear();
             primaryLinkName = primary;
 
             // 主链路：所有链路统一使用按实例归属的 linkCallback，避免副链路晋升为主连接后仍忽略硬件开关
@@ -1258,6 +1261,7 @@ public class BridgeEngine {
                 connections.remove(link);
             }
         }
+        if (!replacedByNewer) linkStats.remove(link);
         if (!willReconnect) linkScheduler.unregister(owner);
         Log.w(TAG, "[" + link + "] 链路断开: " + reason + " willReconnect=" + willReconnect + " replaced=" + replacedByNewer);
         if (replacedByNewer) {
@@ -1301,6 +1305,7 @@ public class BridgeEngine {
         conn = null;
         primaryLinkName = null;
         stopAllChannelsLocal();
+        linkStats.clear();
         peerName = "";
         peerId = "";
         connectedAtMs = 0;
@@ -1340,10 +1345,10 @@ public class BridgeEngine {
                 }
             }
             @Override public void onStreamState(final Messages.StreamState s) {
-                // 所有链路统一处理对端 STREAM_STATE；handleRemoteStreamState 幂等去重，且 PC 端已同步各会话槽位，
-                // 同时彻底修复副链路晋升为主链路后忽略硬件开关的问题。
+                // 只接受当前主连接的状态：副链路的旧帧会在重连瞬间覆盖主链路，造成麦克风/扬声器反复启停。
+                final BridgeConnection source = ownerRef[0];
                 runOnMain(new Runnable() {
-                    @Override public void run() { handleRemoteStreamState(s); }
+                    @Override public void run() { handleRemoteStreamState(source, s); }
                 });
             }
             @Override public void onControl(final JSONObject c) { connCallback.onControl(c); }
@@ -1362,10 +1367,13 @@ public class BridgeEngine {
                 connCallback.onSpeakerAudio(pcm, timestampUs);
             }
             @Override public void onStats(BridgeConnection.StatsSnapshot s) {
-                if (ownerRef[0] == conn) {
-                    stats = s;
-                    notifyChanged();
-                }
+                runOnMain(new Runnable() {
+                    @Override public void run() {
+                        linkStats.put(link, s);
+                        stats = mergeLinkStats();
+                        notifyChanged();
+                    }
+                });
             }
         };
     }
@@ -1385,6 +1393,7 @@ public class BridgeEngine {
             connections.clear();
         }
         linkScheduler.clear();
+        linkStats.clear();
         for (BridgeConnection c : all) {
             c.disconnect("user_disconnect");
         }
@@ -1470,6 +1479,26 @@ public class BridgeEngine {
         for (BridgeConnection lc : snapshotAllConnections()) {
             sendStreamStatesTo(lc);
         }
+    }
+
+    /** 多条 TCP 链路并行时按链路汇总真实发送统计（每帧只会走其中一条，所以速率直接相加）。 */
+    private BridgeConnection.StatsSnapshot mergeLinkStats() {
+        BridgeConnection.StatsSnapshot merged = new BridgeConnection.StatsSnapshot();
+        for (BridgeConnection.StatsSnapshot s : linkStats.values()) {
+            if (s == null) continue;
+            merged.active |= s.active;
+            merged.fps += s.fps;
+            merged.videoKbps += s.videoKbps;
+            merged.audioKbps += s.audioKbps;
+            merged.droppedVideo += s.droppedVideo;
+            merged.droppedAudio += s.droppedAudio;
+            merged.bytesSent += s.bytesSent;
+            merged.bytesReceived += s.bytesReceived;
+            if (s.rttMs > merged.rttMs) merged.rttMs = s.rttMs;
+            if (s.mediaQueueMs > merged.mediaQueueMs) merged.mediaQueueMs = s.mediaQueueMs;
+            if (s.uptimeMs > merged.uptimeMs) merged.uptimeMs = s.uptimeMs;
+        }
+        return merged;
     }
 
     /** 向所有在线链路广播通道状态（开关/配置变化时调用）。 */
@@ -1581,6 +1610,7 @@ public class BridgeEngine {
                 connections.clear();
             }
             linkScheduler.clear();
+            linkStats.clear();
             Log.i(TAG, "连接已断开: " + reason);
             if (mode == MODE_WIFI) {
                 startProbe();
@@ -1597,7 +1627,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.21、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.22、蓝牙已开启且已配对");
             }
             if (mode == MODE_USB || "usb".equals(primaryLinkName)) {
                 return prefs.isUsbDirectMode()
@@ -1640,8 +1670,12 @@ public class BridgeEngine {
     // STREAM_STATE：来自对端
     // ---------------------------------------------------------------------
 
-    private void handleRemoteStreamState(Messages.StreamState rs) {
+    private void handleRemoteStreamState(BridgeConnection source, Messages.StreamState rs) {
         if (rs == null) {
+            return;
+        }
+        if (source != null && conn != null && source != conn) {
+            // 副链路迟到/重复的状态帧忽略，主链路是权威状态源
             return;
         }
         if (Messages.STREAM_VIDEO.equals(rs.channel)) {
@@ -1651,7 +1685,6 @@ public class BridgeEngine {
                 }
                 Log.i(TAG, "对端请求关闭摄像头");
                 stopVideoLocal();
-                sendVideoOffState(null);
                 notifyChanged();
             } else {
                 Messages.VideoConfig req = rs.videoConfig;
@@ -1679,7 +1712,6 @@ public class BridgeEngine {
                 }
                 Log.i(TAG, "对端请求关闭麦克风");
                 stopMicLocal();
-                sendMicOffState(null);
                 notifyChanged();
             } else {
                 int rate = normalizeRate(rs.audioConfig == null ? prefs.getMicRate() : rs.audioConfig.sampleRate);
@@ -1697,7 +1729,6 @@ public class BridgeEngine {
                 }
                 Log.i(TAG, "对端请求关闭扬声器");
                 stopSpeakerLocal();
-                sendSpeakerOffState(null);
                 notifyChanged();
             } else {
                 Messages.AudioConfig req = rs.audioConfig == null ? new Messages.AudioConfig(48000, 2) : rs.audioConfig;
@@ -2495,7 +2526,7 @@ public class BridgeEngine {
             Log.i(TAG, "电脑侧同步手机媒体音量 → " + Math.round(fv * 100) + "%（已抑制回环）");
             notifyChanged();
         } else if (Messages.CMD_MEDIA_STATE.equals(cmd)) {
-            Messages.MediaState ms = Messages.MediaState.fromJson(c);
+            Messages.MediaState ms = Messages.MediaState.fromJson(c, mediaState);
             ms.updatedAtMs = android.os.SystemClock.elapsedRealtime();
             mediaState = ms;
             notifyChanged();

@@ -32,6 +32,8 @@ public class Prefs {
     /** USB 传输方式：false=adb reverse（需 USB 调试授权），true=USB 网络共享直连（免 ADB）。 */
     private static final String K_USB_DIRECT_MODE = "usb_direct_mode";
     private static final String K_USB_DIRECT_HOST = "usb_direct_host";
+    /** 音乐播放器样式：0 = 磨砂渐变，1 = 黑胶唱片。 */
+    private static final String K_PLAYER_STYLE = "player_style";
 
     public static final int DEFAULT_PORT = 47811;
 
@@ -222,6 +224,14 @@ public class Prefs {
 
     public void setUsbDirectHost(String host) {
         sp.edit().putString(K_USB_DIRECT_HOST, host == null ? "" : host.trim()).apply();
+    }
+
+    public int getPlayerStyle() {
+        return sp.getInt(K_PLAYER_STYLE, 0) == 1 ? 1 : 0;
+    }
+
+    public void setPlayerStyle(int style) {
+        sp.edit().putInt(K_PLAYER_STYLE, style == 1 ? 1 : 0).apply();
     }
 
     /** 通用字符串读写（自定义快捷槽位等扩展数据用）。 */

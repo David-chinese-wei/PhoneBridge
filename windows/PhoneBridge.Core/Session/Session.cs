@@ -878,7 +878,10 @@ public sealed class Session
             }
 
             applied = SnapshotLocked(channel);
-            EnqueueStreamState(applied);
+            // 对端发来的 STREAM_STATE 已经表达了它的最终意图，这里只应用本地槽位，
+            // 不再把同一状态回发给对端。多链路下每条连接都有独立的收发时序，
+            // 回发会让“对端 on / 本端 off”的迟到帧在几条链路之间来回翻转，
+            // 表现为扬声器/WASAPI 每秒被启停几十次。
         }
 
         AppLog.Info($"[会话 {SessionShortId}] 应用对端 STREAM_STATE: {channel.ToProtocolName()} -> {(applied.IsOn ? "on" : "off")}" + (applied.IsOn ? $" {applied.DescribeConfig()}" : string.Empty));
