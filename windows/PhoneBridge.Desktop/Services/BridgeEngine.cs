@@ -496,7 +496,8 @@ public sealed class BridgeEngine : IDisposable
         _videoTask = Task.Run(() => VideoWorkerAsync(_cts.Token));
         _ = Task.Run(() => MicPlaybackLoopAsync(_cts.Token));
         _selfProcess = Process.GetCurrentProcess();
-        _volumeTimer = new Timer(_ => PollVolumeSync(), null, 600, 400);
+        // 500ms 轮询一次：电脑状态（pc_stats）每 2 次 tick 精确 1000ms 采样一次，与任务管理器 1 秒刷新窗口对齐
+        _volumeTimer = new Timer(_ => PollVolumeSync(), null, 600, 500);
         _clipboardTimer = new Timer(_ => PollClipboard(), null, 1200, 600);
         _keyboardVolume.VolumeKeyPressed += OnKeyboardVolumeKey;
         _keyboardVolume.Start();

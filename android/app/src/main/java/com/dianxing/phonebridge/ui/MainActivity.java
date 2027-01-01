@@ -1530,9 +1530,9 @@ public class MainActivity extends Activity {
             }
             tvPcCpu.setText(Math.round(pc.cpuPercent) + "%");
             boolean fromTaskManager = pc.statsSource != null && pc.statsSource.startsWith("任务管理器");
-            tvPcCpuHint.setText((fromTaskManager ? "任务管理器同源" : "实时采样") + " · 最近 60 点趋势");
+            tvPcCpuHint.setText(fromTaskManager ? "任务管理器同源" : "实时采样");
             if (pc.memTotalMb > 0) {
-                tvPcMem.setText(String.format(Locale.US, "%.1f/%.1f GB", pc.memUsedMb / 1024.0, pc.memTotalMb / 1024.0));
+                tvPcMem.setText(String.format(Locale.US, "%.1f / %.1f GB", pc.memUsedMb / 1024.0, pc.memTotalMb / 1024.0));
             } else {
                 tvPcMem.setText("—");
             }
@@ -1550,9 +1550,9 @@ public class MainActivity extends Activity {
             }
         } else {
             tvPcCpu.setText("—%");
-            tvPcCpuHint.setText("连接电脑后实时采样 CPU / GPU / 内存");
+            tvPcCpuHint.setText("连接电脑后实时采样");
             tvPcMem.setText("—");
-            tvPcGpu.setText("—");
+            tvPcGpu.setText("—%");
             tvPcUptime.setText("—");
             stylePill(tvPcLiveBadge, "无数据", R.drawable.bg_pill_idle, Color.parseColor("#98A69A"));
             if (cpuHistory.isEmpty()) {
@@ -1606,7 +1606,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.28、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.29、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -1917,7 +1917,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.28";
+            return "1.2.29";
         }
     }
 
