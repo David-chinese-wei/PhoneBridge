@@ -5,7 +5,7 @@
 .DESCRIPTION
     - 自动定位 .NET 8 SDK（优先 E:\phonebridge-tools\dotnet\dotnet.exe）
     - 发布自包含 win-x64 到 dist\PhoneBridge-win-x64
-    - 生成 dist\PhoneBridge-1.2.25-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
+    - 生成 dist\PhoneBridge-1.2.26-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
 
 .PARAMETER Proxy
     可选 HTTP 代理（如 http://127.0.0.1:7890），用于 NuGet 还原。
@@ -162,7 +162,7 @@ if (Test-Path $vbCableZip) {
     Write-Host "警告：未找到 $vbCableZip，安装包将不包含 VB-CABLE 驱动" -ForegroundColor Yellow
 }
 
-$zip = Join-Path $distRoot "PhoneBridge-1.2.25-win-x64-portable.zip"
+$zip = Join-Path $distRoot "PhoneBridge-1.2.26-win-x64-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zip -CompressionLevel Optimal
 

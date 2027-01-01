@@ -27,6 +27,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -92,8 +93,7 @@ public class MainActivity extends Activity {
     private int currentPage = 0;
 
     // 总览
-    private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcUptime, tvPcMode, tvPcName;
-    private TextView tvStatMem, tvStatMemUsed, tvStatDown, tvStatUp, tvStatDisk, tvStatFreq, tvStatCores;
+    private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcUptime, tvPcMode;
     private SparklineView sparkCpu;
     private final ArrayDeque<Float> cpuHistory = new ArrayDeque<Float>();
     private long lastPcStatsAt = -1;
@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
     private View boxUsbDirect;
     private EditText etHost, etPort, etPin;
     private TextView btnScan, btnConnect, tvSession;
-    private View tileClock, tilePlayer, tileRemote, tileMonitor, tileApps;
+    private View tileClock, tilePlayer;
     private TextView tvClockMini, tvPlayerMini;
 
     // 监控
@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
     private TextView tvMonRtt, tvMonVideoKbps, tvMonAudioKbps, tvMonFps, tvMonDropVideo, tvMonDropAudio;
     private TextView tvMonMemUsed, tvMonMemFree, tvMonMemTotal;
     private TextView tvMonNetDown, tvMonNetUp, tvMonDiskFree, tvMonDiskTotal, tvMonSysInfo;
+    private TextView tvMonGpu, tvMonDiskActive;
     private SparklineView sparkCpuBig;
 
     // 预览
@@ -146,11 +147,9 @@ public class MainActivity extends Activity {
     private LinearLayout hkSlotRows;
     private TextView btnAddShortcut, btnResetShortcuts;
     private final List<String[]> shortcutDefs = new ArrayList<String[]>();
-    private TextView tvRemoteRtt, tvRemoteUptime, tvRemoteStats, tvRemoteTraffic;
 
     // 应用
     private TextView btnAppBrowser, btnAppVscode, btnAppBlender, btnAppTerminal, btnAppExplorer, btnAppSettings;
-    private TextView btnPowerLock, btnPowerSleep, btnPowerRestart, btnPowerShutdown;
 
     // 设置
     private TextView opt480, opt720, opt1080, optFps15, optFps24, optFps30;
@@ -186,10 +185,6 @@ public class MainActivity extends Activity {
     private TextView tvVideoQuota;
     private Switch swAudioPriority;
     private TextView btnApplyPlan;
-    private final TextView[] linkToggleButtons = new TextView[3];
-    private EditText etBtMac;
-    private TextView btnApplyLinks;
-    private TextView tvTmCpu, tvTmGpu, tvTmMem, tvTmDisk, tvTmNet, tvTmSource;
     private final LinearLayout[] linkLaneCards = new LinearLayout[3];
     private final TextView[][] linkLaneRows = new TextView[3][3]; // [卡][状态/速率/元信息]
     private TextView tvLaneSummary;
@@ -292,14 +287,6 @@ public class MainActivity extends Activity {
         tvPcMem = (TextView) findViewById(R.id.tvPcMem);
         tvPcUptime = (TextView) findViewById(R.id.tvPcUptime);
         tvPcMode = (TextView) findViewById(R.id.tvPcMode);
-        tvPcName = (TextView) findViewById(R.id.tvPcName);
-        tvStatMem = (TextView) findViewById(R.id.tvStatMem);
-        tvStatMemUsed = (TextView) findViewById(R.id.tvStatMemUsed);
-        tvStatDown = (TextView) findViewById(R.id.tvStatDown);
-        tvStatUp = (TextView) findViewById(R.id.tvStatUp);
-        tvStatDisk = (TextView) findViewById(R.id.tvStatDisk);
-        tvStatFreq = (TextView) findViewById(R.id.tvStatFreq);
-        tvStatCores = (TextView) findViewById(R.id.tvStatCores);
         sparkCpu = (SparklineView) findViewById(R.id.sparkCpu);
         btnModeWifi = (TextView) findViewById(R.id.btnModeWifi);
         btnModeUsb = (TextView) findViewById(R.id.btnModeUsb);
@@ -345,9 +332,6 @@ public class MainActivity extends Activity {
         tvSession = (TextView) findViewById(R.id.tvSession);
         tileClock = findViewById(R.id.tileClock);
         tilePlayer = findViewById(R.id.tilePlayer);
-        tileRemote = findViewById(R.id.tileRemote);
-        tileMonitor = findViewById(R.id.tileMonitor);
-        tileApps = findViewById(R.id.tileApps);
         tvClockMini = (TextView) findViewById(R.id.tvClockMini);
         tvPlayerMini = (TextView) findViewById(R.id.tvPlayerMini);
 
@@ -372,6 +356,8 @@ public class MainActivity extends Activity {
         tvMonDiskFree = (TextView) findViewById(R.id.tvMonDiskFree);
         tvMonDiskTotal = (TextView) findViewById(R.id.tvMonDiskTotal);
         tvMonSysInfo = (TextView) findViewById(R.id.tvMonSysInfo);
+        tvMonGpu = (TextView) findViewById(R.id.tvMonGpu);
+        tvMonDiskActive = (TextView) findViewById(R.id.tvMonDiskActive);
 
         // 预览
         svPreview = (SurfaceView) findViewById(R.id.svPreview);
@@ -411,10 +397,6 @@ public class MainActivity extends Activity {
         hkSlotRows = (LinearLayout) findViewById(R.id.hkSlotRows);
         btnAddShortcut = (TextView) findViewById(R.id.btnAddShortcut);
         btnResetShortcuts = (TextView) findViewById(R.id.btnResetShortcuts);
-        tvRemoteRtt = (TextView) findViewById(R.id.tvRemoteRtt);
-        tvRemoteUptime = (TextView) findViewById(R.id.tvRemoteUptime);
-        tvRemoteStats = (TextView) findViewById(R.id.tvRemoteStats);
-        tvRemoteTraffic = (TextView) findViewById(R.id.tvRemoteTraffic);
 
         // 应用
         btnAppBrowser = (TextView) findViewById(R.id.btnAppBrowser);
@@ -423,10 +405,6 @@ public class MainActivity extends Activity {
         btnAppTerminal = (TextView) findViewById(R.id.btnAppTerminal);
         btnAppExplorer = (TextView) findViewById(R.id.btnAppExplorer);
         btnAppSettings = (TextView) findViewById(R.id.btnAppSettings);
-        btnPowerLock = (TextView) findViewById(R.id.btnPowerLock);
-        btnPowerSleep = (TextView) findViewById(R.id.btnPowerSleep);
-        btnPowerRestart = (TextView) findViewById(R.id.btnPowerRestart);
-        btnPowerShutdown = (TextView) findViewById(R.id.btnPowerShutdown);
 
         // 设置
         opt480 = (TextView) findViewById(R.id.opt480);
@@ -446,6 +424,8 @@ public class MainActivity extends Activity {
         etSettingsPin = (EditText) findViewById(R.id.etSettingsPin);
         swAutoReconnect = (Switch) findViewById(R.id.swAutoReconnect);
         tvAboutInfo = (TextView) findViewById(R.id.tvAboutInfo);
+        tvAboutInfo.setText("PhoneBridge Android Client " + currentVersionName()
+                + "\n开发团队：点星科技 · 开发者：small-star-wei\nCore Protocol v1 · 最低 Android 6.0 (API 23)");
 
         // 日志
         tvLogCount = (TextView) findViewById(R.id.tvLogCount);
@@ -507,96 +487,6 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 applyLinkPlan();
-            }
-        });
-
-        int[] linkIds = { R.id.btnLinkWifi, R.id.btnLinkUsb, R.id.btnLinkBt };
-        for (int c = 0; c < 3; c++) {
-            final int idx = c;
-            linkToggleButtons[c] = (TextView) findViewById(linkIds[c]);
-            linkToggleButtons[c].setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    String key = ChannelScheduler.ALL_LINKS[idx];
-                    boolean turnedOn = false;
-                    if (enabledLinks.contains(key)) {
-                        if (enabledLinks.size() > 1) enabledLinks.remove(key);
-                    } else {
-                        enabledLinks.add(key);
-                        turnedOn = true;
-                    }
-                    updateLinkToggleButtons();
-                    // 多选链路：点一下即应用并按新组合重连，不再需要再找「应用」按钮
-                    if (btnApplyLinks != null) btnApplyLinks.performClick();
-                }
-            });
-        }
-        updateLinkToggleButtons();
-        etBtMac = (EditText) findViewById(R.id.etBtMac);
-        etBtMac.setText(prefs.getBtDeviceAddress());
-        etBtMac.setFocusable(false);
-        etBtMac.setClickable(true);
-        etBtMac.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showBondedBtPicker(); }
-        });
-        btnApplyLinks = (TextView) findViewById(R.id.btnApplyLinks);
-        btnApplyLinks.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (engine != null) {
-                    String btMac = etBtMac.getText().toString().trim();
-                    if (enabledLinks.contains(ChannelScheduler.LINK_BT) && btMac.length() == 0) {
-                        toast("已选蓝牙：请先点 MAC 框选择已配对的电脑蓝牙");
-                        showBondedBtPicker();
-                        return;
-                    }
-                    engine.setEnabledLinks(enabledLinks);
-                    engine.setBtDeviceAddress(btMac);
-                    // 组合含 Wi-Fi 且不含 USB 时，确保有可用的局域网电脑 IP
-                    if (enabledLinks.contains(ChannelScheduler.LINK_WIFI)
-                            && !enabledLinks.contains(ChannelScheduler.LINK_USB)) {
-                        String host = etHost != null ? etHost.getText().toString().trim() : "";
-                        if (host.length() == 0 || "127.0.0.1".equals(host) || "localhost".equals(host)) {
-                            host = prefs.getHost();
-                        }
-                        if (host.length() == 0 || "127.0.0.1".equals(host) || "localhost".equals(host)) {
-                            toast("已保存链路组合，但 Wi-Fi 电脑 IP 未填写，无法立即连接");
-                            refreshUi();
-                            return;
-                        }
-                        prefs.setHost(host);
-                    }
-                    int target = enabledLinks.contains(ChannelScheduler.LINK_USB)
-                            ? BridgeEngine.MODE_USB
-                            : (enabledLinks.contains(ChannelScheduler.LINK_WIFI)
-                                ? BridgeEngine.MODE_WIFI : BridgeEngine.MODE_BT);
-                    // 多选组合即时生效：断开当前会话并按新组合重连，不再只保存不生效
-                    boolean wasBusy = engine.getState() != BridgeEngine.STATE_IDLE;
-                    if (wasBusy) engine.disconnect();
-                    engine.setMode(target);
-                    prefs.setMode(target);
-                    homePanel = target == BridgeEngine.MODE_USB ? 1 : (target == BridgeEngine.MODE_BT ? 2 : 0);
-                    lastModeSeen = target;
-                    if (pendingLinkSwitch != null) handler.removeCallbacks(pendingLinkSwitch);
-                    pendingLinkSwitch = new Runnable() {
-                        @Override public void run() {
-                            pendingLinkSwitch = null;
-                            if (engine == null || engine.isBusy()) return;
-                            engine.connect();
-                            // 连接建立后静默下发分流计划，不弹第二条 toast 覆盖提示
-                            handler.postDelayed(new Runnable() {
-                                @Override public void run() {
-                                    if (engine != null && engine.isConnected()) {
-                                        engine.sendLinkPlan(buildLinkPlan());
-                                    }
-                                }
-                            }, 1200);
-                            refreshUi();
-                        }
-                    };
-                    handler.postDelayed(pendingLinkSwitch, wasBusy ? 400 : 0);
-                    toast("已应用链路组合 " + enabledLinksLabel() + "，正在连接…");
-                }
             }
         });
 
@@ -680,12 +570,6 @@ public class MainActivity extends Activity {
         });
         updateChannelCards();
 
-        tvTmCpu = (TextView) findViewById(R.id.tvTmCpu);
-        tvTmGpu = (TextView) findViewById(R.id.tvTmGpu);
-        tvTmMem = (TextView) findViewById(R.id.tvTmMem);
-        tvTmDisk = (TextView) findViewById(R.id.tvTmDisk);
-        tvTmNet = (TextView) findViewById(R.id.tvTmNet);
-        tvTmSource = (TextView) findViewById(R.id.tvTmSource);
     }
 
     private void updateRouteButtons() {
@@ -696,14 +580,6 @@ public class MainActivity extends Activity {
                 routeButtons[r][c].setBackgroundResource(routeMatrix[r][c] ? R.drawable.bg_option_on : R.drawable.bg_option);
                 routeButtons[r][c].setTextColor(getResources().getColor(routeMatrix[r][c] ? R.color.pb_dark_text : R.color.pb_muted));
             }
-        }
-    }
-
-    private void updateLinkToggleButtons() {
-        for (int c = 0; c < 3; c++) {
-            boolean on = enabledLinks.contains(ChannelScheduler.ALL_LINKS[c]);
-            linkToggleButtons[c].setBackgroundResource(on ? R.drawable.bg_option_on : R.drawable.bg_option);
-            linkToggleButtons[c].setTextColor(getResources().getColor(on ? R.color.pb_dark_text : R.color.pb_muted));
         }
     }
 
@@ -782,7 +658,6 @@ public class MainActivity extends Activity {
                         @Override public void onClick(DialogInterface dialog, int which) {
                             android.bluetooth.BluetoothDevice d = list.get(which);
                             String addr = d.getAddress();
-                            etBtMac.setText(addr);
                             if (engine != null) engine.setBtDeviceAddress(addr);
                             toast("已选择蓝牙设备：" + d.getName() + " " + addr);
                             if (afterPick != null) handler.post(afterPick);
@@ -1081,25 +956,6 @@ public class MainActivity extends Activity {
                 openPlayer();
             }
         });
-        tileRemote.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                setPage(3);
-            }
-        });
-        tileMonitor.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                setPage(1);
-            }
-        });
-        tileApps.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                setPage(4);
-            }
-        });
-
         // 相机预览 Surface
         svPreview.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
@@ -1309,32 +1165,6 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 launchApp("settings", "系统设置");
-            }
-        });
-
-        // 电源操作
-        btnPowerLock.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("锁定电脑", "将立即锁定 Windows 会话，确定继续？", "lock");
-            }
-        });
-        btnPowerSleep.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("电脑睡眠", "将让电脑进入睡眠状态，确定继续？", "sleep");
-            }
-        });
-        btnPowerRestart.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("重启电脑", "电脑将立即重启，未保存的工作会丢失。确定继续？", "restart");
-            }
-        });
-        btnPowerShutdown.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("关闭电脑", "电脑将立即关机，未保存的工作会丢失。确定继续？", "shutdown");
             }
         });
 
@@ -1658,6 +1488,15 @@ public class MainActivity extends Activity {
         if (index < 0 || index >= PAGE_COUNT) {
             return;
         }
+        // 切页前清掉焦点并收起键盘：避免分页容器为显示旧页的输入框焦点而把页面滚回去。
+        View focus = getCurrentFocus();
+        if (focus != null) {
+            focus.clearFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
+            }
+        }
         pager.setCurrentPage(index);
         applyPage(index);
     }
@@ -1784,22 +1623,12 @@ public class MainActivity extends Activity {
             }
             tvPcCpu.setText(Math.round(pc.cpuPercent) + "%");
             tvPcCpuHint.setText("实时采样 · 最近 60 点趋势");
-            tvPcName.setText(pc.pcName != null && pc.pcName.length() > 0 ? pc.pcName : "");
             if (pc.memTotalMb > 0) {
                 tvPcMem.setText(String.format(Locale.US, "%.1f / %.1f GB", pc.memUsedMb / 1024.0, pc.memTotalMb / 1024.0));
-                tvStatMem.setText(String.format(Locale.US, "%.1f%%", pc.memUsedMb * 100.0 / pc.memTotalMb));
-                tvStatMemUsed.setText(String.format(Locale.US, "%.1f/%.0f GB", pc.memUsedMb / 1024.0, pc.memTotalMb / 1024.0));
             } else {
                 tvPcMem.setText("—");
-                tvStatMem.setText("—");
-                tvStatMemUsed.setText("—");
             }
             tvPcUptime.setText(formatUptimeSec(pc.uptimeSec));
-            tvStatDown.setText(fmtNet(pc.netDownKbps));
-            tvStatUp.setText(fmtNet(pc.netUpKbps));
-            tvStatDisk.setText(pc.diskTotalGb > 0 ? String.format(Locale.US, "%.1f GB", pc.diskFreeGb) : "—");
-            tvStatFreq.setText(pc.cpuFreqMhz > 0 ? String.format(Locale.US, "%.2f GHz", pc.cpuFreqMhz / 1000.0) : "—");
-            tvStatCores.setText(pc.cpuLogical > 0 ? pc.cpuLogical + " 线程" : "—");
             stylePill(tvPcLiveBadge, "● 实时", R.drawable.bg_pill_ok, Color.parseColor("#7EE0A0"));
             if (cpuHistory.size() >= 2) {
                 float[] vals = new float[cpuHistory.size()];
@@ -1813,16 +1642,8 @@ public class MainActivity extends Activity {
         } else {
             tvPcCpu.setText("—%");
             tvPcCpuHint.setText("连接电脑后实时采样 CPU / 内存 / 网络");
-            tvPcName.setText("");
             tvPcMem.setText("—");
             tvPcUptime.setText("—");
-            tvStatMem.setText("—");
-            tvStatMemUsed.setText("—");
-            tvStatDown.setText("—");
-            tvStatUp.setText("—");
-            tvStatDisk.setText("—");
-            tvStatFreq.setText("—");
-            tvStatCores.setText("—");
             stylePill(tvPcLiveBadge, "无数据", R.drawable.bg_pill_idle, Color.parseColor("#98A69A"));
             if (cpuHistory.isEmpty()) {
                 sparkCpu.setData(null);
@@ -1875,11 +1696,11 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.25、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.26、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
-                        + "需要多链路并行可到「多链路」页勾选组合。";
+                        + "需要多链路并行可在「总览 → 连接电脑」的链路卡片中点选组合。";
             }
             if (!txt.equals(tvBtHint.getText().toString())) tvBtHint.setText(txt);
         }
@@ -1915,6 +1736,8 @@ public class MainActivity extends Activity {
             tvMonFreq.setText(pc.cpuFreqMhz > 0 ? String.format(Locale.US, "%.2f GHz", pc.cpuFreqMhz / 1000.0) : "—");
             tvMonCores.setText(pc.cpuLogical > 0 ? pc.cpuLogical + " 线程" : "—");
             tvMonUptime.setText(formatUptimeSec(pc.uptimeSec));
+            tvMonGpu.setText(String.format(Locale.US, "%.0f%%", pc.gpuPercent));
+            tvMonDiskActive.setText(String.format(Locale.US, "%.0f%%", pc.diskActivePercent));
             if (pc.memTotalMb > 0) {
                 double usedGb = pc.memUsedMb / 1024.0;
                 double totalGb = pc.memTotalMb / 1024.0;
@@ -1944,6 +1767,8 @@ public class MainActivity extends Activity {
             tvMonFreq.setText("—");
             tvMonCores.setText("—");
             tvMonUptime.setText("—");
+            tvMonGpu.setText("—");
+            tvMonDiskActive.setText("—");
             tvMonMemUsed.setText("—");
             tvMonMemFree.setText("—");
             tvMonMemTotal.setText("—");
@@ -2064,18 +1889,6 @@ public class MainActivity extends Activity {
             tvPcVolumeVal.setText("—%");
         }
 
-        BridgeConnectionStats stats = new BridgeConnectionStats(e, connected);
-        if (connected && e != null) {
-            tvRemoteRtt.setText("RTT：" + String.format(Locale.US, "%.1f", e.getRttMs()) + " ms");
-            tvRemoteUptime.setText("运行时长：" + formatDuration(e.getUptimeMs()));
-            tvRemoteStats.setText("发送：" + String.format(Locale.US, "%.1f fps", stats.fps) + " · 视频 " + kbps(stats.videoKbps) + " · 音频 " + kbps(stats.audioKbps));
-            tvRemoteTraffic.setText("收发字节：发送 " + formatBytes(stats.bytesSent) + " · 接收 " + formatBytes(stats.bytesReceived));
-        } else {
-            tvRemoteRtt.setText("RTT：—");
-            tvRemoteUptime.setText("运行时长：—");
-            tvRemoteStats.setText("发送：—");
-            tvRemoteTraffic.setText("收发字节：—");
-        }
     }
 
     private void tvRemoteSummaryCompat(boolean connected, BridgeEngine e) {
@@ -2086,10 +1899,6 @@ public class MainActivity extends Activity {
         btnAppTerminal.setAlpha(actAlpha);
         btnAppExplorer.setAlpha(actAlpha);
         btnAppSettings.setAlpha(actAlpha);
-        btnPowerLock.setAlpha(actAlpha);
-        btnPowerSleep.setAlpha(actAlpha);
-        btnPowerRestart.setAlpha(actAlpha);
-        btnPowerShutdown.setAlpha(actAlpha);
     }
 
     private void refreshSettings() {
@@ -2170,7 +1979,7 @@ public class MainActivity extends Activity {
                 card.setGravity(Gravity.CENTER_VERTICAL);
                 card.setPadding((int) (10 * density), (int) (8 * density), (int) (10 * density), (int) (8 * density));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                 if (c > 0) lp.leftMargin = (int) (6 * density);
                 card.setLayoutParams(lp);
                 TextView row0 = new TextView(this);
@@ -2247,24 +2056,6 @@ public class MainActivity extends Activity {
         tvLaneSummary.setText("在线 " + online + " · 已启用 " + enabledLinks.size());
         tvLinksHint.setText("在线 " + online + "/3 · " + (sched.isAudioPriority() ? "音频优先" : "均衡模式"));
 
-        // 任务管理器同源指标
-        if (pcFresh && pc.valid) {
-            tvTmCpu.setText(String.format(Locale.US, "%.0f%%", pc.cpuPercent));
-            tvTmGpu.setText(String.format(Locale.US, "%.0f%%", pc.gpuPercent));
-            tvTmMem.setText(pc.memTotalMb > 0
-                    ? String.format(Locale.US, "%.1f/%.1fG", pc.memUsedMb / 1024.0, pc.memTotalMb / 1024.0) : "—");
-            tvTmDisk.setText(String.format(Locale.US, "%.0f%%", pc.diskActivePercent));
-            tvTmNet.setText(fmtNetShort(pc.netDownKbps) + "/" + fmtNetShort(pc.netUpKbps));
-            tvTmSource.setText(pc.statsSource.length() > 0 ? pc.statsSource : "实时");
-        } else {
-            tvTmCpu.setText("—");
-            tvTmGpu.setText("—");
-            tvTmMem.setText("—");
-            tvTmDisk.setText("—");
-            tvTmNet.setText("—");
-            tvTmSource.setText("未连接");
-        }
-
         updateChannelCards();
     }
 
@@ -2293,7 +2084,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.25";
+            return "1.2.26";
         }
     }
 
@@ -3356,8 +3147,6 @@ public class MainActivity extends Activity {
     private List<String[]> defaultShortcuts() {
         List<String[]> out = new ArrayList<String[]>();
         out.add(new String[] { "截图", "screenshot", "" });
-        out.add(new String[] { "文件管理", "explorer", "" });
-        out.add(new String[] { "系统设置", "settings", "" });
         out.add(new String[] { "切换窗口", "alt_tab", "" });
         out.add(new String[] { "运行窗口", "run", "" });
         out.add(new String[] { "静音切换", "media_mute", "" });

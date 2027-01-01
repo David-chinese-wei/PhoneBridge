@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 总览页（定高不纵向滚动）：左列 PC 监控 / 系统状态（可左右滑动）/ 桌面小工具（可左右滑动）；右列 连接电脑（四方式统一标签 + 定高面板） -->
+<!-- 总览页：左列 = 电脑实时概览（摘要）+ 桌面小工具；右列 = 连接电脑（四方式统一标签 + 定高面板）。
+     系统/内存/网络/磁盘等逐项数据统一在「监控」页；右侧导航已覆盖的页面不再在首页重复放快捷卡。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/pageHome"
     android:layout_width="match_parent"
@@ -197,248 +198,7 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- 系统状态：卡片内左右滑动查看全部指标 -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginTop="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_card"
-                android:orientation="vertical"
-                android:padding="7dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="系统状态"
-                        android:textColor="@color/pb_text"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvPcName"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginRight="6dp"
-                        android:singleLine="true"
-                        android:text=""
-                        android:textColor="@color/pb_muted"
-                        android:textSize="9sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="左右滑动查看 ›"
-                        android:textColor="#6F7D71"
-                        android:textSize="9sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:gravity="center_vertical"
-                    android:orientation="vertical">
-
-                    <HorizontalScrollView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:overScrollMode="never"
-                        android:scrollbars="none">
-
-                        <LinearLayout
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="88dp"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="内存占用率"
-                                    android:textColor="@color/pb_muted"
-                                    android:textSize="9sp" />
-
-                                <TextView
-                                    android:id="@+id/tvStatMem"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:fontFamily="sans-serif-medium"
-                                    android:singleLine="true"
-                                    android:text="—"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="88dp"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="内存已用 / 总量"
-                                    android:textColor="@color/pb_muted"
-                                    android:textSize="9sp" />
-
-                                <TextView
-                                    android:id="@+id/tvStatMemUsed"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:fontFamily="sans-serif-medium"
-                                    android:singleLine="true"
-                                    android:text="—"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="88dp"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="网络下行"
-                                    android:textColor="@color/pb_muted"
-                                    android:textSize="9sp" />
-
-                                <TextView
-                                    android:id="@+id/tvStatDown"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:fontFamily="sans-serif-medium"
-                                    android:singleLine="true"
-                                    android:text="—"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="88dp"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="网络上行"
-                                    android:textColor="@color/pb_muted"
-                                    android:textSize="9sp" />
-
-                                <TextView
-                                    android:id="@+id/tvStatUp"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:fontFamily="sans-serif-medium"
-                                    android:singleLine="true"
-                                    android:text="—"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="88dp"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="系统盘可用"
-                                    android:textColor="@color/pb_muted"
-                                    android:textSize="9sp" />
-
-                                <TextView
-                                    android:id="@+id/tvStatDisk"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:fontFamily="sans-serif-medium"
-                                    android:singleLine="true"
-                                    android:text="—"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="88dp"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="CPU 运行频率"
-                                    android:textColor="@color/pb_muted"
-                                    android:textSize="9sp" />
-
-                                <TextView
-                                    android:id="@+id/tvStatFreq"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:fontFamily="sans-serif-medium"
-                                    android:singleLine="true"
-                                    android:text="—"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="88dp"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="逻辑处理器"
-                                    android:textColor="@color/pb_muted"
-                                    android:textSize="9sp" />
-
-                                <TextView
-                                    android:id="@+id/tvStatCores"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:fontFamily="sans-serif-medium"
-                                    android:singleLine="true"
-                                    android:text="—"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </LinearLayout>
-                    </HorizontalScrollView>
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- 桌面小工具：卡片内左右滑动 -->
+            <!-- 桌面小工具：翻页时钟 / 音乐播放器（独立小工具；反控/监控/应用由右侧导航进入，不再重复放入口） -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
@@ -464,12 +224,6 @@
                         android:textSize="13sp"
                         android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="左右滑动查看 ›"
-                        android:textColor="#6F7D71"
-                        android:textSize="9sp" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -479,24 +233,20 @@
                     android:gravity="center_vertical"
                     android:orientation="vertical">
 
-                    <HorizontalScrollView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:overScrollMode="never"
-                        android:scrollbars="none">
-
-                        <LinearLayout
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
+                        android:orientation="horizontal">
 
                             <LinearLayout
                                 android:id="@+id/tileClock"
-                                android:layout_width="98dp"
+                                android:layout_width="0dp"
                                 android:layout_height="wrap_content"
+                                android:layout_weight="1"
                                 android:background="@drawable/bg_tile"
+                                android:gravity="center_vertical"
                                 android:orientation="vertical"
-                                android:padding="8dp">
+                                android:padding="12dp">
 
                                 <TextView
                                     android:layout_width="wrap_content"
@@ -522,12 +272,14 @@
 
                             <LinearLayout
                                 android:id="@+id/tilePlayer"
-                                android:layout_width="98dp"
+                                android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_marginLeft="8dp"
+                                android:layout_weight="1"
                                 android:background="@drawable/bg_tile"
+                                android:gravity="center_vertical"
                                 android:orientation="vertical"
-                                android:padding="8dp">
+                                android:padding="12dp">
 
                                 <TextView
                                     android:layout_width="wrap_content"
@@ -550,88 +302,7 @@
                                     android:textStyle="bold" />
                             </LinearLayout>
 
-                            <LinearLayout
-                                android:id="@+id/tileRemote"
-                                android:layout_width="98dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginLeft="8dp"
-                                android:background="@drawable/bg_tile"
-                                android:orientation="vertical"
-                                android:padding="8dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="反控电脑"
-                                    android:textColor="@color/pb_text"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="点击进入 ›"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/tileMonitor"
-                                android:layout_width="98dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginLeft="8dp"
-                                android:background="@drawable/bg_tile"
-                                android:orientation="vertical"
-                                android:padding="8dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="性能监控"
-                                    android:textColor="@color/pb_text"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="趋势 ↗"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/tileApps"
-                                android:layout_width="98dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginLeft="8dp"
-                                android:background="@drawable/bg_tile"
-                                android:orientation="vertical"
-                                android:padding="8dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="应用启动"
-                                    android:textColor="@color/pb_text"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="快捷 ›"
-                                    android:textColor="@color/pb_lime"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </LinearLayout>
-                    </HorizontalScrollView>
+                    </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>

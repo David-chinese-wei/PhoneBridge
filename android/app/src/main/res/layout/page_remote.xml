@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 遥控页：手机反控电脑（媒体键 / 电脑音量 / 快捷操作 / Windows 快捷键） -->
+<!-- 遥控页：手机反控电脑——媒体键、电脑系统音量、系统快捷操作、自定义快捷槽位。
+     连接质量/速率等统计统一在「监控」与「总览」查看，这里不再重复显示。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/pageRemote"
     android:layout_width="match_parent"
@@ -174,52 +175,10 @@
                     android:progressDrawable="@drawable/seekbar_progress"
                     android:thumbTint="@color/pb_lime" />
 
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvRemoteRtt"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="RTT：—"
-                        android:textColor="@color/pb_muted"
-                        android:textSize="10sp" />
-
-                    <TextView
-                        android:id="@+id/tvRemoteUptime"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginLeft="10dp"
-                        android:text="运行时长：—"
-                        android:textColor="@color/pb_muted"
-                        android:textSize="10sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvRemoteStats"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="发送：—"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
-
-                <TextView
-                    android:id="@+id/tvRemoteTraffic"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:text="收发字节：—"
-                    android:textColor="@color/pb_muted"
-                    android:textSize="10sp" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 右列：快捷操作 + 系统快捷键 -->
+        <!-- 右列：电脑快捷操作 + 我的快捷槽位 -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"

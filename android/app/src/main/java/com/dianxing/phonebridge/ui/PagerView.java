@@ -1,9 +1,11 @@
 package com.dianxing.phonebridge.ui;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.util.AttributeSet;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -128,6 +130,16 @@ public class PagerView extends HorizontalScrollView {
         return false;
     }
 
+    /**
+     * 页面切换只由右侧导航控制。禁止 HorizontalScrollView 因页面里的输入框/按钮获得焦点
+     * 或布局变化而自动“把焦点控件滚回可见区域”——否则会把已切到新页的 PagerView
+     * 又拉回旧页（本机曾出现停在两页中间、导航高亮与内容不一致）。
+     */
+    @Override
+    public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) {
+        return false;
+    }
+
     @Override
     protected void onScrollChanged(int l, int t, int oldl, int oldt) {
         super.onScrollChanged(l, t, oldl, oldt);
@@ -145,9 +157,34 @@ public class PagerView extends HorizontalScrollView {
         return clamp(Math.round(getScrollX() / (float) pageWidth));
     }
 
-    /** 切换到指定页（带滑动动画，并通知监听者）。 */
+    /**
+     * 切换到指定页（右侧导航点击时使用，瞬时定位并通知监听者）。
+     * 不用平滑滚动动画：在系统负载高/动画被打断时，smoothScrollTo 可能停在两页之间，
+     * 表现为导航高亮变了但内容仍停在旧页（本机日志曾复现 scrollX 卡在 935 不再前进）。
+     */
     public void setCurrentPage(int index) {
-        snapToPage(index, true);
+        if (pageCount <= 0) {
+            return;
+        }
+        int target = clamp(index);
+        boolean changed = target != pageIndex;
+        pageIndex = target;
+        if (pageWidth > 0) {
+            // 直接定位到目标页；下一帧再校正一次，防止布局变化导致偏移。
+            scrollTo(target * pageWidth, 0);
+            final int want = target * pageWidth;
+            post(new Runnable() {
+                @Override
+                public void run() {
+                    if (pageIndex == target && getScrollX() != want) {
+                        scrollTo(want, 0);
+                    }
+                }
+            });
+        }
+        if (changed && listener != null) {
+            listener.onPageChanged(target);
+        }
     }
 
     private void snapToPage(int idx, boolean notify) {
