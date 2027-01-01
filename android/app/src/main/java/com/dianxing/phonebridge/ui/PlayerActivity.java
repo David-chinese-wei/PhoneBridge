@@ -5,10 +5,9 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -16,10 +15,18 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.util.Base64;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
@@ -32,12 +39,15 @@ import com.dianxing.phonebridge.util.Prefs;
 import java.util.Locale;
 
 /**
- * 横屏音乐播放器（两套可切换风格）：
- * - 风格 A「磨砂渐变」：左下大圆角封面 + 封面取色背景 + 右侧曲目/歌词占位/波形/控制；
- * - 风格 B「黑胶唱片」：封面嵌在唱片中心，播放时持续旋转 + 深色取色背景；
- * - 曲名/歌手/进度/时长来自电脑 Windows 媒体会话；封面来自系统媒体会话 Thumbnail（media_state.cover）；
- * - 播放/暂停、上一首、下一首、静音为媒体键；进度条可反控电脑端播放位置；
- * - 右上角切换风格，选择持久化；收藏按钮不做。
+ * 横屏音乐播放器（两套可切换风格，对照用户给出的两张参考图）：
+ * - 风格 A「磨砂渐变」：左侧圆角封面 + 下方白色细条波形与极细进度线；右侧大标题（曲名 — 歌手）、
+ *   居中歌词区（当前句高亮）、时间与扁平的上/下曲/播放键；背景由封面主色生成通透的蓝/玫红式网状渐变；
+ * - 风格 B「黑胶唱片」：左侧带哑光托盘的大黑胶，封面嵌在中心，播放时持续旋转；
+ *   右侧曲名、歌手、歌词区与底部进度线/播放键；背景为封面综合色调压暗后的深色哑光渐变；
+ * - 无收藏按钮、无卡片面板、无圆底按钮；左上角返回，右上角低干扰的「切换风格」并持久化选择；
+ * - 曲名/歌手/进度/时长来自电脑 Windows 媒体会话，封面来自 media_state.cover；
+ * - 播放/暂停、上一首、下一首为媒体键；进度条可反控电脑端播放位置。
+ * - 歌词源暂未接入：歌词区显示占位样式（A 用封面主色高亮，B 用白色高亮）。
  */
 public class PlayerActivity extends Activity {
     private static final Locale LOCALE = Locale.US;
@@ -48,7 +58,6 @@ public class PlayerActivity extends Activity {
     private int style = 0;
 
     private View playerRoot;
-    private View playerPanel;
     private ArtworkView artworkView;
     private DiscView discView;
     private VisualizerView visualizer;
@@ -58,8 +67,6 @@ public class PlayerActivity extends Activity {
     private TextView tvPlayerPos;
     private SeekBar sbPlayerProgress;
     private ImageView btnPlayerPlay;
-    private TextView btnPlayerMute;
-    private TextView btnPlayerSpeakerOn;
     private TextView btnPlayerStyle;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -107,11 +114,23 @@ public class PlayerActivity extends Activity {
         bindViews();
         applyPalette();
         applyArtworkToViews();
+        playerRoot.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                applyMetrics();
+            }
+        });
+        playerRoot.post(new Runnable() {
+            @Override
+            public void run() {
+                applyMetrics();
+            }
+        });
     }
 
     private void bindViews() {
         playerRoot = findViewById(R.id.playerRoot);
-        playerPanel = findViewById(R.id.playerPanel);
         artworkView = (ArtworkView) findViewById(R.id.artworkView);
         discView = (DiscView) findViewById(R.id.discView);
         visualizer = (VisualizerView) findViewById(R.id.visualizer);
@@ -121,8 +140,6 @@ public class PlayerActivity extends Activity {
         tvPlayerPos = (TextView) findViewById(R.id.tvPlayerPos);
         sbPlayerProgress = (SeekBar) findViewById(R.id.sbPlayerProgress);
         btnPlayerPlay = (ImageView) findViewById(R.id.btnPlayerPlay);
-        btnPlayerMute = (TextView) findViewById(R.id.btnPlayerMute);
-        btnPlayerSpeakerOn = (TextView) findViewById(R.id.btnPlayerSpeakerOn);
         btnPlayerStyle = (TextView) findViewById(R.id.btnPlayerStyle);
 
         findViewById(R.id.btnPlayerBack).setOnClickListener(new View.OnClickListener() {
@@ -136,14 +153,6 @@ public class PlayerActivity extends Activity {
         });
         findViewById(R.id.btnPlayerNext).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { sendMediaKey("next"); }
-        });
-        btnPlayerMute.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { sendMediaKey("mute"); }
-        });
-        btnPlayerSpeakerOn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (engine != null) engine.setSpeakerEnabled(true);
-            }
         });
         btnPlayerStyle.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -159,7 +168,7 @@ public class PlayerActivity extends Activity {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser && durationForSeek > 0) {
                     long pos = durationForSeek * progress / 1000L;
-                    tvPlayerPos.setText(formatTime(pos) + " / " + formatTime(durationForSeek));
+                    setPosText(formatTime(pos) + " / " + formatTime(durationForSeek));
                 }
             }
 
@@ -176,59 +185,83 @@ public class PlayerActivity extends Activity {
         });
     }
 
-    /** 根据封面主色重设背景、面板和控制按钮配色。 */
+    /**
+     * 按屏幕可用尺寸摆放封面/唱片（两种风格的参考图里它们都占可用高度的大约 58% / 79%）。
+     * 宽度受左列（48% 屏宽）约束，避免在窄屏或分屏下溢出。
+     */
+    private void applyMetrics() {
+        if (playerRoot == null) return;
+        int w = playerRoot.getWidth();
+        int h = playerRoot.getHeight();
+        if (w <= 0 || h <= 0) return;
+        float d = getResources().getDisplayMetrics().density;
+        int leftPane = Math.round(w * 0.48f);
+        if (style == 0 && artworkView != null) {
+            int available = leftPane - Math.round((74 + 26) * d);
+            int size = Math.min(Math.round(h * 0.575f), available);
+            if (size > 0) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) artworkView.getLayoutParams();
+                if (lp.width != size || lp.height != size) {
+                    lp.width = size;
+                    lp.height = size;
+                    artworkView.setLayoutParams(lp);
+                }
+            }
+        } else if (style == 1 && discView != null) {
+            int available = leftPane - Math.round(16 * d);
+            int size = Math.min(Math.round(h * 0.79f), available);
+            if (size > 0) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) discView.getLayoutParams();
+                if (lp.width != size || lp.height != size) {
+                    lp.width = size;
+                    lp.height = size;
+                    discView.setLayoutParams(lp);
+                }
+            }
+        }
+    }
+
+    /** 根据当前风格与封面调色板重设背景与视图配色。 */
     private void applyPalette() {
         if (playerRoot == null) return;
         CoverColors p = palette != null ? palette : CoverColors.brand();
-        int top = style == 1 ? p.vinylTop() : p.bgTop;
-        int bottom = style == 1 ? p.vinylBottom() : p.bgBottom;
-        GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] { top, bottom });
-        GradientDrawable glow = new GradientDrawable();
-        glow.setShape(GradientDrawable.RECTANGLE);
-        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        glow.setColors(new int[] {
-                CoverColors.withAlpha(p.accent, style == 1 ? 30 : 58),
-                CoverColors.withAlpha(p.accent, 0)
-        });
-        glow.setGradientCenter(0.24f, 0.18f);
-        glow.setGradientRadius(1200f);
-        playerRoot.setBackground(new LayerDrawable(new Drawable[] { base, glow }));
-
-        float d = getResources().getDisplayMetrics().density;
-        GradientDrawable panelBg = new GradientDrawable();
-        panelBg.setShape(GradientDrawable.RECTANGLE);
-        panelBg.setColor(style == 1 ? 0x12000000 : 0x18FFFFFF);
-        panelBg.setCornerRadius(28f * d);
-        panelBg.setStroke(Math.max(1, Math.round(d)), 0x24FFFFFF);
-        playerPanel.setBackground(panelBg);
-
-        btnPlayerStyle.setBackground(pill(0x1FFFFFFF, 0x38FFFFFF, 22f * d));
-        btnPlayerMute.setBackground(pill(0x16FFFFFF, 0x20FFFFFF, 20f * d));
-
-        GradientDrawable playBg = new GradientDrawable();
-        playBg.setShape(GradientDrawable.OVAL);
-        playBg.setColor(p.accent);
-        btnPlayerPlay.setBackground(playBg);
-        btnPlayerPlay.setColorFilter(0xFF10160D);
-        btnPlayerSpeakerOn.setBackground(pill(p.accent, 0x00FFFFFF, 20f * d));
-        btnPlayerSpeakerOn.setTextColor(0xFF10160D);
-
-        if (visualizer != null) visualizer.setAccentColor(p.accent);
-        if (discView != null) discView.setAccentColor(p.accent);
-        sbPlayerProgress.setProgressTintList(ColorStateList.valueOf(p.accent));
-        sbPlayerProgress.setThumbTintList(ColorStateList.valueOf(p.accent));
+        int width = Math.max(playerRoot.getWidth(), getResources().getDisplayMetrics().widthPixels);
+        if (style == 1) {
+            // 黑胶：深色哑光纵向渐变 + 左上角托盘色的柔光
+            GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[] { p.vinylTop(), p.vinylMid(), p.vinylBottom() });
+            GradientDrawable glow = radialGlow(p.platter(), 120, 0.30f, 0.06f, width * 0.75f);
+            playerRoot.setBackground(new LayerDrawable(new Drawable[] { base, glow }));
+            if (discView != null) discView.setPlatterColor(p.platter());
+        } else {
+            // 磨砂渐变：左右两组封面主色 + 两个角落柔光 + 中心一点提亮，模拟参考图 1 的柔和网状渐变
+            GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    new int[] { p.bgLeft, p.bgMid(), p.bgRight });
+            GradientDrawable glowLeft = radialGlow(p.bgLeft, 170, 0.04f, 0.86f, width * 0.95f);
+            GradientDrawable glowRight = radialGlow(p.bgRight, 170, 0.98f, 0.10f, width * 0.95f);
+            GradientDrawable glowCenter = radialGlow(0xFFFFFFFF, 32, 0.55f, 0.42f, width * 0.75f);
+            playerRoot.setBackground(new LayerDrawable(new Drawable[] {
+                    base, glowLeft, glowRight, glowCenter
+            }));
+            if (visualizer != null) visualizer.setAccentColor(0xFFFFFFFF);
+        }
+        if (btnPlayerStyle != null) {
+            btnPlayerStyle.setTextColor(0x99FFFFFF);
+            btnPlayerStyle.setBackground(null);
+        }
     }
 
-    private static GradientDrawable pill(int color, int strokeColor, float radius) {
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.RECTANGLE);
-        d.setColor(color);
-        d.setCornerRadius(radius);
-        if ((strokeColor >>> 24) != 0) {
-            d.setStroke(1, strokeColor);
-        }
-        return d;
+    private static GradientDrawable radialGlow(int color, int alpha, float cx, float cy, float radiusPx) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        g.setColors(new int[] {
+                CoverColors.withAlpha(color, alpha),
+                CoverColors.withAlpha(color, 0)
+        });
+        g.setGradientCenter(cx, cy);
+        g.setGradientRadius(radiusPx);
+        return g;
     }
 
     private void applyArtworkToViews() {
@@ -291,13 +324,13 @@ public class PlayerActivity extends Activity {
     private void refresh() {
         BridgeEngine e = engine;
         boolean connected = e != null && e.isConnected();
-        boolean speakerOn = connected && e.isSpeakerOn();
         Messages.MediaState ms = e != null ? e.getMediaState() : null;
-        long now = android.os.SystemClock.elapsedRealtime();
+        long now = SystemClock.elapsedRealtime();
         boolean fresh = ms != null && ms.valid && (now - ms.updatedAtMs) <= 2500;
         boolean hasSession = fresh && ms.hasSession;
         boolean playing = fresh && ms.playing;
-        float level = playing && speakerOn ? (float) Math.min(1.0, ms.level * 4.0) : 0f;
+        // 播放中即使系统电平很低，也保留一点波形在动（参考图 1 的播放状态）
+        float level = playing ? Math.max(0.32f, (float) Math.min(1.0, ms.level * 4.0)) : 0f;
 
         if (fresh) {
             syncArtwork(ms);
@@ -308,30 +341,57 @@ public class PlayerActivity extends Activity {
 
         if (!connected) {
             tvTrackTitle.setText("未连接电脑");
-            tvTrackSub.setText("返回主页连接电脑后，这里会显示电脑播放状态、专辑封面与歌词占位");
+            if (tvTrackSub != null) {
+                if (style == 1) {
+                    tvTrackSub.setVisibility(View.VISIBLE);
+                    tvTrackSub.setText("返回主页连接电脑后显示播放信息");
+                } else {
+                    tvTrackSub.setVisibility(View.GONE);
+                }
+            }
         } else if (hasSession && ms.title != null && ms.title.length() > 0) {
-            tvTrackTitle.setText(ms.title);
             String artist = ms.artist == null ? "" : ms.artist.trim();
-            tvTrackSub.setText((artist.length() > 0 ? artist + " · " : "")
-                    + "来自电脑系统媒体会话" + (speakerOn ? "" : " · 回传未开启"));
+            if (style == 0) {
+                // 参考图 1：标题与歌手合并在同一行大字中（曲名 — 歌手）
+                tvTrackTitle.setText(artist.length() > 0 ? ms.title + " — " + artist : ms.title);
+                if (tvTrackSub != null) tvTrackSub.setVisibility(View.GONE);
+            } else {
+                // 参考图 2：曲名一行，歌手下一行灰色
+                tvTrackTitle.setText(ms.title);
+                if (tvTrackSub != null) {
+                    if (artist.length() > 0) {
+                        tvTrackSub.setVisibility(View.VISIBLE);
+                        tvTrackSub.setText(artist);
+                    } else {
+                        tvTrackSub.setVisibility(View.GONE);
+                    }
+                }
+            }
         } else if (playing) {
             tvTrackTitle.setText("电脑正在播放");
-            tvTrackSub.setText("当前应用未向系统提供曲目信息 · 可继续使用媒体键与进度反控");
+            if (tvTrackSub != null) {
+                if (style == 1) {
+                    tvTrackSub.setVisibility(View.VISIBLE);
+                    tvTrackSub.setText("当前应用未提供曲目信息");
+                } else {
+                    tvTrackSub.setVisibility(View.GONE);
+                }
+            }
         } else {
             tvTrackTitle.setText("电脑未在播放");
-            tvTrackSub.setText("在电脑上播放音乐后，这里会实时显示曲目、专辑封面、进度与取色背景");
+            if (tvTrackSub != null) {
+                if (style == 1) {
+                    tvTrackSub.setVisibility(View.VISIBLE);
+                    tvTrackSub.setText("在电脑上播放音乐后显示曲目与歌手");
+                } else {
+                    tvTrackSub.setVisibility(View.GONE);
+                }
+            }
         }
 
-        if (tvLyrics != null) {
-            tvLyrics.setText(connected
-                    ? "歌词暂未接入 · 正在同步电脑端专辑封面与播放进度"
-                    : "连接电脑后，播放器会自动取色并显示专辑封面");
-        }
+        renderLyrics(connected, playing);
 
         btnPlayerPlay.setImageResource(playing ? R.drawable.ic_player_pause : R.drawable.ic_player_play);
-        btnPlayerSpeakerOn.setVisibility(speakerOn ? View.GONE : View.VISIBLE);
-        // 回传未开启时静音没有意义；隐藏它给「开启回传」让出空间，避免窄面板里被截断。
-        btnPlayerMute.setVisibility(speakerOn ? View.VISIBLE : View.GONE);
 
         boolean seekable = hasSession && ms.durationMs > 0;
         durationForSeek = seekable ? ms.durationMs : 0;
@@ -349,7 +409,7 @@ public class PlayerActivity extends Activity {
                 syncing = false;
             }
             if (!dragging) {
-                tvPlayerPos.setText(formatTime(pos) + " / " + formatTime(ms.durationMs));
+                setPosText(formatTime(pos) + " / " + formatTime(ms.durationMs));
             }
         } else {
             if (!dragging && !syncing) {
@@ -357,8 +417,57 @@ public class PlayerActivity extends Activity {
                 sbPlayerProgress.setProgress(0);
                 syncing = false;
             }
-            tvPlayerPos.setText("--:-- / --:--");
+            setPosText("--:-- / --:--");
         }
+    }
+
+    private void setPosText(String text) {
+        if (tvPlayerPos != null) tvPlayerPos.setText(text);
+    }
+
+    /**
+     * 歌词区占位：当前句（高亮加粗）+ 下一行提示。
+     * 参考图 1 用封面主色高亮的蓝色，参考图 2 用白色；歌词源接入后可直接复用此排版显示多行。
+     */
+    private void renderLyrics(boolean connected, boolean playing) {
+        if (tvLyrics == null) return;
+        CoverColors p = palette != null ? palette : CoverColors.brand();
+        if (!connected) {
+            tvLyrics.setText(lyricsBlock("未连接电脑", "连接电脑后显示曲目、歌手与播放进度",
+                    0xFFF2F2EE, 21f, 15f));
+            return;
+        }
+        String hint = playing ? "正在同步电脑端播放状态" : "在电脑上播放音乐后自动同步";
+        if (style == 0) {
+            tvLyrics.setText(lyricsBlock("歌词暂未接入", hint, p.accent, 22f, 15.5f));
+        } else {
+            tvLyrics.setText(lyricsBlock("歌词暂未接入", hint, 0xFFF5F3EC, 22f, 15.5f));
+        }
+    }
+
+    private CharSequence lyricsBlock(String current, String secondary, int currentColor,
+                                     float currentSizeSp, float secondarySizeSp) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        float sd = getResources().getDisplayMetrics().scaledDensity;
+        if (current != null && current.length() > 0) {
+            int start = sb.length();
+            sb.append(current);
+            int end = sb.length();
+            sb.setSpan(new ForegroundColorSpan(currentColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new AbsoluteSizeSpan(Math.round(currentSizeSp * sd)), start, end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (secondary != null && secondary.length() > 0) {
+            if (sb.length() > 0) sb.append('\n');
+            int start = sb.length();
+            sb.append(secondary);
+            int end = sb.length();
+            sb.setSpan(new ForegroundColorSpan(0x8CFFFFFF), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new AbsoluteSizeSpan(Math.round(secondarySizeSp * sd)), start, end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
     }
 
     private static String formatTime(long ms) {

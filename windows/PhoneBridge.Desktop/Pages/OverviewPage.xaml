@@ -58,7 +58,7 @@
                     <!-- 16:9 摄像头预览 -->
                     <Border x:Name="PreviewCard" Style="{StaticResource Card}" Padding="0" Background="#070E1A" ClipToBounds="True" SizeChanged="PreviewCard_SizeChanged">
                         <Grid>
-                            <Image x:Name="PreviewImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Visibility="Collapsed" />
+                            <Image x:Name="PreviewImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="Linear" Visibility="Collapsed" />
                             <StackPanel x:Name="PreviewPlaceholder" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Border Width="56" Height="56" CornerRadius="28" Background="#10203A" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Center">
                                     <TextBlock Text="&#xE714;" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="#6FB6F2" HorizontalAlignment="Center" VerticalAlignment="Center" />

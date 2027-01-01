@@ -4,8 +4,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -15,19 +13,27 @@ import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.View;
 
-/** 播放页的黑胶唱片：封面嵌在唱片中心，播放时持续旋转，暂停时停住。 */
+/**
+ * 黑胶唱片（参考图 2）：外圈哑光托盘 + 黑色唱片 + 大尺寸圆形封面。
+ * 播放时整张唱片（含封面）匀速旋转，暂停时停在当前角度。
+ */
 public class DiscView extends View {
-    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint discPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint artPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint artPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint holePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path artClip = new Path();
+
     private Bitmap artwork;
-    private int accentColor = 0xFFC9F36A;
+    private BitmapShader artShader;
+    private int accentColor = 0xFF4FAEEF;
+    private int platterColor = 0xFF5E5A46;
+
+    private Shader platterShader;
+    private Shader vinylShader;
+
+    private float cx, cy, outerR, vinylR, artR;
+    private int geometrySize = -1;
 
     private boolean playing = false;
     private float angle = 0f;
@@ -39,7 +45,7 @@ public class DiscView extends View {
             long now = SystemClock.uptimeMillis();
             if (lastTickMs > 0) {
                 float dt = Math.min(0.1f, (now - lastTickMs) / 1000f);
-                angle = (angle + 28f * dt) % 360f;
+                angle = (angle + 24f * dt) % 360f;
             }
             lastTickMs = now;
             invalidate();
@@ -65,24 +71,26 @@ public class DiscView extends View {
     }
 
     private void init() {
-        discPaint.setColor(0xFF101211);
-        ringPaint.setStyle(Paint.Style.STROKE);
-        ringPaint.setColor(0x16FFFFFF);
-        rimPaint.setStyle(Paint.Style.STROKE);
-        rimPaint.setColor(0x3AFFFFFF);
-        textPaint.setColor(0xFF10160D);
+        textPaint.setColor(0xF2FFFFFF);
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD));
-        holePaint.setColor(0xFF050706);
     }
 
     public void setArtwork(Bitmap bitmap) {
         artwork = bitmap;
+        artShader = null;
         invalidate();
     }
 
     public void setAccentColor(int color) {
         accentColor = color;
+        invalidate();
+    }
+
+    public void setPlatterColor(int color) {
+        if (platterColor == color) return;
+        platterColor = color;
+        platterShader = null;
         invalidate();
     }
 
@@ -106,85 +114,134 @@ public class DiscView extends View {
         super.onDetachedFromWindow();
     }
 
+    private void updateGeometry(int w, int h) {
+        int size = Math.min(w, h);
+        if (size <= 0 || size == geometrySize) return;
+        geometrySize = size;
+        cx = w / 2f;
+        cy = h / 2f;
+        outerR = size * 0.492f;
+        vinylR = size * 0.447f;
+        artR = vinylR * 0.665f;
+        artShader = null;
+
+        platterShader = new RadialGradient(cx - outerR * 0.25f, cy - outerR * 0.32f, outerR * 1.55f,
+                new int[] { lighten(platterColor, 1.18f), platterColor, darken(platterColor, 0.72f) },
+                new float[] { 0f, 0.62f, 1f }, Shader.TileMode.CLAMP);
+        vinylShader = new RadialGradient(cx - vinylR * 0.22f, cy - vinylR * 0.28f, vinylR * 1.5f,
+                new int[] { 0xFF262420, 0xFF141311, 0xFF070706 },
+                new float[] { 0f, 0.60f, 1f }, Shader.TileMode.CLAMP);
+    }
+
+    private void ensureArtShader() {
+        Bitmap bmp = artwork;
+        if (bmp == null || bmp.isRecycled() || bmp.getWidth() <= 0 || bmp.getHeight() <= 0 || artR <= 0) {
+            artShader = null;
+            return;
+        }
+        if (artShader != null) {
+            artPaint.setShader(artShader);
+            return;
+        }
+        BitmapShader shader = new BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        Matrix matrix = new Matrix();
+        int bw = bmp.getWidth();
+        int bh = bmp.getHeight();
+        float scale = Math.max((artR * 2f) / bw, (artR * 2f) / bh);
+        matrix.setScale(scale, scale);
+        matrix.postTranslate(cx - bw * scale / 2f, cy - bh * scale / 2f);
+        shader.setLocalMatrix(matrix);
+        artShader = shader;
+        artPaint.setShader(artShader);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float cx = w / 2f;
-        float cy = h / 2f;
-        float size = Math.min(w, h);
-        float r = size * 0.455f;
+        updateGeometry(w, h);
 
-        // 外发光颜色跟随封面主色
-        glowPaint.setShader(new RadialGradient(cx, cy, r * 1.3f,
-                new int[] { CoverColors.withAlpha(accentColor, 66), CoverColors.withAlpha(accentColor, 18), 0x00000000 },
-                new float[] { 0f, 0.62f, 1f }, Shader.TileMode.CLAMP));
-        canvas.drawCircle(cx, cy, r * 1.3f, glowPaint);
+        // 外圈哑光托盘（静止），带轻微的左上高光与边缘压暗
+        fillPaint.setShader(platterShader);
+        canvas.drawCircle(cx, cy, outerR, fillPaint);
+        fillPaint.setShader(null);
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeWidth(Math.max(1f, w * 0.0022f));
+        strokePaint.setColor(0x22FFFFFF);
+        canvas.drawCircle(cx, cy, outerR - strokePaint.getStrokeWidth(), strokePaint);
 
-        // 黑胶盘面：中心稍亮、边缘更黑
-        discPaint.setShader(new RadialGradient(cx - r * 0.25f, cy - r * 0.3f, r * 1.5f,
-                new int[] { 0xFF252A27, 0xFF141816, 0xFF080A09 },
-                new float[] { 0f, 0.6f, 1f }, Shader.TileMode.CLAMP));
-        canvas.drawCircle(cx, cy, r, discPaint);
-        discPaint.setShader(null);
+        // 黑色唱片本体
+        fillPaint.setShader(vinylShader);
+        canvas.drawCircle(cx, cy, vinylR, fillPaint);
+        fillPaint.setShader(null);
 
         canvas.save();
         canvas.rotate(angle, cx, cy);
 
-        // 唱片纹路
-        ringPaint.setStrokeWidth(Math.max(1f, size * 0.0045f));
-        for (int i = 0; i < 7; i++) {
-            canvas.drawCircle(cx, cy, r * (0.68f + i * 0.045f), ringPaint);
+        // 同心细纹，低对比度，避免像“靶盘”
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeWidth(Math.max(1f, w * 0.0016f));
+        for (int i = 0; i < 13; i++) {
+            float t = i / 12f;
+            float r = artR * 1.045f + (vinylR * 0.985f - artR * 1.045f) * t;
+            strokePaint.setColor((i % 2 == 0) ? 0x1FFFFFFF : 0x0DFFFFFF);
+            canvas.drawCircle(cx, cy, r, strokePaint);
         }
-        ringPaint.setStrokeWidth(Math.max(1f, size * 0.008f));
-        ringPaint.setColor(0x22FFFFFF);
-        canvas.drawCircle(cx, cy, r * 0.985f, ringPaint);
-        ringPaint.setColor(0x16FFFFFF);
+        // 盘缘高光
+        strokePaint.setStrokeWidth(Math.max(1f, w * 0.0045f));
+        strokePaint.setColor(0x24FFFFFF);
+        canvas.drawCircle(cx, cy, vinylR * 0.992f, strokePaint);
 
-        // 中心专辑封面
-        float artR = r * 0.49f;
-        Bitmap bmp = artwork;
-        if (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
-            BitmapShader shader = new BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            Matrix matrix = new Matrix();
-            int bw = bmp.getWidth();
-            int bh = bmp.getHeight();
-            float scale = Math.max((artR * 2f) / bw, (artR * 2f) / bh);
-            matrix.setScale(scale, scale);
-            matrix.postTranslate(cx - bw * scale / 2f, cy - bh * scale / 2f);
-            shader.setLocalMatrix(matrix);
-            artPaint.setShader(shader);
+        // 中心圆形封面
+        if (artwork != null && !artwork.isRecycled() && artwork.getWidth() > 0 && artwork.getHeight() > 0) {
+            ensureArtShader();
             artClip.reset();
             artClip.addCircle(cx, cy, artR, Path.Direction.CW);
             canvas.save();
             canvas.clipPath(artClip);
-            canvas.drawPaint(artPaint);
+            canvas.drawCircle(cx, cy, artR, artPaint);
             canvas.restore();
             artPaint.setShader(null);
         } else {
-            labelPaint.setShader(new LinearGradient(cx - artR, cy - artR, cx + artR, cy + artR,
-                    new int[] { accentColor, 0xFFA9D94E }, null, Shader.TileMode.CLAMP));
-            canvas.drawCircle(cx, cy, artR, labelPaint);
-            labelPaint.setShader(null);
-            textPaint.setTextSize(artR * 0.6f);
+            RadialGradient ph = new RadialGradient(cx - artR * 0.25f, cy - artR * 0.3f, artR * 1.5f,
+                    new int[] { lighten(accentColor, 1.25f), accentColor, darken(accentColor, 0.55f) },
+                    new float[] { 0f, 0.55f, 1f }, Shader.TileMode.CLAMP);
+            fillPaint.setShader(ph);
+            canvas.drawCircle(cx, cy, artR, fillPaint);
+            fillPaint.setShader(null);
+            textPaint.setTextSize(artR * 0.62f);
             Paint.FontMetrics fm = textPaint.getFontMetrics();
-            canvas.drawText("PB", cx, cy - (fm.ascent + fm.descent) / 2f - artR * 0.06f, textPaint);
-            textPaint.setTextSize(artR * 0.2f);
-            canvas.drawText("NO ARTWORK", cx, cy + artR * 0.42f, textPaint);
+            canvas.drawText("PB", cx, cy - (fm.ascent + fm.descent) / 2f, textPaint);
+            textPaint.setTextSize(artR * 0.17f);
+            canvas.drawText("等待专辑封面", cx, cy + artR * 0.46f, textPaint);
         }
 
-        rimPaint.setStrokeWidth(Math.max(1.5f, size * 0.006f));
-        canvas.drawCircle(cx, cy, artR, rimPaint);
-        canvas.restore();
+        // 封面与唱片之间的细暗边（转折更像实体唱片）
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeWidth(Math.max(1.5f, w * 0.006f));
+        strokePaint.setColor(0x66000000);
+        canvas.drawCircle(cx, cy, artR, strokePaint);
+        strokePaint.setStrokeWidth(Math.max(1f, w * 0.002f));
+        strokePaint.setColor(0x33FFFFFF);
+        canvas.drawCircle(cx, cy, artR - strokePaint.getStrokeWidth(), strokePaint);
 
-        // 中心孔（不随唱片旋转）
-        canvas.drawCircle(cx, cy, r * 0.045f, holePaint);
-        Paint inner = new Paint(Paint.ANTI_ALIAS_FLAG);
-        inner.setStyle(Paint.Style.STROKE);
-        inner.setStrokeWidth(Math.max(1f, size * 0.004f));
-        inner.setColor(0x66FFFFFF);
-        canvas.drawCircle(cx, cy, r * 0.045f, inner);
+        canvas.restore();
+    }
+
+    private static int lighten(int color, float f) {
+        return scale(color, f);
+    }
+
+    private static int darken(int color, float f) {
+        return scale(color, f);
+    }
+
+    private static int scale(int color, float f) {
+        int r = Math.min(255, Math.round(((color >> 16) & 0xFF) * f));
+        int g = Math.min(255, Math.round(((color >> 8) & 0xFF) * f));
+        int b = Math.min(255, Math.round((color & 0xFF) * f));
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
 }

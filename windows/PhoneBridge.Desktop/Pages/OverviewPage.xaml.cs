@@ -30,6 +30,7 @@ public partial class OverviewPage : UserControl
     private readonly DispatcherTimer _perfTimer;
     private WriteableBitmap? _bitmap;
     private long _previewVersion = -1;
+    private long _lastPreviewTickMs;
     private bool _lastPreviewShown;
     private int _tick;
     private bool _vcamConnectedCache;
@@ -104,6 +105,21 @@ public partial class OverviewPage : UserControl
     {
         try
         {
+            // 窗口不可见（最小化/已离开概览页）时完全跳过预览刷新；
+            // 窗口不活跃（被 Windows 相机等盖住）时降到约 10fps，避免抢占相机与解码所需 CPU，
+            // 一旦重新激活立即恢复 30fps。
+            Window? window = Window.GetWindow(this);
+            if (window != null && (!window.IsVisible || window.WindowState == WindowState.Minimized))
+            {
+                return;
+            }
+            long nowMs = Environment.TickCount64;
+            if (window != null && !window.IsActive && nowMs - _lastPreviewTickMs < 100)
+            {
+                return;
+            }
+            _lastPreviewTickMs = nowMs;
+
             if (_engine.TryGetPreview(out PreviewFrame frame, _previewVersion))
             {
                 if (_bitmap == null || _bitmap.PixelWidth != frame.Width || _bitmap.PixelHeight != frame.Height)

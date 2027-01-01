@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 风格 B：黑胶唱片。封面嵌在唱片中心，播放时持续旋转；背景取封面深色；无收藏按钮。 -->
+<!-- 风格 B：黑胶唱片（对照参考图 2）
+     左侧：带哑光托盘的大黑胶，封面嵌在中心，播放时持续旋转；
+     右侧：曲名、歌手、居中歌词区，底部极细进度线与扁平的上/下曲/播放键；
+     左上角返回，右上角低干扰的「切换风格」。无收藏按钮、无卡片面板、无圆底按钮。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/playerRoot"
     android:layout_width="match_parent"
@@ -8,222 +11,170 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingLeft="24dp"
-        android:paddingTop="52dp"
-        android:paddingRight="26dp"
-        android:paddingBottom="12dp">
+        android:orientation="horizontal">
 
-        <com.dianxing.phonebridge.ui.DiscView
-            android:id="@+id/discView"
-            android:layout_width="246dp"
-            android:layout_height="246dp" />
-
-        <LinearLayout
-            android:id="@+id/playerPanel"
+        <!-- 左列：旋转黑胶 -->
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="26dp"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:paddingLeft="18dp"
-            android:paddingTop="14dp"
-            android:paddingRight="18dp"
-            android:paddingBottom="12dp">
+            android:layout_height="match_parent"
+            android:layout_weight="0.48">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:letterSpacing="0.16"
-                android:text="NOW SPINNING · 电脑系统声音"
-                android:textColor="#D8FFFFFF"
-                android:textSize="10sp"
-                android:textStyle="bold" />
+            <com.dianxing.phonebridge.ui.DiscView
+                android:id="@+id/discView"
+                android:layout_width="270dp"
+                android:layout_height="270dp"
+                android:layout_gravity="center" />
+        </FrameLayout>
+
+        <!-- 右列：标题 / 歌词 / 进度 / 控制 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="0.52"
+            android:orientation="vertical"
+            android:paddingLeft="12dp"
+            android:paddingTop="46dp"
+            android:paddingRight="28dp"
+            android:paddingBottom="26dp">
 
             <TextView
                 android:id="@+id/tvTrackTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
-                android:maxLines="2"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:shadowColor="#33000000"
+                android:shadowDx="0"
+                android:shadowDy="2"
+                android:shadowRadius="6"
                 android:text="电脑未在播放"
-                android:textColor="#FFFDFFFB"
-                android:textSize="25sp"
-                android:textStyle="bold" />
+                android:textColor="#FFF2F2EE"
+                android:textSize="21sp" />
 
             <TextView
                 android:id="@+id/tvTrackSub"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="4dp"
                 android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="在电脑上播放音乐后，这里会显示实时播放状态"
-                android:textColor="#CCFFFFFF"
-                android:textSize="12sp" />
+                android:text="在电脑上播放音乐后显示歌手"
+                android:textColor="#B3FFFFFF"
+                android:textSize="15sp" />
 
             <TextView
                 android:id="@+id/tvLyrics"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_height="0dp"
+                android:layout_weight="1"
                 android:ellipsize="end"
-                android:lineSpacingExtra="3dp"
-                android:maxLines="2"
-                android:text="歌词暂未接入 · 正在同步电脑端专辑封面与播放进度"
-                android:textColor="#A8FFFFFF"
-                android:textSize="12sp" />
-
-            <View
-                android:layout_width="36dp"
-                android:layout_height="2dp"
-                android:layout_marginTop="14dp"
-                android:background="#66FFFFFF" />
-
-            <TextView
-                android:id="@+id/tvPlayerPos"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:fontFamily="monospace"
-                android:text="--:-- / --:--"
-                android:textColor="#E8FFFFFF"
-                android:textSize="12sp" />
+                android:gravity="center_vertical|start"
+                android:includeFontPadding="false"
+                android:lineSpacingExtra="9dp"
+                android:maxLines="8"
+                android:textColor="#FFFFFFFF"
+                android:textSize="21sp" />
 
             <SeekBar
                 android:id="@+id/sbPlayerProgress"
                 android:layout_width="match_parent"
-                android:layout_height="22dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="-4dp"
+                android:layout_marginRight="-4dp"
+                android:layout_marginBottom="2dp"
+                android:background="@null"
                 android:max="1000"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:splitTrack="false" />
+                android:paddingLeft="0dp"
+                android:paddingRight="0dp"
+                android:progressDrawable="@drawable/player_seekbar"
+                android:splitTrack="false"
+                android:thumb="@drawable/player_seek_thumb"
+                android:thumbOffset="0dp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageView
                     android:id="@+id/btnPlayerPrev"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:background="@drawable/bg_circle_ghost"
+                    android:layout_width="0dp"
+                    android:layout_height="56dp"
+                    android:layout_weight="1"
                     android:clickable="true"
                     android:contentDescription="上一首"
                     android:focusable="true"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_player_prev" />
+                    android:padding="19dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_player_prev"
+                    android:tint="#F2FFFFFF" />
 
                 <ImageView
                     android:id="@+id/btnPlayerPlay"
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
-                    android:layout_marginLeft="12dp"
+                    android:layout_width="0dp"
+                    android:layout_height="56dp"
+                    android:layout_weight="1"
                     android:clickable="true"
                     android:contentDescription="播放或暂停"
                     android:focusable="true"
-                    android:padding="15dp"
-                    android:src="@drawable/ic_player_play" />
+                    android:padding="14dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_player_play"
+                    android:tint="#FFFFFFFF" />
 
                 <ImageView
                     android:id="@+id/btnPlayerNext"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:layout_marginLeft="12dp"
-                    android:background="@drawable/bg_circle_ghost"
+                    android:layout_width="0dp"
+                    android:layout_height="56dp"
+                    android:layout_weight="1"
                     android:clickable="true"
                     android:contentDescription="下一首"
                     android:focusable="true"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_player_next" />
-
-                <TextView
-                    android:id="@+id/btnPlayerMute"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginLeft="16dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:paddingLeft="14dp"
-                    android:paddingTop="8dp"
-                    android:paddingRight="14dp"
-                    android:paddingBottom="8dp"
-                    android:text="静音"
-                    android:textColor="#F2FFFFFF"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/btnPlayerSpeakerOn"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginLeft="8dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:paddingLeft="14dp"
-                    android:paddingTop="8dp"
-                    android:paddingRight="14dp"
-                    android:paddingBottom="8dp"
-                    android:singleLine="true"
-                    android:text="开启回传"
-                    android:textColor="#FF10160D"
-                    android:textSize="12sp"
-                    android:visibility="gone" />
+                    android:padding="19dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_player_next"
+                    android:tint="#F2FFFFFF" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:layout_gravity="top"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingLeft="20dp"
-        android:paddingTop="8dp"
-        android:paddingRight="22dp"
-        android:paddingBottom="4dp">
+    <!-- 左上角返回（参考图 2 的细箭头） -->
+    <ImageView
+        android:id="@+id/btnPlayerBack"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_gravity="top|left"
+        android:layout_marginLeft="14dp"
+        android:layout_marginTop="4dp"
+        android:alpha="0.8"
+        android:clickable="true"
+        android:contentDescription="返回"
+        android:focusable="true"
+        android:padding="11dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_player_chevron"
+        android:tint="#FFFFFFFF" />
 
-        <ImageView
-            android:id="@+id/btnPlayerBack"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:background="@drawable/bg_circle_ghost"
-            android:clickable="true"
-            android:contentDescription="返回"
-            android:focusable="true"
-            android:padding="8dp"
-            android:src="@drawable/ic_player_back" />
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="14dp"
-            android:layout_weight="1"
-            android:letterSpacing="0.18"
-            android:text="PHONEBRIDGE · VINYL EDITION"
-            android:textColor="#A8FFFFFF"
-            android:textSize="10sp" />
-
-        <TextView
-            android:id="@+id/btnPlayerStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingLeft="16dp"
-            android:paddingTop="8dp"
-            android:paddingRight="16dp"
-            android:paddingBottom="8dp"
-            android:text="切换风格"
-            android:textColor="#F5FFFFFF"
-            android:textSize="12sp" />
-    </LinearLayout>
+    <!-- 右上角低干扰的切换风格入口 -->
+    <TextView
+        android:id="@+id/btnPlayerStyle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|right"
+        android:layout_marginTop="4dp"
+        android:layout_marginRight="18dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:letterSpacing="0.06"
+        android:paddingLeft="10dp"
+        android:paddingTop="9dp"
+        android:paddingRight="10dp"
+        android:paddingBottom="9dp"
+        android:text="切换风格"
+        android:textColor="#99FFFFFF"
+        android:textSize="12sp" />
 </FrameLayout>

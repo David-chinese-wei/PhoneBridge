@@ -8,34 +8,23 @@
 namespace
 {
     constexpr USHORT kPhoneBridgeFramePort = 47812;
-
-    bool RecvAll(SOCKET s, BYTE* buf, int len)
-    {
-        int got = 0;
-        while (got < len)
-        {
-            int r = recv(s, reinterpret_cast<char*>(buf + got), len - got, 0);
-            if (r <= 0)
-            {
-                return false;
-            }
-            got += r;
-        }
-        return true;
-    }
 }
 
 SimpleFrameGenerator::~SimpleFrameGenerator()
 {
-    if (m_csInit)
+    // 先通知接收线程退出（接收带 200ms 超时，能及时看到停止标志），再释放它仍在使用的资源。
+    InterlockedExchange(&m_stopRequested, 1);
+    if (m_hThread != nullptr)
     {
-        EnterCriticalSection(&m_cs);
-        bool has = m_hasFrame;
-        m_hasFrame = false;
-        LeaveCriticalSection(&m_cs);
-        (void)has;
+        WaitForSingleObject(m_hThread, INFINITE);
+        CloseHandle(m_hThread);
+        m_hThread = nullptr;
     }
-    // 接收线程为分离线程（FrameServer 进程可能常驻），进程退出时由系统回收
+    if (m_hFrameEvent != nullptr)
+    {
+        CloseHandle(m_hFrameEvent);
+        m_hFrameEvent = nullptr;
+    }
     if (m_frame != nullptr)
     {
         CoTaskMemFree(m_frame);
@@ -63,6 +52,10 @@ HRESULT SimpleFrameGenerator::Initialize(_In_ IMFMediaType* pMediaType)
         InitializeCriticalSection(&m_cs);
         m_csInit = true;
     }
+    if (m_hFrameEvent == nullptr)
+    {
+        m_hFrameEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
     _StartReceiver();
     return S_OK;
 }
@@ -74,17 +67,62 @@ void SimpleFrameGenerator::_StartReceiver()
         return;
     }
     m_hThread = CreateThread(nullptr, 0, &SimpleFrameGenerator::_RecvThreadProc, this, 0, nullptr);
-    if (m_hThread != nullptr)
-    {
-        CloseHandle(m_hThread);
-        m_hThread = reinterpret_cast<HANDLE>(1); // 已启动标记
-    }
 }
 
 DWORD WINAPI SimpleFrameGenerator::_RecvThreadProc(LPVOID param)
 {
     reinterpret_cast<SimpleFrameGenerator*>(param)->_RecvLoop();
     return 0;
+}
+
+bool SimpleFrameGenerator::_RecvAll(SOCKET s, BYTE* buf, int len)
+{
+    int got = 0;
+    while (got < len)
+    {
+        int r = recv(s, reinterpret_cast<char*>(buf + got), len - got, 0);
+        if (r > 0)
+        {
+            got += r;
+            continue;
+        }
+        if (r == 0)
+        {
+            return false;
+        }
+        int err = WSAGetLastError();
+        if (err == WSAETIMEDOUT)
+        {
+            // 200ms 无数据只说明暂时没有新帧，继续等；停止标志置位时立即退出。
+            if (m_stopRequested)
+            {
+                return false;
+            }
+            continue;
+        }
+        if (err == WSAEWOULDBLOCK)
+        {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+void SimpleFrameGenerator::WaitForNextFrame(UINT32 lastGeneration, DWORD timeoutMs)
+{
+    if (FrameGeneration() != lastGeneration)
+    {
+        return;
+    }
+    if (m_hFrameEvent != nullptr)
+    {
+        WaitForSingleObject(m_hFrameEvent, timeoutMs);
+    }
+    else
+    {
+        Sleep(timeoutMs);
+    }
 }
 
 void SimpleFrameGenerator::_RecvLoop()
@@ -95,14 +133,18 @@ void SimpleFrameGenerator::_RecvLoop()
         return;
     }
 
-    for (;;)
+    while (!m_stopRequested)
     {
         SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (s == INVALID_SOCKET)
         {
-            Sleep(500);
+            Sleep(200);
             continue;
         }
+        // 接收超时，便于停止时尽快退出（帧间空闲不算断线）
+        DWORD recvTimeoutMs = 200;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
+            reinterpret_cast<const char*>(&recvTimeoutMs), sizeof(recvTimeoutMs));
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(kPhoneBridgeFramePort);
@@ -110,17 +152,33 @@ void SimpleFrameGenerator::_RecvLoop()
         if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
         {
             closesocket(s);
-            Sleep(400);
+            if (m_stopRequested)
+            {
+                break;
+            }
+            Sleep(200);
             continue;
         }
 
         int nodelay = 1;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
 
-        for (;;)
+        {
+            EnterCriticalSection(&m_cs);
+            if (m_stopRequested)
+            {
+                LeaveCriticalSection(&m_cs);
+                closesocket(s);
+                break;
+            }
+            m_socket = s;
+            LeaveCriticalSection(&m_cs);
+        }
+
+        while (!m_stopRequested)
         {
             BYTE header[16];
-            if (!RecvAll(s, header, 16))
+            if (!_RecvAll(s, header, 16))
             {
                 break;
             }
@@ -141,7 +199,7 @@ void SimpleFrameGenerator::_RecvLoop()
             {
                 break;
             }
-            if (!RecvAll(s, tmp, static_cast<int>(payload)))
+            if (!_RecvAll(s, tmp, static_cast<int>(payload)))
             {
                 CoTaskMemFree(tmp);
                 break;
@@ -155,11 +213,29 @@ void SimpleFrameGenerator::_RecvLoop()
             m_frameW = w;
             m_frameH = h;
             m_hasFrame = true;
+            InterlockedIncrement(&m_frameSeq);
+            LeaveCriticalSection(&m_cs);
+            if (m_hFrameEvent != nullptr)
+            {
+                SetEvent(m_hFrameEvent);
+            }
+        }
+
+        {
+            EnterCriticalSection(&m_cs);
+            if (m_socket == s)
+            {
+                m_socket = INVALID_SOCKET;
+            }
             LeaveCriticalSection(&m_cs);
         }
         closesocket(s);
-        Sleep(200);
+        if (!m_stopRequested)
+        {
+            Sleep(100);
+        }
     }
+    WSACleanup();
 }
 
 HRESULT SimpleFrameGenerator::CreateFrame(

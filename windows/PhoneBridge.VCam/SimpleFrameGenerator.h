@@ -21,6 +21,16 @@ public:
         _In_ LONG pitch,
         _In_ ULONG rgbMask);
 
+    /// 已到达的最新帧序号（每收到一帧完整 NV12 递增）。
+    UINT32 FrameGeneration() const
+    {
+        return static_cast<UINT32>(InterlockedCompareExchange(
+            const_cast<volatile LONG*>(&m_frameSeq), 0, 0));
+    }
+
+    /// 若自 lastGeneration 之后还没有新帧，最多等待 timeoutMs 毫秒（用于把样本请求节流到真实帧率）。
+    void WaitForNextFrame(UINT32 lastGeneration, DWORD timeoutMs);
+
     // pixel format converter
     static void RGB24ToYUY2(int R, int G, int B, BYTE* pY, BYTE* pU, BYTE* pV);
     static void RGB24ToY(int R, int G, int B, BYTE* pY);
@@ -32,6 +42,7 @@ private:
     static DWORD WINAPI _RecvThreadProc(LPVOID param);
     void _RecvLoop();
     void _StartReceiver();
+    bool _RecvAll(SOCKET s, BYTE* buf, int len);
 
     UINT32 m_width = 0;
     UINT32 m_height = 0;
@@ -40,10 +51,14 @@ private:
     CRITICAL_SECTION m_cs;
     bool m_csInit = false;
     HANDLE m_hThread = nullptr;
+    HANDLE m_hFrameEvent = nullptr;
+    SOCKET m_socket = INVALID_SOCKET;
     BYTE* m_frame = nullptr;
     UINT32 m_frameW = 0;
     UINT32 m_frameH = 0;
     bool m_hasFrame = false;
+    volatile LONG m_frameSeq = 0;
+    volatile LONG m_stopRequested = 0;
 };
 
 #endif

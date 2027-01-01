@@ -200,6 +200,15 @@ namespace winrt::WindowsSample::implementation
             RETURN_HR_MSG(MF_E_INVALIDREQUEST, "Stream is not in running state, state:%d, selected: %d", m_streamState, m_bSelected);
         }
 
+        // 30fps 节奏控制：FrameServer / Windows 相机可能以远高于媒体类型声明帧率的速度调用 RequestSample。
+        // 如果每次都立刻回同一帧，FrameServer 会满速做色彩转换和拷贝并把 CPU 吃满（表现为一开相机就卡）。
+        // 新帧未到时最多等一帧时长（33ms）；新帧已到则直接返回最新帧，不额外增加延迟。
+        if (m_spFrameGenerator != nullptr)
+        {
+            m_spFrameGenerator->WaitForNextFrame(m_lastSampleGen, 33);
+            m_lastSampleGen = m_spFrameGenerator->FrameGeneration();
+        }
+
         RETURN_IF_FAILED(m_spSampleAllocator->AllocateSample(&sample));
         RETURN_IF_FAILED(sample->GetBufferByIndex(0, &outputBuffer));
         RETURN_IF_FAILED(outputBuffer->QueryInterface(IID_PPV_ARGS(&buffer2D)));

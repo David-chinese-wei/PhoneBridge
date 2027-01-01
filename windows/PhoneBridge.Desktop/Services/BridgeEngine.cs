@@ -2610,18 +2610,24 @@ public sealed class BridgeEngine : IDisposable
                         : $"softcam 虚拟摄像头已开启: {vcam.OutputDescription}");
                 }
 
-                if (vcam.SendFrame(decoded.Bgra32, decoded.Width, decoded.Height))
+                // 只有 DirectShow 消费者真正连着时才打包并送帧。
+                // 没有消费者（例如只用 Windows 11 的 MF 虚拟摄像头）时跳过每帧 BGRA→RGB24 转换与共享内存拷贝，
+                // 否则会白白吃掉大量 CPU；softcam 仍保持 Open，消费者随时可以连接。
+                if (vcam.IsConnected)
                 {
-                    Interlocked.Increment(ref _vcamFramesSent);
-                }
-                else
-                {
-                    lock (_vcamSync)
+                    if (vcam.SendFrame(decoded.Bgra32, decoded.Width, decoded.Height))
                     {
-                        _vcamError = vcam.LastError;
+                        Interlocked.Increment(ref _vcamFramesSent);
                     }
+                    else
+                    {
+                        lock (_vcamSync)
+                        {
+                            _vcamError = vcam.LastError;
+                        }
 
-                    LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧失败: {vcam.LastError}");
+                        LogThrottled(ref _lastVcamErrLogTick, $"softcam 送帧失败: {vcam.LastError}");
+                    }
                 }
             }
             catch (Exception ex)
