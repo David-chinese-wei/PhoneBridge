@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 快捷键 / 宏编辑器：名称 + 步骤列表 + 步骤间隔；一个步骤=快捷键，多个步骤=宏。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_dialog"
+    android:orientation="vertical"
+    android:paddingLeft="14dp"
+    android:paddingTop="10dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="10dp">
+
+    <TextView
+        android:id="@+id/tvMacroEditorTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="添加快捷键 / 宏"
+        android:textColor="@color/pb_text"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:text="一个步骤就是快捷键，多个步骤顺序执行就是宏；名称可自定义"
+        android:textColor="@color/pb_muted"
+        android:textSize="10sp" />
+
+    <EditText
+        android:id="@+id/etMacroName"
+        android:layout_width="match_parent"
+        android:layout_height="34dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_input"
+        android:hint="名称（例如：复制 / 一键运行 cmd）"
+        android:paddingLeft="10dp"
+        android:paddingRight="10dp"
+        android:singleLine="true"
+        android:textColor="@color/pb_text"
+        android:textColorHint="#8A968C"
+        android:textSize="12sp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:text="步骤（点步骤可修改，点 × 删除）"
+        android:textColor="@color/pb_muted"
+        android:textSize="10sp" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="72dp"
+        android:layout_marginTop="2dp"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/macroStepsBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <TextView
+        android:id="@+id/btnMacroAddStep"
+        android:layout_width="match_parent"
+        android:layout_height="28dp"
+        android:layout_marginTop="3dp"
+        android:background="@drawable/bg_btn_ghost"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="＋ 添加步骤"
+        android:textColor="@color/pb_lime"
+        android:textSize="11sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="步骤之间的等待"
+            android:textColor="@color/pb_muted"
+            android:textSize="10sp" />
+
+        <EditText
+            android:id="@+id/etMacroInterval"
+            android:layout_width="56dp"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_input"
+            android:gravity="center"
+            android:inputType="number"
+            android:padding="0dp"
+            android:singleLine="true"
+            android:text="300"
+            android:textColor="@color/pb_text"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="4dp"
+            android:text="ms"
+            android:textColor="@color/pb_muted"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btnMacroDelete"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_marginRight="5dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tp_tool"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="删除槽位"
+            android:textColor="@color/pb_err"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnMacroCancel"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_marginRight="5dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tp_tool"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="取消"
+            android:textColor="@color/pb_text"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnMacroSave"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tp_tool_on"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="保存"
+            android:textColor="@color/pb_dark_text"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

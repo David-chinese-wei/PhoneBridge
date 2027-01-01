@@ -1,11 +1,14 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using PhoneBridge.Core.Diagnostics;
 using PhoneBridge.Core.Settings;
+using PhoneBridge.Core.Updates;
 using PhoneBridge.Desktop.Services;
 using PhoneBridge.Video;
 
@@ -615,6 +618,153 @@ public partial class SettingsPage : UserControl
         catch (Exception ex)
         {
             AppLog.Warn($"打开数据目录失败: {ex.Message}");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 关于：电脑端更新检查（与手机端 APK 的「关于 → 检查更新」一致）+ 开发者团队
+    // ------------------------------------------------------------------
+
+    private ReleaseInfo? _latestRelease;
+    private bool _updateBusy;
+
+    private async void CheckUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateBusy) return;
+        _updateBusy = true;
+        CheckUpdateButton.IsEnabled = false;
+        DownloadUpdateButton.Visibility = Visibility.Collapsed;
+        AboutUpdateNotesBox.Visibility = Visibility.Collapsed;
+        AboutUpdateStatusText.Text = "正在检查更新…";
+        try
+        {
+            string current = PhoneBridge.Core.Protocol.ProtocolConstants.AppVersion;
+            ReleaseInfo info = await UpdateChecker.CheckAsync(current);
+            _latestRelease = info;
+            if (info.HasUpdate)
+            {
+                string sizeText = info.Installer != null ? " · 安装包 " + ReleaseInfo.SizeText(info.Installer.SizeBytes) : string.Empty;
+                AboutUpdateStatusText.Text = info.FromFallback
+                    ? $"发现新版本 {info.DisplayVersion()}（当前 v{current}），网络受限未取到附件直链，请点「打开发布页」下载"
+                    : $"发现新版本 {info.DisplayVersion()}（当前 v{current}）{sizeText}";
+                AboutUpdateNotesText.Text = info.Notes.Length > 0 ? info.Notes : "该版本未提供更新说明。";
+                AboutUpdateNotesBox.Visibility = Visibility.Visible;
+                DownloadUpdateButton.Visibility = info.Installer != null ? Visibility.Visible : Visibility.Collapsed;
+                AppLog.Info($"检查更新：发现新版本 {info.DisplayVersion()}（当前 v{current}）");
+            }
+            else
+            {
+                AboutUpdateStatusText.Text = $"已是最新版本（v{current}，最新发布 {info.DisplayVersion()}）";
+                AboutUpdateNotesBox.Visibility = Visibility.Collapsed;
+                AppLog.Info($"检查更新：已是最新版本 v{current}（最新发布 {info.DisplayVersion()}）");
+            }
+        }
+        catch (Exception ex)
+        {
+            AboutUpdateStatusText.Text = $"检查更新失败：{ex.Message}（可点「打开发布页」手动查看）";
+            AppLog.Warn($"检查更新失败: {ex.Message}");
+        }
+        finally
+        {
+            _updateBusy = false;
+            CheckUpdateButton.IsEnabled = true;
+        }
+    }
+
+    private async void DownloadUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        ReleaseInfo? info = _latestRelease;
+        if (info?.Installer == null || _updateBusy) return;
+        _updateBusy = true;
+        DownloadUpdateButton.IsEnabled = false;
+        CheckUpdateButton.IsEnabled = false;
+        try
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "PhoneBridge-Update");
+            Directory.CreateDirectory(dir);
+            string safeName = string.Join("_", info.Installer.Name.Split(Path.GetInvalidFileNameChars()));
+            string path = Path.Combine(dir, safeName);
+            AboutUpdateStatusText.Text = $"正在下载 {safeName}（{ReleaseInfo.SizeText(info.Installer.SizeBytes)}）…";
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "PhoneBridge-Windows-Updater");
+            using (HttpResponseMessage resp = await http.GetAsync(info.Installer.DownloadUrl, HttpCompletionOption.ResponseHeadersRead))
+            {
+                resp.EnsureSuccessStatusCode();
+                long total = resp.Content.Headers.ContentLength ?? info.Installer.SizeBytes;
+                await using Stream src = await resp.Content.ReadAsStreamAsync();
+                await using FileStream dst = new(path, FileMode.Create, FileAccess.Write, FileShare.None);
+                byte[] buf = new byte[81920];
+                long done = 0;
+                int lastPct = -1;
+                int n;
+                while ((n = await src.ReadAsync(buf.AsMemory(0, buf.Length))) > 0)
+                {
+                    await dst.WriteAsync(buf.AsMemory(0, n));
+                    done += n;
+                    if (total > 0)
+                    {
+                        int pct = (int)Math.Min(100, done * 100 / total);
+                        if (pct != lastPct)
+                        {
+                            lastPct = pct;
+                            AboutUpdateStatusText.Text = $"正在下载 {safeName}：{pct}%（{ReleaseInfo.SizeText(done)} / {ReleaseInfo.SizeText(total)}）";
+                        }
+                    }
+                }
+            }
+            AboutUpdateStatusText.Text = $"下载完成：{path}，正在启动安装程序…";
+            AppLog.Info($"更新包已下载: {path}");
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            AboutUpdateStatusText.Text = $"已启动安装程序：{safeName}（安装完成后请重新打开 PhoneBridge）";
+        }
+        catch (Exception ex)
+        {
+            AboutUpdateStatusText.Text = $"下载更新失败：{ex.Message}（可点「打开发布页」手动下载）";
+            AppLog.Warn($"下载更新失败: {ex.Message}");
+        }
+        finally
+        {
+            _updateBusy = false;
+            DownloadUpdateButton.IsEnabled = true;
+            CheckUpdateButton.IsEnabled = true;
+        }
+    }
+
+    private void OpenReleaseButton_Click(object sender, RoutedEventArgs e)
+    {
+        string url = _latestRelease != null && !string.IsNullOrEmpty(_latestRelease.HtmlUrl)
+            ? _latestRelease.HtmlUrl : UpdateChecker.ReleasesPageUrl;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"打开发布页失败: {ex.Message}");
+        }
+    }
+
+    private void EmailLink_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("mailto:xwei88390@gmail.com") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"打开邮箱失败: {ex.Message}");
+        }
+    }
+
+    private void RepoLink_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://github.com/David-chinese-wei/PhoneBridge") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"打开仓库失败: {ex.Message}");
         }
     }
 }

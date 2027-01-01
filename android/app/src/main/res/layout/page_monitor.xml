@@ -1,38 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 监控页：性能趋势（最近 60 秒）+ 处理器 / 内存 / 网络 / 存储 / 系统信息（全部来自电脑端真实 pc_stats）；
-     外层 ScrollView 保证小屏/横屏下内容不被裁切 -->
+<!-- 监控页：一屏内左右两列等高（ScrollView fillViewport + 两列 match_parent + 卡片按权重分配高度），
+     1080p 横屏无需上下滑动即可看到全部指标；更小的屏幕仍可滚动。边距/字号统一收紧。 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/pageMonitor"
+    android:id="@+id/pageMonitorScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true"
+    android:overScrollMode="never"
     android:scrollbars="none">
-
-<LinearLayout
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
         android:orientation="horizontal"
         android:paddingLeft="10dp"
-        android:paddingTop="0dp"
         android:paddingRight="10dp"
         android:paddingBottom="6dp">
 
-        <!-- 左列：性能趋势 + 处理器 -->
+        <!-- 左列：性能趋势 / CPU+GPU / 连接质量 -->
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginRight="8dp"
-            android:layout_weight="1.15"
+            android:layout_height="match_parent"
+            android:layout_marginRight="4dp"
+            android:layout_weight="1.05"
             android:orientation="vertical">
 
+            <!-- 性能趋势 -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="0dp"
+                android:layout_weight="1.0"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="6dp">
@@ -50,27 +47,27 @@
                         android:fontFamily="sans-serif-medium"
                         android:text="性能趋势"
                         android:textColor="@color/pb_text"
-                        android:textSize="14sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:background="@drawable/bg_chip"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="8dp"
+                        android:background="@drawable/bg_pill_idle"
+                        android:paddingLeft="7dp"
                         android:paddingTop="2dp"
+                        android:paddingRight="7dp"
                         android:paddingBottom="2dp"
                         android:text="最近 60 秒"
                         android:textColor="@color/pb_muted"
-                        android:textSize="10sp" />
+                        android:textSize="9sp" />
                 </LinearLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:gravity="bottom"
+                    android:layout_marginTop="1dp"
+                    android:gravity="center_vertical"
                     android:orientation="horizontal">
 
                     <TextView
@@ -85,7 +82,6 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginLeft="8dp"
-                        android:fontFamily="sans-serif-medium"
                         android:text="—%"
                         android:textColor="@color/pb_lime"
                         android:textSize="18sp"
@@ -95,13 +91,15 @@
                 <com.dianxing.phonebridge.ui.SparklineView
                     android:id="@+id/sparkCpuBig"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
-                    android:layout_marginTop="4dp" />
+                    android:layout_height="0dp"
+                    android:layout_marginTop="2dp"
+                    android:layout_weight="1"
+                    android:minHeight="24dp" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:orientation="horizontal">
 
                     <TextView
@@ -109,15 +107,15 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:text="60s ago"
-                        android:textColor="#6F7D71"
-                        android:textSize="9sp" />
+                        android:textColor="@color/pb_muted"
+                        android:textSize="8sp" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="45s        30s        15s"
-                        android:textColor="#6F7D71"
-                        android:textSize="9sp" />
+                        android:text="45s     30s     15s"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="8sp" />
 
                     <TextView
                         android:layout_width="0dp"
@@ -126,14 +124,16 @@
                         android:gravity="right"
                         android:text="NOW"
                         android:textColor="@color/pb_lime"
-                        android:textSize="9sp" />
+                        android:textSize="8sp" />
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- 处理器 · CPU / GPU / 磁盘活动 -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_height="0dp"
+                android:layout_marginTop="4dp"
+                android:layout_weight="1.18"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="6dp">
@@ -144,7 +144,7 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="处理器 · CPU"
                     android:textColor="@color/pb_text"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
@@ -173,7 +173,7 @@
                             android:layout_marginTop="1dp"
                             android:text="—"
                             android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -197,7 +197,7 @@
                             android:layout_marginTop="1dp"
                             android:text="—"
                             android:textColor="@color/pb_text"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -219,9 +219,10 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1dp"
+                            android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_text"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -246,7 +247,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_text"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
@@ -254,7 +255,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="3dp"
                     android:orientation="horizontal">
 
                     <LinearLayout
@@ -277,7 +278,7 @@
                             android:layout_marginTop="1dp"
                             android:text="—"
                             android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -301,16 +302,18 @@
                             android:layout_marginTop="1dp"
                             android:text="—"
                             android:textColor="@color/pb_text"
-                            android:textSize="15sp"
+                            android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- 连接质量（单行 6 项，避免第二行把左列撑高） -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_height="0dp"
+                android:layout_marginTop="4dp"
+                android:layout_weight="0.92"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="6dp">
@@ -321,113 +324,8 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="连接质量"
                     android:textColor="@color/pb_text"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="延迟 RTT"
-                            android:textColor="@color/pb_muted"
-                            android:textSize="9sp" />
-
-                        <TextView
-                            android:id="@+id/tvMonRtt"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:text="—"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="视频码率"
-                            android:textColor="@color/pb_muted"
-                            android:textSize="9sp" />
-
-                        <TextView
-                            android:id="@+id/tvMonVideoKbps"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:singleLine="true"
-                            android:text="—"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="音频码率"
-                            android:textColor="@color/pb_muted"
-                            android:textSize="9sp" />
-
-                        <TextView
-                            android:id="@+id/tvMonAudioKbps"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:singleLine="true"
-                            android:text="—"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1.1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="视频帧率"
-                            android:textColor="@color/pb_muted"
-                            android:textSize="9sp" />
-
-                        <TextView
-                            android:id="@+id/tvMonFps"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:text="—"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-                </LinearLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -444,18 +342,20 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="视频丢帧"
+                            android:singleLine="true"
+                            android:text="延迟 RTT"
                             android:textColor="@color/pb_muted"
-                            android:textSize="9sp" />
+                            android:textSize="8sp" />
 
                         <TextView
-                            android:id="@+id/tvMonDropVideo"
+                            android:id="@+id/tvMonRtt"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1dp"
+                            android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -468,34 +368,142 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:singleLine="true"
+                            android:text="视频码率"
+                            android:textColor="@color/pb_muted"
+                            android:textSize="8sp" />
+
+                        <TextView
+                            android:id="@+id/tvMonVideoKbps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:singleLine="true"
+                            android:text="—"
+                            android:textColor="@color/pb_lime"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:singleLine="true"
+                            android:text="音频码率"
+                            android:textColor="@color/pb_muted"
+                            android:textSize="8sp" />
+
+                        <TextView
+                            android:id="@+id/tvMonAudioKbps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:singleLine="true"
+                            android:text="—"
+                            android:textColor="@color/pb_lime"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:singleLine="true"
+                            android:text="视频帧率"
+                            android:textColor="@color/pb_muted"
+                            android:textSize="8sp" />
+
+                        <TextView
+                            android:id="@+id/tvMonFps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:singleLine="true"
+                            android:text="—"
+                            android:textColor="@color/pb_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:singleLine="true"
+                            android:text="视频丢帧"
+                            android:textColor="@color/pb_muted"
+                            android:textSize="8sp" />
+
+                        <TextView
+                            android:id="@+id/tvMonDropVideo"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:singleLine="true"
+                            android:text="—"
+                            android:textColor="@color/pb_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:singleLine="true"
                             android:text="音频丢帧"
                             android:textColor="@color/pb_muted"
-                            android:textSize="9sp" />
+                            android:textSize="8sp" />
 
                         <TextView
                             android:id="@+id/tvMonDropAudio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1dp"
+                            android:singleLine="true"
                             android:text="—"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textColor="@color/pb_text"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 右列：内存 / 网络 / 存储 / 系统信息 -->
+        <!-- 右列：内存 / 网络 / 存储 / 电脑信息 -->
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
+            android:layout_marginLeft="4dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="0dp"
+                android:layout_weight="0.95"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="6dp">
@@ -506,7 +514,7 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="内存 · MEMORY"
                     android:textColor="@color/pb_text"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
@@ -536,7 +544,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -561,7 +569,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_text"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -586,7 +594,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_text"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
@@ -594,8 +602,9 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_height="0dp"
+                android:layout_marginTop="4dp"
+                android:layout_weight="1.0"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="6dp">
@@ -606,7 +615,7 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="网络 · NETWORK"
                     android:textColor="@color/pb_text"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
@@ -636,7 +645,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -661,7 +670,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
@@ -669,8 +678,9 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_height="0dp"
+                android:layout_marginTop="4dp"
+                android:layout_weight="1.0"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="6dp">
@@ -681,7 +691,7 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="存储 · STORAGE"
                     android:textColor="@color/pb_text"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
@@ -711,7 +721,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_lime"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -736,7 +746,7 @@
                             android:singleLine="true"
                             android:text="—"
                             android:textColor="@color/pb_text"
-                            android:textSize="15sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
@@ -744,8 +754,9 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_height="0dp"
+                android:layout_marginTop="4dp"
+                android:layout_weight="1.15"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="6dp">
@@ -756,7 +767,7 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="电脑信息 · SYSTEM"
                     android:textColor="@color/pb_text"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -764,12 +775,11 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
-                    android:lineSpacingExtra="2dp"
-                    android:text="连接电脑后显示主机名与系统版本"
+                    android:lineSpacingExtra="1dp"
+                    android:text="连接电脑后显示主机名、系统版本与连接质量"
                     android:textColor="@color/pb_muted"
-                    android:textSize="11sp" />
+                    android:textSize="10sp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
-</LinearLayout>
 </ScrollView>

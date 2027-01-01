@@ -27,6 +27,8 @@
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="本机 IP 地址" Style="{StaticResource SectionLabel}" />
                                     <TextBlock x:Name="LocalIpsText" Text="—" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="本机蓝牙地址（二维码蓝牙配对）" Style="{StaticResource SectionLabel}" Margin="0,10,0,0" />
+                                    <TextBlock x:Name="LocalBtText" Text="—" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,0" TextWrapping="Wrap" />
                                     <Grid Margin="0,14,0,0">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
@@ -44,7 +46,7 @@
                                         <Button Grid.Column="2" Content="保存 PIN" Style="{StaticResource SecondaryButton}" VerticalAlignment="Bottom" Margin="10,0,0,0" Click="SavePinButton_Click" />
                                     </Grid>
                                     <TextBlock x:Name="PairSaveStatus" Text="" Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap" />
-                                    <TextBlock Text="手机端扫码，或手动输入 IP:端口 与 PIN 发起连接" Style="{StaticResource SecondaryText}" Margin="0,12,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="手机端扫码：二维码同时包含 Wi-Fi 局域网与蓝牙配对信息，扫码后可选择 Wi-Fi、蓝牙或双链路并行；也可手动输入 IP:端口 与 PIN" Style="{StaticResource SecondaryText}" Margin="0,12,0,0" TextWrapping="Wrap" />
                                     <TextBlock x:Name="PairUriText" Style="{StaticResource MutedText}" FontFamily="Consolas" Margin="0,8,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <Border Grid.Column="1" Background="#FFFFFF" CornerRadius="10" Padding="10" Margin="16,0,0,0" VerticalAlignment="Top">

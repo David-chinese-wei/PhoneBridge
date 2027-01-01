@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices.WindowsRuntime;
 using PhoneBridge.Core.Diagnostics;
+using PhoneBridge.Core.Net;
 using PhoneBridge.Core.Protocol;
 using PhoneBridge.Core.Session;
 using Windows.Devices.Bluetooth;
@@ -71,8 +72,14 @@ public sealed class BluetoothRfcommServer : IDisposable
     public bool IsRunning { get; private set; }
     public string StatusText { get; private set; } = "未启动";
     public string LastError { get; private set; } = string.Empty;
+    /// <summary>本机蓝牙适配器 MAC（AA:BB:CC:DD:EE:FF），用于写入二维码供手机蓝牙直连；未启动/无适配器为空。</summary>
+    public string LocalAddress { get; private set; } = string.Empty;
+    /// <summary>本机蓝牙适配器名称（写入二维码 btn 参数，仅展示用）。</summary>
+    public string LocalName { get; private set; } = string.Empty;
     /// <summary>本机蓝牙控制器规范（4.2 最低基线，目标设备常见 5.4）。</summary>
     public BluetoothInfo LocalInfo { get; private set; } = new();
+    /// <summary>启动/失败/停止后触发，通知界面刷新配对二维码（含新拿到的蓝牙地址）。</summary>
+    public event Action? StatusChanged;
 
     private static BluetoothInfo BuildLocalInfo(BluetoothAdapter adapter)
     {
@@ -121,6 +128,23 @@ public sealed class BluetoothRfcommServer : IDisposable
             }
 
             LocalInfo = BuildLocalInfo(adapter);
+            try
+            {
+                LocalAddress = LocalNetwork.FormatBluetoothAddress(adapter.BluetoothAddress);
+            }
+            catch
+            {
+                LocalAddress = string.Empty;
+            }
+            try
+            {
+                // BluetoothAdapter 没有公开 Name，Windows 经典蓝牙对外广播名通常就是计算机名
+                LocalName = Environment.MachineName;
+            }
+            catch
+            {
+                LocalName = string.Empty;
+            }
             PhoneBridgeServer.LocalBluetoothInfoProvider = () => LocalInfo;
 
             var specs = new[]
@@ -159,6 +183,7 @@ public sealed class BluetoothRfcommServer : IDisposable
                 ? $"蓝牙 RFCOMM 已就绪（本机 BT {LocalInfo.Spec}，兼容 4.2+ · 自定义 + SPP SDP 已注册）"
                 : $"蓝牙 RFCOMM 部分就绪（BT {LocalInfo.Spec}，{started}/2 服务）：{LastError}";
             AppLog.Info(StatusText);
+            try { StatusChanged?.Invoke(); } catch { }
             return true;
         }
         catch (Exception ex)
@@ -167,6 +192,7 @@ public sealed class BluetoothRfcommServer : IDisposable
             LastError = ex.Message;
             StatusText = $"蓝牙 RFCOMM 启动失败：{ex.Message}（请确认电脑蓝牙已开启、受 Windows 蓝牙设置支持）";
             AppLog.Warn(StatusText);
+            try { StatusChanged?.Invoke(); } catch { }
             Dispose();
             return false;
         }

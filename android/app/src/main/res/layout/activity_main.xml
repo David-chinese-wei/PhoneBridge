@@ -179,8 +179,6 @@
 
                 <include layout="@layout/page_camera" />
 
-                <include layout="@layout/page_remote" />
-
                 <include layout="@layout/page_apps" />
 
                 <include layout="@layout/page_settings" />
@@ -197,16 +195,16 @@
         android:layout_width="84dp"
         android:layout_height="match_parent"
         android:layout_marginLeft="2dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:layout_marginRight="8dp"
-        android:layout_marginBottom="8dp"
+        android:layout_marginBottom="6dp"
         android:background="@drawable/bg_card"
         android:gravity="center_vertical"
         android:orientation="vertical"
         android:paddingLeft="5dp"
-        android:paddingTop="6dp"
+        android:paddingTop="4dp"
         android:paddingRight="5dp"
-        android:paddingBottom="6dp">
+        android:paddingBottom="4dp">
 
         <TextView
             android:layout_width="wrap_content"
@@ -222,12 +220,13 @@
         <LinearLayout
             android:id="@+id/navHome"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="0dp"
+            android:layout_weight="1"
             android:background="@drawable/bg_nav_on"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
 
             <TextView
                 android:id="@+id/navHomeGlyph"
@@ -235,7 +234,7 @@
                 android:layout_height="wrap_content"
                 android:text="◎"
                 android:textColor="@color/pb_dark_text"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/navHomeLabel"
@@ -251,12 +250,13 @@
         <LinearLayout
             android:id="@+id/navMonitor"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="1dp"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
 
             <TextView
                 android:id="@+id/navMonitorGlyph"
@@ -264,7 +264,7 @@
                 android:layout_height="wrap_content"
                 android:text="◫"
                 android:textColor="@color/pb_muted"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/navMonitorLabel"
@@ -279,12 +279,13 @@
         <LinearLayout
             android:id="@+id/navCamera"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="1dp"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
 
             <TextView
                 android:id="@+id/navCameraGlyph"
@@ -292,7 +293,7 @@
                 android:layout_height="wrap_content"
                 android:text="◉"
                 android:textColor="@color/pb_muted"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/navCameraLabel"
@@ -303,58 +304,31 @@
                 android:textSize="9sp" />
         </LinearLayout>
 
-        <!-- 遥控 -->
-        <LinearLayout
-            android:id="@+id/navRemote"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
-
-            <TextView
-                android:id="@+id/navRemoteGlyph"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="⌁"
-                android:textColor="@color/pb_muted"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/navRemoteLabel"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="遥控"
-                android:textColor="@color/pb_muted"
-                android:textSize="9sp" />
-        </LinearLayout>
-
         <!-- 应用 -->
         <LinearLayout
             android:id="@+id/navApps"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="1dp"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
 
             <TextView
                 android:id="@+id/navAppsGlyph"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="▦"
+                android:text="⌨"
                 android:textColor="@color/pb_muted"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/navAppsLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="应用"
+                android:text="快捷键"
                 android:textColor="@color/pb_muted"
                 android:textSize="9sp" />
         </LinearLayout>
@@ -363,12 +337,13 @@
         <LinearLayout
             android:id="@+id/navSettings"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="1dp"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
 
             <TextView
                 android:id="@+id/navSettingsGlyph"
@@ -376,7 +351,7 @@
                 android:layout_height="wrap_content"
                 android:text="⚙"
                 android:textColor="@color/pb_muted"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/navSettingsLabel"
@@ -391,12 +366,13 @@
         <LinearLayout
             android:id="@+id/navLogs"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="1dp"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
 
             <TextView
                 android:id="@+id/navLogsGlyph"
@@ -404,7 +380,7 @@
                 android:layout_height="wrap_content"
                 android:text="▤"
                 android:textColor="@color/pb_muted"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/navLogsLabel"
@@ -419,12 +395,13 @@
         <LinearLayout
             android:id="@+id/navLinks"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="1dp"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp">
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
 
             <TextView
                 android:id="@+id/navLinksGlyph"
@@ -432,7 +409,7 @@
                 android:layout_height="wrap_content"
                 android:text="⇄"
                 android:textColor="@color/pb_muted"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/navLinksLabel"
@@ -447,7 +424,7 @@
             android:id="@+id/tvRailVersion"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="1dp"
             android:gravity="center"
             android:text="v1.2.10"
             android:textColor="#6F7D71"

@@ -435,6 +435,43 @@ public class MessagesTest {
         assertNull(Messages.parsePairUri("phonebridge://pair?port=47811"));
         assertNull(Messages.parsePairUri("phonebridge://pair?ip=1.2.3.4&port=99999"));
         assertNull(Messages.parsePairUri("phonebridge://pair?ip=1.2.3.4&port=abc"));
+        // 没有 ip 且蓝牙地址非法 → 仍非法
+        assertNull(Messages.parsePairUri("phonebridge://pair?port=47811&bt=not-a-mac"));
+    }
+
+    @Test
+    public void pairUriSupportsWifiAndBluetooth() {
+        // 同时包含 Wi-Fi 与蓝牙（PC 生成的二维码格式）
+        Messages.PairUri both = Messages.parsePairUri(
+                "phonebridge://pair?ip=192.168.1.20&port=47811&pin=1234&id=windows-1&name=DESKTOP-ABC"
+                        + "&bt=aa:bb:cc:dd:ee:ff&btn=DESKTOP-ABC-BT");
+        assertNotNull(both);
+        assertEquals("192.168.1.20", both.ip);
+        assertEquals(47811, both.port);
+        assertEquals("AA:BB:CC:DD:EE:FF", both.bt);
+        assertEquals("DESKTOP-ABC-BT", both.btName);
+
+        // 只有蓝牙（无 ip/port）：默认端口，仍可解析
+        Messages.PairUri btOnly = Messages.parsePairUri(
+                "phonebridge://pair?pin=4321&name=PC&bt=a4-b8-0a-11-22-33");
+        assertNotNull(btOnly);
+        assertEquals("", btOnly.ip);
+        assertEquals(Protocol.TCP_PORT, btOnly.port);
+        assertEquals("A4:B8:0A:11:22:33", btOnly.bt);
+        assertEquals("4321", btOnly.pin);
+
+        // 无分隔 12 位十六进制也接受
+        Messages.PairUri compact = Messages.parsePairUri(
+                "phonebridge://pair?bt=a4b80a112233");
+        assertNotNull(compact);
+        assertEquals("A4:B8:0A:11:22:33", compact.bt);
+
+        // 蓝牙字段非法时忽略该字段，但不影响 Wi-Fi 解析
+        Messages.PairUri badBt = Messages.parsePairUri(
+                "phonebridge://pair?ip=10.0.0.5&port=47811&bt=zzzz");
+        assertNotNull(badBt);
+        assertEquals("10.0.0.5", badBt.ip);
+        assertEquals("", badBt.bt);
     }
 
     @Test
@@ -442,5 +479,43 @@ public class MessagesTest {
         assertNull(Messages.parseQuietly("not json".getBytes(Messages.UTF8)));
         assertNull(Messages.parseQuietly(new byte[0]));
         assertNotNull(Messages.parseQuietly("{\"a\":1}".getBytes(Messages.UTF8)));
+    }
+
+    @Test
+    public void screenshotAndClipboardControlMessages() throws Exception {
+        JSONObject shot = Messages.controlPcScreenshot();
+        assertEquals("pc_screenshot", shot.getString("command"));
+
+        JSONObject clip = Messages.controlClipboard("你好 PhoneBridge");
+        assertEquals("clipboard", clip.getString("command"));
+        assertEquals("你好 PhoneBridge", clip.getString("text"));
+        assertEquals("", Messages.controlClipboard(null).getString("text"));
+
+        JSONObject data = new JSONObject();
+        data.put("command", "screenshot_data");
+        data.put("id", "abc123");
+        data.put("mime", "image/jpeg");
+        data.put("width", 1920);
+        data.put("height", 1080);
+        data.put("data", "QUJD");
+        Messages.ScreenshotData sd = Messages.ScreenshotData.fromJson(data);
+        assertEquals("abc123", sd.id);
+        assertEquals("image/jpeg", sd.mime);
+        assertEquals(1920, sd.width);
+        assertEquals(1080, sd.height);
+        assertEquals("QUJD", sd.data);
+        assertEquals("", sd.error);
+
+        JSONObject fail = new JSONObject();
+        fail.put("command", "screenshot_data");
+        fail.put("error", "抓屏失败");
+        Messages.ScreenshotData sdFail = Messages.ScreenshotData.fromJson(fail);
+        assertEquals("抓屏失败", sdFail.error);
+        assertEquals("image/jpeg", sdFail.mime);
+        assertEquals("", sdFail.data);
+
+        Messages.ScreenshotData sdNull = Messages.ScreenshotData.fromJson(null);
+        assertEquals("", sdNull.error);
+        assertEquals(0, sdNull.width);
     }
 }

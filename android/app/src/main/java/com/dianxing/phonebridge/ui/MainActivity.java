@@ -3,6 +3,8 @@ package com.dianxing.phonebridge.ui;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -17,11 +19,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -29,6 +33,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -46,6 +51,7 @@ import com.dianxing.phonebridge.net.Discovery;
 import com.dianxing.phonebridge.protocol.Messages;
 import com.dianxing.phonebridge.service.BridgeService;
 import com.dianxing.phonebridge.util.ApkFileProvider;
+import com.dianxing.phonebridge.util.GallerySaver;
 import com.dianxing.phonebridge.util.LinkStatusPresenter;
 import com.dianxing.phonebridge.util.Log;
 import com.dianxing.phonebridge.util.Prefs;
@@ -65,7 +71,7 @@ import java.util.Set;
 
 /**
  * PhoneBridge 横屏主界面（墨绿 + lime，参考 PhoneBridge Dashboard 结构，数据全部来自真实引擎）：
- * 右侧竖向导航 + 左侧横向滑动页面（总览 / 监控 / 预览 / 遥控 / 应用 / 设置 / 日志）。
+ * 右侧竖向导航 + 左侧横向滑动页面（总览 / 监控 / 预览 / 快捷键 / 设置 / 日志 / 分流）。
  * 另含两个独立模块：翻页时钟 ClockActivity、横版音乐播放器 PlayerActivity。
  */
 public class MainActivity extends Activity {
@@ -73,7 +79,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 101;
     private static final int REQ_QR = 102;
     private static final int MAX_LOG_LINES = 200;
-    private static final int PAGE_COUNT = 8;
+    private static final int PAGE_COUNT = 7;
     private static final String[] MODE_TEXTS = { "Wi-Fi", "USB", "监听", "蓝牙" };
 
     private Prefs prefs;
@@ -133,23 +139,18 @@ public class MainActivity extends Activity {
     // 预览
     private SurfaceView svPreview;
     private TextView tvPreviewHint, tvChipRes, tvChipFps, tvChipEngine, tvCameraState, tvCameraHint;
-    private TextView btnSwitchCam, btnTorch, btnPreviewScan;
+    private TextView btnSwitchCam, btnTorch;
+    private ProgressBar pbMicLevel, pbSpkLevel;
+    private TextView tvMicDb, tvSpkDb;
     private Switch swVideo, swMic, swSpeaker;
     private TextView tvVideoState, tvMicState, tvSpeakerState;
 
-    // 遥控
-    private TextView tvMediaBadge, tvMediaStatus, tvMediaHint;
-    private TextView btnPrev, btnPlayPause, btnNext, btnMute, btnEnableSpeaker;
-    private TextView tvPcVolumeVal;
-    private SeekBar sbPcVolume;
-    private TextView btnPcLock, btnPcDesktop, btnPcTaskMgr, btnPcSleep, btnPcRestart, btnPcShutdown;
-    // 遥控页 · 自定义快捷槽位
-    private LinearLayout hkSlotRows;
-    private TextView btnAddShortcut, btnResetShortcuts;
-    private final List<String[]> shortcutDefs = new ArrayList<String[]>();
-
-    // 应用
-    private TextView btnAppBrowser, btnAppVscode, btnAppBlender, btnAppTerminal, btnAppExplorer, btnAppSettings;
+    // 快捷键页（原应用页）：快捷键与宏（复用键盘页的修饰键/主键选择器）
+    private LinearLayout macroGrid;
+    private TextView tvMacroCount;
+    private final List<ShortcutMacro> macroSlots = new ArrayList<ShortcutMacro>();
+    private int macroRunToken = 0;
+    private static final String K_MACROS = "hotkey_macros_v1";
 
     // 设置
     private TextView opt480, opt720, opt1080, optFps15, optFps24, optFps30;
@@ -185,8 +186,7 @@ public class MainActivity extends Activity {
     private TextView tvVideoQuota;
     private Switch swAudioPriority;
     private TextView btnApplyPlan;
-    private final LinearLayout[] linkLaneCards = new LinearLayout[3];
-    private final TextView[][] linkLaneRows = new TextView[3][3]; // [卡][状态/速率/元信息]
+    private final TextView[] linkLaneCards = new TextView[3]; // 每链路一行（窄列/宽屏都自适应）
     private TextView tvLaneSummary;
     private final Set<String> enabledLinks = new HashSet<String>();
     private Runnable pendingLinkSwitch;
@@ -206,8 +206,44 @@ public class MainActivity extends Activity {
     private boolean logDirty = true;
     private boolean syncGuard = false;
     private boolean pinSyncGuard = false;
-    private boolean seekPcGuard = false;
     private boolean seekSpkGuard = false;
+
+    // 剪贴板双向同步（手机复制 → 电脑剪贴板；电脑复制 → 手机剪贴板）
+    private ClipboardManager clipboardManager;
+    private String lastSyncedClipboard = "";
+    private boolean clipboardApplyGuard = false;
+    private boolean clipboardListenerRegistered = false;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipboardListener =
+            new ClipboardManager.OnPrimaryClipChangedListener() {
+                @Override
+                public void onPrimaryClipChanged() {
+                    if (clipboardApplyGuard) {
+                        return;
+                    }
+                    if (prefs == null || !prefs.isClipboardSync()) {
+                        return;
+                    }
+                    if (engine == null || !engine.isConnected()) {
+                        return;
+                    }
+                    String text = readClipboardText();
+                    if (text == null || text.length() == 0) {
+                        return;
+                    }
+                    if (text.equals(lastSyncedClipboard)) {
+                        return;
+                    }
+                    lastSyncedClipboard = text;
+                    if (engine.sendClipboard(text)) {
+                        Log.i(TAG, "剪贴板同步: 手机 → 电脑（" + text.length() + " 字符）");
+                    }
+                }
+            };
+
+    // PIN 弹窗单实例：避免反复/叠加弹窗
+    private AlertDialog pinDialog;
+    private EditText pinDialogInput;
+    private Button pinDialogOk;
     private String lastPeerSig = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat clockFmt = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
@@ -225,13 +261,14 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new Prefs(this);
+        clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         setContentView(R.layout.activity_main);
         bindViews();
         setupPager();
         loadPrefsIntoViews();
         setupListeners();
-        loadShortcuts();
-        renderShortcutSlots();
+        loadMacros();
+        renderMacros();
         requestNeededPermissions();
         startBridgeService();
         applyPage(0);
@@ -266,14 +303,13 @@ public class MainActivity extends Activity {
         navViews[0] = findViewById(R.id.navHome);
         navViews[1] = findViewById(R.id.navMonitor);
         navViews[2] = findViewById(R.id.navCamera);
-        navViews[3] = findViewById(R.id.navRemote);
-        navViews[4] = findViewById(R.id.navApps);
-        navViews[5] = findViewById(R.id.navSettings);
-        navViews[6] = findViewById(R.id.navLogs);
-        navViews[7] = findViewById(R.id.navLinks);
-        int[] glyphIds = { R.id.navHomeGlyph, R.id.navMonitorGlyph, R.id.navCameraGlyph, R.id.navRemoteGlyph,
+        navViews[3] = findViewById(R.id.navApps);
+        navViews[4] = findViewById(R.id.navSettings);
+        navViews[5] = findViewById(R.id.navLogs);
+        navViews[6] = findViewById(R.id.navLinks);
+        int[] glyphIds = { R.id.navHomeGlyph, R.id.navMonitorGlyph, R.id.navCameraGlyph,
                 R.id.navAppsGlyph, R.id.navSettingsGlyph, R.id.navLogsGlyph, R.id.navLinksGlyph };
-        int[] labelIds = { R.id.navHomeLabel, R.id.navMonitorLabel, R.id.navCameraLabel, R.id.navRemoteLabel,
+        int[] labelIds = { R.id.navHomeLabel, R.id.navMonitorLabel, R.id.navCameraLabel,
                 R.id.navAppsLabel, R.id.navSettingsLabel, R.id.navLogsLabel, R.id.navLinksLabel };
         for (int i = 0; i < PAGE_COUNT; i++) {
             navGlyphs[i] = (TextView) findViewById(glyphIds[i]);
@@ -369,7 +405,10 @@ public class MainActivity extends Activity {
         tvCameraHint = (TextView) findViewById(R.id.tvCameraHint);
         btnSwitchCam = (TextView) findViewById(R.id.btnSwitchCam);
         btnTorch = (TextView) findViewById(R.id.btnTorch);
-        btnPreviewScan = (TextView) findViewById(R.id.btnPreviewScan);
+        pbMicLevel = (ProgressBar) findViewById(R.id.pbMicLevel);
+        pbSpkLevel = (ProgressBar) findViewById(R.id.pbSpkLevel);
+        tvMicDb = (TextView) findViewById(R.id.tvMicDb);
+        tvSpkDb = (TextView) findViewById(R.id.tvSpkDb);
         swVideo = (Switch) findViewById(R.id.swVideo);
         swMic = (Switch) findViewById(R.id.swMic);
         swSpeaker = (Switch) findViewById(R.id.swSpeaker);
@@ -377,34 +416,9 @@ public class MainActivity extends Activity {
         tvMicState = (TextView) findViewById(R.id.tvMicState);
         tvSpeakerState = (TextView) findViewById(R.id.tvSpeakerState);
 
-        // 遥控
-        tvMediaBadge = (TextView) findViewById(R.id.tvMediaBadge);
-        tvMediaStatus = (TextView) findViewById(R.id.tvMediaStatus);
-        tvMediaHint = (TextView) findViewById(R.id.tvMediaHint);
-        btnPrev = (TextView) findViewById(R.id.btnPrev);
-        btnPlayPause = (TextView) findViewById(R.id.btnPlayPause);
-        btnNext = (TextView) findViewById(R.id.btnNext);
-        btnMute = (TextView) findViewById(R.id.btnMute);
-        btnEnableSpeaker = (TextView) findViewById(R.id.btnEnableSpeaker);
-        tvPcVolumeVal = (TextView) findViewById(R.id.tvPcVolumeVal);
-        sbPcVolume = (SeekBar) findViewById(R.id.sbPcVolume);
-        btnPcLock = (TextView) findViewById(R.id.btnPcLock);
-        btnPcDesktop = (TextView) findViewById(R.id.btnPcDesktop);
-        btnPcTaskMgr = (TextView) findViewById(R.id.btnPcTaskMgr);
-        btnPcSleep = (TextView) findViewById(R.id.btnPcSleep);
-        btnPcRestart = (TextView) findViewById(R.id.btnPcRestart);
-        btnPcShutdown = (TextView) findViewById(R.id.btnPcShutdown);
-        hkSlotRows = (LinearLayout) findViewById(R.id.hkSlotRows);
-        btnAddShortcut = (TextView) findViewById(R.id.btnAddShortcut);
-        btnResetShortcuts = (TextView) findViewById(R.id.btnResetShortcuts);
-
-        // 应用
-        btnAppBrowser = (TextView) findViewById(R.id.btnAppBrowser);
-        btnAppVscode = (TextView) findViewById(R.id.btnAppVscode);
-        btnAppBlender = (TextView) findViewById(R.id.btnAppBlender);
-        btnAppTerminal = (TextView) findViewById(R.id.btnAppTerminal);
-        btnAppExplorer = (TextView) findViewById(R.id.btnAppExplorer);
-        btnAppSettings = (TextView) findViewById(R.id.btnAppSettings);
+        // 快捷键
+        macroGrid = (LinearLayout) findViewById(R.id.macroGrid);
+        tvMacroCount = (TextView) findViewById(R.id.tvMacroCount);
 
         // 设置
         opt480 = (TextView) findViewById(R.id.opt480);
@@ -700,7 +714,7 @@ public class MainActivity extends Activity {
                 state = "启动中…";
                 color = R.color.pb_lime;
             } else if (channelSelected[i]) {
-                state = connected ? "已选 · 待激活" : "已选 · 未连接";
+                state = connected ? "待激活" : "待连接";
                 color = R.color.pb_lime;
             } else {
                 state = "未选";
@@ -869,7 +883,6 @@ public class MainActivity extends Activity {
                 showAboutDialog();
             }
         });
-        disallowPagerIntercept(sbPcVolume);
         disallowPagerIntercept(sbSpeakerVolume);
 
         // 常驻三路链路卡片：单选互斥，点哪条就只连哪条（点击即生效）
@@ -935,15 +948,6 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        // 预览页相机画面下方常驻「扫码连接电脑」：已连接时也可见，扫码后走同一套 REQ_QR 处理逻辑
-        if (btnPreviewScan != null) {
-            btnPreviewScan.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    btnScan.performClick();
-                }
-            });
-        }
-
         tileClock.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -956,6 +960,20 @@ public class MainActivity extends Activity {
                 openPlayer();
             }
         });
+        // 总览 · 桌面小工具里的电脑快捷操作
+        findViewById(R.id.btnHomeShot).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { runQuickAction("pc", "screenshot", "截图"); }
+        });
+        findViewById(R.id.btnHomeDesktop).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { runQuickAction("pc", "show_desktop", "显示桌面"); }
+        });
+        findViewById(R.id.btnHomeTaskMgr).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { runQuickAction("pc", "task_manager", "任务管理器"); }
+        });
+        findViewById(R.id.btnHomeMute).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { runQuickAction("media", "mute", "静音切换"); }
+        });
+
         // 相机预览 Surface
         svPreview.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
@@ -1022,149 +1040,6 @@ public class MainActivity extends Activity {
                 if (!syncGuard && engine != null) {
                     engine.setSpeakerEnabled(isChecked);
                 }
-            }
-        });
-
-        // 反控：媒体键
-        btnPrev.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendMediaKey("prev");
-            }
-        });
-        btnPlayPause.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendMediaKey("play_pause");
-            }
-        });
-        btnNext.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendMediaKey("next");
-            }
-        });
-        btnMute.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendMediaKey("mute");
-            }
-        });
-        btnEnableSpeaker.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (engine != null) {
-                    engine.setSpeakerEnabled(true);
-                }
-            }
-        });
-        sbPcVolume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser && !seekPcGuard) {
-                    tvPcVolumeVal.setText(progress + "%");
-                }
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                if (engine != null) {
-                    engine.setPcVolume(seekBar.getProgress() / 100f);
-                }
-            }
-        });
-        btnPcLock.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("锁定电脑", "将立即锁定 Windows 会话，确定继续？", "lock");
-            }
-        });
-        btnPcDesktop.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendPcAction("show_desktop");
-            }
-        });
-        btnPcTaskMgr.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendPcAction("task_manager");
-            }
-        });
-        btnPcSleep.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("电脑睡眠", "将让电脑进入睡眠状态，确定继续？", "sleep");
-            }
-        });
-        btnPcRestart.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("重启电脑", "电脑将立即重启，未保存的工作会丢失。确定继续？", "restart");
-            }
-        });
-        btnPcShutdown.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmAction("关闭电脑", "电脑将立即关机，未保存的工作会丢失。确定继续？", "shutdown");
-            }
-        });
-        btnAddShortcut.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showAddShortcutDialog(-1);
-            }
-        });
-        btnResetShortcuts.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                shortcutDefs.clear();
-                shortcutDefs.addAll(defaultShortcuts());
-                saveShortcuts();
-                renderShortcutSlots();
-                toast("快捷槽位已恢复默认");
-            }
-        });
-
-        // 应用启动器
-        btnAppBrowser.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchApp("browser", "浏览器");
-            }
-        });
-        btnAppVscode.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchApp("vscode", "VS Code");
-            }
-        });
-        btnAppBlender.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchApp("blender", "Blender");
-            }
-        });
-        btnAppTerminal.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchApp("terminal", "终端");
-            }
-        });
-        btnAppExplorer.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchApp("explorer", "文件管理");
-            }
-        });
-        btnAppSettings.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchApp("settings", "系统设置");
             }
         });
 
@@ -1287,6 +1162,15 @@ public class MainActivity extends Activity {
                 resetDefaults();
             }
         });
+        View btnAboutSettings = findViewById(R.id.btnAboutSettings);
+        if (btnAboutSettings != null) {
+            btnAboutSettings.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showAboutDialog();
+                }
+            });
+        }
 
         // PIN 双向同步
         TextWatcher pinWatcher = new TextWatcher() {
@@ -1377,11 +1261,27 @@ public class MainActivity extends Activity {
         }
         handler.removeCallbacks(ticker);
         handler.post(ticker);
+        if (clipboardManager != null && !clipboardListenerRegistered) {
+            try {
+                clipboardManager.addPrimaryClipChangedListener(clipboardListener);
+                clipboardListenerRegistered = true;
+            } catch (Throwable ignore) {
+                // ignore
+            }
+        }
     }
 
     @Override
     protected void onStop() {
         handler.removeCallbacks(ticker);
+        if (clipboardManager != null && clipboardListenerRegistered) {
+            try {
+                clipboardManager.removePrimaryClipChangedListener(clipboardListener);
+            } catch (Throwable ignore) {
+                // ignore
+            }
+            clipboardListenerRegistered = false;
+        }
         if (bound) {
             if (engine != null) {
                 engine.setListener(null);
@@ -1451,7 +1351,13 @@ public class MainActivity extends Activity {
             // 链路回调来自后台线程（如附加 Wi-Fi 链路的 onStateChanged）→ 必须切回 UI 线程，
             // 否则 refreshUi 里的控件操作会抛 “Animators may only be run on Looper threads”。
             runOnUiThread(new Runnable() {
-                @Override public void run() { refreshUi(); }
+                @Override public void run() {
+                    // 已连上电脑：关闭仍停留的 PIN 弹窗
+                    if (engine != null && engine.isConnected() && pinDialog != null && pinDialog.isShowing()) {
+                        try { pinDialog.dismiss(); } catch (Throwable ignore) { }
+                    }
+                    refreshUi();
+                }
             });
         }
 
@@ -1476,6 +1382,20 @@ public class MainActivity extends Activity {
                     refreshUi();
                     showPinDialog(code, message);
                 }
+            });
+        }
+
+        @Override
+        public void onClipboardReceived(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { applyClipboardFromPc(text); }
+            });
+        }
+
+        @Override
+        public void onPcScreenshot(final String id, final String mime, final byte[] data, final String error) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { handlePcScreenshot(data, error); }
             });
         }
     };
@@ -1518,7 +1438,7 @@ public class MainActivity extends Activity {
                 g.setColor(on ? 0xFFC9F36A : 0xFF3A4A43);
             }
         }
-        if (index == 6) {
+        if (index == 5) {
             logDirty = true;
             flushLogs();
         }
@@ -1584,7 +1504,6 @@ public class MainActivity extends Activity {
         refreshHome(e, connected, mode(e), pcFresh, pc, msFresh, ms, speakerOn);
         refreshMonitor(e, connected, pcFresh, pc, msFresh, ms);
         refreshCameraPage(e, connected);
-        refreshRemote(e, connected, msFresh, ms, speakerOn);
         refreshSettings();
         refreshModuleTiles(connected, msFresh, ms, speakerOn);
         refreshLinks(e, connected, pcFresh, pc, msFresh, ms);
@@ -1696,7 +1615,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.26、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.27、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -1833,72 +1752,15 @@ public class MainActivity extends Activity {
                 ? (e.isVideoOn() ? "已连接 · 正在传输" : "已连接 · 摄像头未开启")
                 : "未连接");
         tvCameraState.setTextColor(Color.parseColor(connected && e.isVideoOn() ? "#7EE0A0" : "#98A69A"));
-    }
 
-    private void refreshRemote(BridgeEngine e, boolean connected, boolean msFresh, Messages.MediaState ms,
-                               boolean speakerOn) {
-        tvRemoteSummaryCompat(connected, e);
-        stylePill(tvMediaBadge, connected ? "已连接" : "未连接", connected ? R.drawable.bg_pill_ok : R.drawable.bg_pill_idle,
-                connected ? Color.parseColor("#7EE0A0") : Color.parseColor("#98A69A"));
-        boolean playing = connected && speakerOn && msFresh && ms.playing;
-        if (!connected) {
-            tvMediaStatus.setText("未连接电脑");
-            tvMediaStatus.setTextColor(Color.parseColor("#98A69A"));
-            tvMediaHint.setText("连接电脑后可反控媒体播放与系统音量");
-        } else if (!speakerOn) {
-            tvMediaStatus.setText("电脑未在播放");
-            tvMediaStatus.setTextColor(Color.parseColor("#98A69A"));
-            tvMediaHint.setText("需开启「扬声器」（电脑声音回传）才能获取电脑播放状态与电平");
-        } else if (playing) {
-            String title = ms.hasSession && ms.title != null && ms.title.length() > 0
-                    ? ms.title + (ms.artist != null && ms.artist.length() > 0 ? " — " + ms.artist : "")
-                    : "● 电脑正在播放";
-            tvMediaStatus.setText(title);
-            tvMediaStatus.setTextColor(Color.parseColor("#C9F36A"));
-            tvMediaHint.setText("实时电平 " + String.format(Locale.US, "%d%%", Math.round(Math.min(1.0, ms.level * 4.0) * 100))
-                    + " · 可在「音乐播放器」模块中拖动进度");
-        } else {
-            tvMediaStatus.setText("电脑未在播放");
-            tvMediaStatus.setTextColor(Color.parseColor("#98A69A"));
-            tvMediaHint.setText("在电脑上播放音乐后此处会显示实时状态，可直接反控");
-        }
-        btnEnableSpeaker.setVisibility(connected && !speakerOn ? View.VISIBLE : View.GONE);
-        float actAlpha = connected ? 1f : 0.45f;
-        btnPrev.setAlpha(actAlpha);
-        btnPlayPause.setAlpha(actAlpha);
-        btnNext.setAlpha(actAlpha);
-        btnMute.setAlpha(actAlpha);
-        btnPcLock.setAlpha(actAlpha);
-        btnPcDesktop.setAlpha(actAlpha);
-        btnPcTaskMgr.setAlpha(actAlpha);
-        btnPcSleep.setAlpha(actAlpha);
-        btnPcRestart.setAlpha(actAlpha);
-        btnPcShutdown.setAlpha(actAlpha);
-        if (hkSlotRows != null) hkSlotRows.setAlpha(actAlpha);
-        sbPcVolume.setEnabled(connected);
-
-        if (msFresh) {
-            int pct = (int) Math.round(ms.volume * 100.0);
-            if (!seekPcGuard) {
-                seekPcGuard = true;
-                sbPcVolume.setProgress(pct);
-                seekPcGuard = false;
-            }
-            tvPcVolumeVal.setText(pct + "%");
-        } else {
-            tvPcVolumeVal.setText("—%");
-        }
-
-    }
-
-    private void tvRemoteSummaryCompat(boolean connected, BridgeEngine e) {
-        float actAlpha = connected ? 1f : 0.45f;
-        btnAppBrowser.setAlpha(actAlpha);
-        btnAppVscode.setAlpha(actAlpha);
-        btnAppBlender.setAlpha(actAlpha);
-        btnAppTerminal.setAlpha(actAlpha);
-        btnAppExplorer.setAlpha(actAlpha);
-        btnAppSettings.setAlpha(actAlpha);
+        // 预览页底部音频电平表：麦克风=电脑端收到的手机麦克风 RMS；扬声器=电脑回环输出 RMS（都是 dBFS）
+        Messages.MediaState mstate = e != null ? e.getMediaState() : null;
+        boolean meterFresh = mstate != null && mstate.valid
+                && (SystemClock.elapsedRealtime() - mstate.updatedAtMs) <= 2500;
+        updateAudioMeter(pbMicLevel, tvMicDb, connected && e != null && e.isMicOn() && meterFresh,
+                meterFresh ? mstate.micLevel : 0);
+        updateAudioMeter(pbSpkLevel, tvSpkDb, connected && e != null && e.isSpeakerOn() && meterFresh,
+                meterFresh ? mstate.level : 0);
     }
 
     private void refreshSettings() {
@@ -1973,35 +1835,19 @@ public class MainActivity extends Activity {
         for (int c = 0; c < 3; c++) {
             String link = ChannelScheduler.ALL_LINKS[c];
             if (linkLaneCards[c] == null) {
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setBackgroundResource(R.drawable.bg_tile);
-                card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding((int) (10 * density), (int) (8 * density), (int) (10 * density), (int) (8 * density));
+                TextView row = new TextView(this);
+                row.setTextSize(9.5f);
+                row.setSingleLine(true);
+                row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackgroundResource(R.drawable.bg_tile);
+                row.setPadding((int) (8 * density), (int) (5 * density), (int) (8 * density), (int) (5 * density));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                if (c > 0) lp.leftMargin = (int) (6 * density);
-                card.setLayoutParams(lp);
-                TextView row0 = new TextView(this);
-                row0.setTextSize(10f);
-                row0.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD));
-                row0.setGravity(Gravity.CENTER_HORIZONTAL);
-                TextView row1 = new TextView(this);
-                row1.setTextSize(11f);
-                row1.setGravity(Gravity.CENTER_HORIZONTAL);
-                row1.setPadding(0, (int) (4 * density), 0, 0);
-                TextView row2 = new TextView(this);
-                row2.setTextSize(9f);
-                row2.setGravity(Gravity.CENTER_HORIZONTAL);
-                row2.setPadding(0, (int) (2 * density), 0, 0);
-                card.addView(row0);
-                card.addView(row1);
-                card.addView(row2);
-                linkLaneContainer.addView(card);
-                linkLaneCards[c] = card;
-                linkLaneRows[c][0] = row0;
-                linkLaneRows[c][1] = row1;
-                linkLaneRows[c][2] = row2;
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (c > 0) lp.topMargin = (int) (4 * density);
+                row.setLayoutParams(lp);
+                linkLaneContainer.addView(row);
+                linkLaneCards[c] = row;
             }
 
             ChannelScheduler.LinkSnapshot ls = findSnap(local, link);
@@ -2029,13 +1875,6 @@ public class MainActivity extends Activity {
                     enabled, e.getState(), connState, schedulerActive,
                     tx, rtt, drop, otherLinkActive);
 
-            TextView row0 = linkLaneRows[c][0];
-            TextView row1 = linkLaneRows[c][1];
-            TextView row2 = linkLaneRows[c][2];
-            row0.setText(laneNames[c] + "   " + m.dotText + " " + m.statusText);
-            row1.setText(m.rateLabel + " " + m.rateText);
-            row2.setText(m.metaText);
-
             int toneColor;
             int bgRes;
             switch (m.tone) {
@@ -2048,10 +1887,13 @@ public class MainActivity extends Activity {
                 default:
                     toneColor = 0xFF98A69A; bgRes = R.drawable.bg_tile; break;
             }
-            row0.setTextColor(toneColor);
-            row1.setTextColor(m.tone == LinkStatusPresenter.TONE_ONLINE ? 0xFFEDF3E9 : toneColor);
-            row2.setTextColor(0xFF98A69A);
-            linkLaneCards[c].setBackgroundResource(bgRes);
+            TextView row = linkLaneCards[c];
+            String line = laneNames[c] + "  " + m.dotText + " " + m.statusText
+                    + "   " + m.rateLabel + " " + m.rateText
+                    + "   " + m.metaText;
+            if (!Texts.eq(row.getText(), line)) row.setText(line);
+            row.setTextColor(m.tone == LinkStatusPresenter.TONE_ONLINE ? 0xFFEDF3E9 : toneColor);
+            row.setBackgroundResource(bgRes);
         }
         tvLaneSummary.setText("在线 " + online + " · 已启用 " + enabledLinks.size());
         tvLinksHint.setText("在线 " + online + "/3 · " + (sched.isAudioPriority() ? "音频优先" : "均衡模式"));
@@ -2084,7 +1926,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.26";
+            return "1.2.27";
         }
     }
 
@@ -3118,166 +2960,457 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------------
-    // 遥控页 · 自定义快捷槽位（可添加 / 更换 / 长按删除，SharedPreferences 持久化）
-    // ---------------------------------------------------------------------
+    // ------------------------------------------------------------------
+    // 快捷键 · 宏（原「应用」页：快捷键与宏；复用触控板/键盘页的组合键选择器）
+    // ------------------------------------------------------------------
 
-    private static final String K_SHORTCUTS = "shortcuts_v1";
-    private static final int MAX_SHORTCUTS = 12;
-    private static final String[][] SHORTCUT_ACTIONS = {
-            { "截图", "screenshot", "" },
-            { "显示桌面", "show_desktop", "" },
-            { "任务管理器", "task_manager", "" },
-            { "锁定电脑", "lock", "" },
-            { "文件管理", "explorer", "" },
-            { "系统设置", "settings", "" },
-            { "切换窗口", "alt_tab", "" },
-            { "运行窗口", "run", "" },
-            { "静音切换", "media_mute", "" },
-            { "播放 / 暂停", "media_play_pause", "" },
-            { "上一曲", "media_prev", "" },
-            { "下一曲", "media_next", "" },
-            { "打开浏览器", "launch", "browser" },
-            { "打开 VS Code", "launch", "vscode" },
-            { "打开 Blender", "launch", "blender" },
-            { "打开终端", "launch", "terminal" },
-            { "打开文件管理器", "launch", "explorer" },
-            { "打开 Windows 设置", "launch", "settings" },
+    private static final String[][] PC_STEP_ACTIONS = {
+            { "截图", "screenshot" },
+            { "显示桌面", "show_desktop" },
+            { "任务管理器", "task_manager" },
+            { "文件资源管理器", "explorer" },
+            { "系统设置", "settings" },
+            { "切换窗口", "alt_tab" },
+            { "运行窗口", "run" },
+    };
+    private static final String[][] MEDIA_STEP_ACTIONS = {
+            { "静音切换", "mute" },
+            { "播放 / 暂停", "play_pause" },
+            { "上一曲", "prev" },
+            { "下一曲", "next" },
+    };
+    private static final String[][] APP_STEP_ACTIONS = {
+            { "浏览器", "browser" },
+            { "VS Code", "vscode" },
+            { "Blender", "blender" },
+            { "终端", "terminal" },
+            { "文件资源管理器", "explorer" },
+            { "Windows 设置", "settings" },
     };
 
-    private List<String[]> defaultShortcuts() {
-        List<String[]> out = new ArrayList<String[]>();
-        out.add(new String[] { "截图", "screenshot", "" });
-        out.add(new String[] { "切换窗口", "alt_tab", "" });
-        out.add(new String[] { "运行窗口", "run", "" });
-        out.add(new String[] { "静音切换", "media_mute", "" });
-        return out;
-    }
-
-    private void loadShortcuts() {
-        shortcutDefs.clear();
-        String raw = prefs.getString(K_SHORTCUTS, "");
-        if (raw.length() > 0) {
-            try {
-                org.json.JSONArray arr = new org.json.JSONArray(raw);
-                for (int i = 0; i < arr.length() && shortcutDefs.size() < MAX_SHORTCUTS; i++) {
-                    JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    String label = o.optString("label", "");
-                    String action = o.optString("action", "");
-                    if (label.length() == 0 || action.length() == 0) continue;
-                    shortcutDefs.add(new String[] { label, action, o.optString("target", "") });
-                }
-            } catch (Exception ignore) {
-                shortcutDefs.clear();
-            }
+    private void loadMacros() {
+        String raw = prefs.getString(K_MACROS, "");
+        List<ShortcutMacro> loaded = (raw != null && raw.trim().length() > 0)
+                ? ShortcutMacro.deserialize(raw) : new ArrayList<ShortcutMacro>();
+        boolean fromLegacy = false;
+        if (loaded.isEmpty()) {
+            String legacy = prefs.getString("shortcuts_v1", "");
+            loaded = ShortcutMacro.fromLegacy(legacy);
+            fromLegacy = !loaded.isEmpty();
         }
-        if (raw.length() == 0) shortcutDefs.addAll(defaultShortcuts());
+        if (loaded.isEmpty()) loaded = ShortcutMacro.defaults();
+        macroSlots.clear();
+        macroSlots.addAll(loaded);
+        if (fromLegacy || raw == null || raw.trim().length() == 0) saveMacros();
     }
 
-    private void saveShortcuts() {
-        org.json.JSONArray arr = new org.json.JSONArray();
-        for (String[] s : shortcutDefs) {
-            try {
-                JSONObject o = new JSONObject();
-                o.put("label", s[0]);
-                o.put("action", s[1]);
-                o.put("target", s[2] == null ? "" : s[2]);
-                arr.put(o);
-            } catch (Exception ignore) {
-                // ignore
-            }
+    private void saveMacros() {
+        prefs.setString(K_MACROS, ShortcutMacro.serialize(macroSlots));
+    }
+
+    private void renderMacros() {
+        if (macroGrid == null) return;
+        macroGrid.removeAllViews();
+        if (tvMacroCount != null) {
+            tvMacroCount.setText(macroSlots.size() + " / " + ShortcutMacro.MAX_SLOTS + " 个槽位");
         }
-        prefs.setString(K_SHORTCUTS, arr.toString());
-    }
-
-    private void renderShortcutSlots() {
-        if (hkSlotRows == null) return;
-        hkSlotRows.removeAllViews();
         float d = getResources().getDisplayMetrics().density;
-        // 固定高度、单行横向滑动的车机式快捷槽位：加槽位不会把页面撑出屏幕
-        for (int i = 0; i < shortcutDefs.size(); i++) {
-            final int idx = i;
-            TextView slot = new TextView(this);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (72 * d), (int) (40 * d));
-            if (i > 0) lp.leftMargin = (int) (6 * d);
-            slot.setLayoutParams(lp);
-            slot.setBackgroundResource(R.drawable.bg_tile);
-            slot.setGravity(Gravity.CENTER);
-            slot.setPadding((int) (4 * d), 0, (int) (4 * d), 0);
-            slot.setTextSize(10f);
-            slot.setTextColor(Color.parseColor("#EDF3E9"));
-            slot.setClickable(true);
-            slot.setFocusable(true);
-            slot.setSingleLine(true);
-            slot.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            slot.setText(shortcutDefs.get(i)[0]);
-            slot.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    executeShortcut(idx);
+        // 列数随屏幕宽度自适应：宽屏横屏（≥760dp，如 20:9 机型）4 列，常见 16:9 横屏（约 640dp）3 列
+        int widthDp = getResources().getConfiguration().screenWidthDp;
+        final int cols = widthDp >= 760 ? 4 : 3;
+        boolean hasAdd = macroSlots.size() < ShortcutMacro.MAX_SLOTS;
+        int total = macroSlots.size() + (hasAdd ? 1 : 0);
+        int rows = (total + cols - 1) / cols;
+        int index = 0;
+        for (int r = 0; r < rows; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (r > 0) rowLp.topMargin = (int) (4 * d);
+            row.setLayoutParams(rowLp);
+            for (int c = 0; c < cols; c++) {
+                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (c > 0) cellLp.leftMargin = (int) (5 * d);
+                View cell;
+                if (index < macroSlots.size()) {
+                    cell = buildMacroCard(index);
+                } else if (hasAdd && index == macroSlots.size()) {
+                    cell = buildAddMacroCard();
+                } else {
+                    cell = new View(this);
+                    cell.setVisibility(View.INVISIBLE);
                 }
-            });
-            slot.setOnLongClickListener(new View.OnLongClickListener() {
-                @Override
-                public boolean onLongClick(View v) {
-                    showShortcutEditDialog(idx);
-                    return true;
-                }
-            });
-            hkSlotRows.addView(slot);
-        }
-    }
-    private void executeShortcut(int idx) {
-        if (idx < 0 || idx >= shortcutDefs.size()) return;
-        String[] s = shortcutDefs.get(idx);
-        String action = s[1];
-        if (action.startsWith("media_")) {
-            sendMediaKey(action.substring("media_".length()));
-        } else if ("launch".equals(action)) {
-            launchApp(s[2] == null ? "" : s[2], s[0]);
-        } else {
-            sendPcAction(action);
+                cell.setLayoutParams(cellLp);
+                row.addView(cell);
+                index++;
+            }
+            macroGrid.addView(row);
         }
     }
 
-    private void showShortcutEditDialog(final int idx) {
-        if (idx < 0 || idx >= shortcutDefs.size()) return;
-        new AlertDialog.Builder(this)
-                .setTitle("快捷槽位：" + shortcutDefs.get(idx)[0])
-                .setItems(new String[] { "更换动作 / 应用", "删除这个槽位" }, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (which == 0) {
-                            showAddShortcutDialog(idx);
-                        } else {
-                            shortcutDefs.remove(idx);
-                            saveShortcuts();
-                            renderShortcutSlots();
+    private View buildMacroCard(final int idx) {
+        final ShortcutMacro m = macroSlots.get(idx);
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.bg_tile);
+        card.setPadding((int) (9 * d), (int) (7 * d), (int) (9 * d), (int) (7 * d));
+        card.setMinimumHeight((int) (48 * d));
+        card.setClickable(true);
+        card.setFocusable(true);
+        TextView name = new TextView(this);
+        name.setText(m.name != null && m.name.trim().length() > 0 ? m.name : m.summary());
+        name.setTextSize(12f);
+        name.setTextColor(getResources().getColor(R.color.pb_text));
+        name.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD));
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(name);
+        TextView sum = new TextView(this);
+        sum.setText(m.summary());
+        sum.setTextSize(9f);
+        sum.setTextColor(getResources().getColor(R.color.pb_lime));
+        sum.setSingleLine(true);
+        sum.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = (int) (2 * d);
+        card.addView(sum, slp);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { runMacro(idx); }
+        });
+        card.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) { showMacroEditor(idx); return true; }
+        });
+        return card;
+    }
+
+    private View buildAddMacroCard() {
+        float d = getResources().getDisplayMetrics().density;
+        TextView add = new TextView(this);
+        add.setText("＋ 添加快捷键");
+        add.setTextSize(11f);
+        add.setTextColor(getResources().getColor(R.color.pb_lime));
+        add.setGravity(Gravity.CENTER);
+        add.setBackgroundResource(R.drawable.bg_tile);
+        add.setClickable(true);
+        add.setFocusable(true);
+        add.setMinHeight((int) (48 * d));
+        add.setPadding((int) (6 * d), (int) (7 * d), (int) (6 * d), (int) (7 * d));
+        add.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showMacroEditor(-1); }
+        });
+        return add;
+    }
+
+    private void runMacro(int idx) {
+        if (idx < 0 || idx >= macroSlots.size()) return;
+        if (engine == null || !engine.isConnected()) {
+            toast("未连接电脑");
+            return;
+        }
+        final ShortcutMacro m = macroSlots.get(idx);
+        final int token = ++macroRunToken;
+        int delay = 0;
+        for (int i = 0; i < m.steps.size(); i++) {
+            final ShortcutMacro.Step step = m.steps.get(i);
+            if (i == 0) {
+                executeMacroStep(engine, step);
+            } else {
+                handler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (token == macroRunToken && engine != null && engine.isConnected()) {
+                            executeMacroStep(engine, step);
                         }
+                    }
+                }, delay);
+            }
+            delay += ShortcutMacro.clampInterval(m.intervalMs);
+        }
+        if (m.steps.size() > 1) toast("执行宏：" + m.name + "（" + m.steps.size() + " 步）");
+    }
+
+    private void executeMacroStep(BridgeEngine e, ShortcutMacro.Step step) {
+        if (e == null || step == null) return;
+        if (ShortcutMacro.TYPE_KEY.equals(step.type)) {
+            e.sendKeyboardTap(step.vk, step.mods);
+        } else if (ShortcutMacro.TYPE_TEXT.equals(step.type)) {
+            e.sendKeyboardText(step.value == null ? "" : step.value);
+        } else if (ShortcutMacro.TYPE_PC.equals(step.type)) {
+            e.sendPcAction(step.value == null ? "" : step.value);
+        } else if (ShortcutMacro.TYPE_APP.equals(step.type)) {
+            e.sendLaunchApp(step.value == null ? "" : step.value);
+        } else if (ShortcutMacro.TYPE_MEDIA.equals(step.type)) {
+            e.sendMediaKey(step.value == null ? "" : step.value);
+        }
+    }
+
+    /** 总览桌面小工具里的电脑快捷操作（截图 / 显示桌面 / 任务管理器 / 静音）。 */
+    private void runQuickAction(String kind, String value, String label) {
+        if (engine == null || !engine.isConnected()) {
+            toast("未连接电脑");
+            return;
+        }
+        if ("screenshot".equals(value)) {
+            boolean ok = engine.requestPcScreenshot();
+            toast(ok ? "正在截取电脑屏幕，完成后自动保存到手机相册" : "发送失败");
+            return;
+        }
+        boolean ok = "media".equals(kind) ? engine.sendMediaKey(value) : engine.sendPcAction(value);
+        toast(ok ? ("已发送：" + label) : "发送失败");
+    }
+
+    /** 预览页的麦克风/扬声器分贝表：RMS(0..1) → dBFS（显示 -60..0 dB），进度条同区间映射到 0..1000。 */
+    private void updateAudioMeter(ProgressBar bar, TextView tv, boolean active, double rms) {
+        if (bar == null || tv == null) return;
+        if (!active) {
+            bar.setProgress(0);
+            tv.setText("-- dB");
+            tv.setTextColor(Color.parseColor("#98A69A"));
+            return;
+        }
+        double r = Math.max(0.0, Math.min(1.0, rms));
+        double db = 20.0 * Math.log10(Math.max(r, 0.000001));
+        db = Math.max(-60.0, Math.min(0.0, db));
+        tv.setText(String.format(Locale.US, "%.1f dB", db));
+        tv.setTextColor(Color.parseColor("#C9F36A"));
+        bar.setProgress((int) Math.round((db + 60.0) / 60.0 * 1000.0));
+    }
+
+    // ---------------- 快捷键 / 宏 编辑器 ----------------
+
+    private void showMacroEditor(final int editIndex) {
+        final boolean isNew = editIndex < 0;
+        if (isNew && macroSlots.size() >= ShortcutMacro.MAX_SLOTS) {
+            toast("最多 " + ShortcutMacro.MAX_SLOTS + " 个快捷键槽位，可长按删除旧槽位");
+            return;
+        }
+        final ShortcutMacro original = isNew ? null : macroSlots.get(editIndex);
+        final List<ShortcutMacro.Step> work = new ArrayList<ShortcutMacro.Step>();
+        if (original != null) work.addAll(original.steps);
+        final View root = LayoutInflater.from(this).inflate(R.layout.dialog_macro_editor, null);
+        final TextView title = (TextView) root.findViewById(R.id.tvMacroEditorTitle);
+        final EditText etName = (EditText) root.findViewById(R.id.etMacroName);
+        final EditText etInterval = (EditText) root.findViewById(R.id.etMacroInterval);
+        final LinearLayout stepsBox = (LinearLayout) root.findViewById(R.id.macroStepsBox);
+        final TextView btnAddStep = (TextView) root.findViewById(R.id.btnMacroAddStep);
+        final TextView btnDelete = (TextView) root.findViewById(R.id.btnMacroDelete);
+        title.setText(isNew ? "添加快捷键 / 宏" : "编辑快捷键 / 宏");
+        if (original != null) {
+            etName.setText(original.name);
+            etInterval.setText(String.valueOf(original.intervalMs));
+        } else {
+            etInterval.setText(String.valueOf(ShortcutMacro.DEFAULT_INTERVAL_MS));
+        }
+        final AlertDialog dialog = new AlertDialog.Builder(this).setView(root).create();
+        final Runnable[] renderStepsHolder = new Runnable[1];
+        final Runnable renderSteps = new Runnable() {
+            @Override public void run() {
+                stepsBox.removeAllViews();
+                if (work.isEmpty()) {
+                    TextView empty = new TextView(MainActivity.this);
+                    empty.setText("还没有步骤，点下方「＋ 添加步骤」");
+                    empty.setTextColor(Color.parseColor("#98A69A"));
+                    empty.setTextSize(10f);
+                    empty.setGravity(Gravity.CENTER);
+                    stepsBox.addView(empty);
+                } else {
+                    float d = getResources().getDisplayMetrics().density;
+                    for (int i = 0; i < work.size(); i++) {
+                        final int idx = i;
+                        final ShortcutMacro.Step st = work.get(i);
+                        LinearLayout row = new LinearLayout(MainActivity.this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        TextView label = new TextView(MainActivity.this);
+                        label.setText((i + 1) + ". " + st.summary());
+                        label.setTextSize(11f);
+                        label.setTextColor(getResources().getColor(R.color.pb_text));
+                        label.setSingleLine(true);
+                        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        label.setBackgroundResource(R.drawable.bg_tile);
+                        label.setPadding((int) (8 * d), (int) (5 * d), (int) (8 * d), (int) (5 * d));
+                        label.setClickable(true);
+                        label.setOnClickListener(new View.OnClickListener() {
+                            @Override public void onClick(View v) { editMacroStep(idx, work, renderStepsHolder[0]); }
+                        });
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                        row.addView(label, lp);
+                        TextView del = new TextView(MainActivity.this);
+                        del.setText("×");
+                        del.setTextSize(14f);
+                        del.setTextColor(getResources().getColor(R.color.pb_err));
+                        del.setGravity(Gravity.CENTER);
+                        del.setPadding((int) (10 * d), 0, (int) (4 * d), 0);
+                        del.setClickable(true);
+                        del.setOnClickListener(new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                if (idx >= 0 && idx < work.size()) work.remove(idx);
+                                renderStepsHolder[0].run();
+                            }
+                        });
+                        row.addView(del);
+                        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                        if (i > 0) rlp.topMargin = (int) (3 * d);
+                        stepsBox.addView(row, rlp);
+                    }
+                }
+                btnAddStep.setText(work.isEmpty() ? "＋ 添加步骤"
+                        : "＋ 添加步骤（" + work.size() + " / " + ShortcutMacro.MAX_STEPS + "）");
+            }
+        };
+        renderStepsHolder[0] = renderSteps;
+        btnAddStep.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showMacroStepTypePicker(-1, work, renderSteps); }
+        });
+        btnDelete.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!isNew && editIndex >= 0 && editIndex < macroSlots.size()) {
+                    macroSlots.remove(editIndex);
+                    saveMacros();
+                    renderMacros();
+                    toast("已删除槽位");
+                }
+                dialog.dismiss();
+            }
+        });
+        root.findViewById(R.id.btnMacroCancel).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dialog.dismiss(); }
+        });
+        root.findViewById(R.id.btnMacroSave).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (work.isEmpty()) { toast("请至少添加一个步骤"); return; }
+                int interval = ShortcutMacro.DEFAULT_INTERVAL_MS;
+                try { interval = Integer.parseInt(etInterval.getText().toString().trim()); } catch (Exception ignore) { }
+                interval = ShortcutMacro.clampInterval(interval);
+                ShortcutMacro m;
+                if (isNew) {
+                    if (macroSlots.size() >= ShortcutMacro.MAX_SLOTS) { toast("槽位已满"); return; }
+                    m = new ShortcutMacro("");
+                    m.steps.addAll(work);
+                    m.intervalMs = interval;
+                    String name = etName.getText().toString().trim();
+                    m.name = name.length() > 0 ? name : m.summary();
+                    macroSlots.add(m);
+                } else {
+                    m = macroSlots.get(editIndex);
+                    m.steps.clear();
+                    m.steps.addAll(work);
+                    m.intervalMs = interval;
+                    String name = etName.getText().toString().trim();
+                    m.name = name.length() > 0 ? name : m.summary();
+                }
+                saveMacros();
+                renderMacros();
+                toast("已保存：" + m.name);
+                dialog.dismiss();
+            }
+        });
+        if (isNew) btnDelete.setVisibility(View.GONE);
+        renderSteps.run();
+        dialog.show();
+    }
+
+    private void applyStepEdit(int replaceIdx, List<ShortcutMacro.Step> work, ShortcutMacro.Step step, Runnable rerender) {
+        if (replaceIdx >= 0 && replaceIdx < work.size()) {
+            work.set(replaceIdx, step);
+        } else if (work.size() < ShortcutMacro.MAX_STEPS) {
+            work.add(step);
+        }
+        rerender.run();
+    }
+
+    private void editMacroStep(final int replaceIdx, final List<ShortcutMacro.Step> work, final Runnable rerender) {
+        if (replaceIdx < 0 || replaceIdx >= work.size()) return;
+        ShortcutMacro.Step st = work.get(replaceIdx);
+        if (ShortcutMacro.TYPE_KEY.equals(st.type)) {
+            showKeyStepPicker(replaceIdx, work, rerender, st.mods, st.vk);
+        } else if (ShortcutMacro.TYPE_TEXT.equals(st.type)) {
+            showTextStepDialog(replaceIdx, work, rerender, st.value);
+        } else if (ShortcutMacro.TYPE_PC.equals(st.type)) {
+            showOptionStepDialog(replaceIdx, work, rerender, ShortcutMacro.TYPE_PC, PC_STEP_ACTIONS, "更换电脑动作");
+        } else if (ShortcutMacro.TYPE_MEDIA.equals(st.type)) {
+            showOptionStepDialog(replaceIdx, work, rerender, ShortcutMacro.TYPE_MEDIA, MEDIA_STEP_ACTIONS, "更换媒体键");
+        } else if (ShortcutMacro.TYPE_APP.equals(st.type)) {
+            showOptionStepDialog(replaceIdx, work, rerender, ShortcutMacro.TYPE_APP, APP_STEP_ACTIONS, "更换应用");
+        }
+    }
+
+    private void showMacroStepTypePicker(final int replaceIdx, final List<ShortcutMacro.Step> work, final Runnable rerender) {
+        if (replaceIdx < 0 && work.size() >= ShortcutMacro.MAX_STEPS) {
+            toast("一个宏最多 " + ShortcutMacro.MAX_STEPS + " 个步骤");
+            return;
+        }
+        final String[] types = { "键盘快捷键（修饰键 + 主键）", "输入文本", "电脑动作（截图 / 窗口 / 任务管理器…）", "媒体键（播放 / 静音…）", "打开应用 / 程序" };
+        new AlertDialog.Builder(this)
+                .setTitle("添加步骤")
+                .setItems(types, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) showKeyStepPicker(replaceIdx, work, rerender, 0, 'A');
+                        else if (which == 1) showTextStepDialog(replaceIdx, work, rerender, "");
+                        else if (which == 2) showOptionStepDialog(replaceIdx, work, rerender, ShortcutMacro.TYPE_PC, PC_STEP_ACTIONS, "选择电脑动作");
+                        else if (which == 3) showOptionStepDialog(replaceIdx, work, rerender, ShortcutMacro.TYPE_MEDIA, MEDIA_STEP_ACTIONS, "选择媒体键");
+                        else showOptionStepDialog(replaceIdx, work, rerender, ShortcutMacro.TYPE_APP, APP_STEP_ACTIONS, "选择应用");
                     }
                 })
                 .show();
     }
 
-    private void showAddShortcutDialog(final int replaceIndex) {
-        if (replaceIndex < 0 && shortcutDefs.size() >= MAX_SHORTCUTS) {
-            toast("最多 " + MAX_SHORTCUTS + " 个快捷槽位，可长按删除旧槽位");
-            return;
-        }
-        String[] labels = new String[SHORTCUT_ACTIONS.length];
-        for (int i = 0; i < SHORTCUT_ACTIONS.length; i++) labels[i] = SHORTCUT_ACTIONS[i][0];
+    private void showKeyStepPicker(final int replaceIdx, final List<ShortcutMacro.Step> work, final Runnable rerender,
+                                   int initMods, int initVk) {
+        ShortcutComboPicker.show(this, replaceIdx >= 0 ? "编辑键盘快捷键" : "选择键盘快捷键",
+                initMods, initVk, new ShortcutComboPicker.Callback() {
+                    @Override public void onPicked(int mods, int vk) {
+                        applyStepEdit(replaceIdx, work, ShortcutMacro.Step.key(mods, vk), rerender);
+                    }
+                });
+    }
+
+    private void showTextStepDialog(final int replaceIdx, final List<ShortcutMacro.Step> work, final Runnable rerender,
+                                    String initial) {
+        final EditText input = new EditText(this);
+        input.setHint("输入要发送到电脑的文字（支持中文）");
+        input.setText(initial == null ? "" : initial);
+        input.setSingleLine(true);
+        input.setTextColor(getResources().getColor(R.color.pb_text));
+        input.setHintTextColor(Color.parseColor("#8A968C"));
+        input.setBackgroundResource(R.drawable.bg_input);
+        float d = getResources().getDisplayMetrics().density;
+        input.setPadding((int) (10 * d), (int) (8 * d), (int) (10 * d), (int) (8 * d));
         new AlertDialog.Builder(this)
-                .setTitle(replaceIndex >= 0 ? "更换为…" : "添加自定义快捷槽位")
+                .setTitle(replaceIdx >= 0 ? "编辑输入文本" : "输入文本")
+                .setView(input)
+                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        String text = input.getText().toString();
+                        if (text.length() == 0) {
+                            toast("请输入文本");
+                        } else {
+                            applyStepEdit(replaceIdx, work, ShortcutMacro.Step.text(text), rerender);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showOptionStepDialog(final int replaceIdx, final List<ShortcutMacro.Step> work, final Runnable rerender,
+                                      final String type, final String[][] options, String title) {
+        String[] labels = new String[options.length];
+        for (int i = 0; i < options.length; i++) labels[i] = options[i][0];
+        new AlertDialog.Builder(this)
+                .setTitle(title)
                 .setItems(labels, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String[] def = SHORTCUT_ACTIONS[which];
-                        String[] item = new String[] { def[0], def[1], def[2] };
-                        if (replaceIndex >= 0) shortcutDefs.set(replaceIndex, item);
-                        else shortcutDefs.add(item);
-                        saveShortcuts();
-                        renderShortcutSlots();
-                        toast("已保存槽位：" + def[0]);
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        ShortcutMacro.Step step;
+                        if (ShortcutMacro.TYPE_PC.equals(type)) step = ShortcutMacro.Step.pc(options[which][1]);
+                        else if (ShortcutMacro.TYPE_MEDIA.equals(type)) step = ShortcutMacro.Step.media(options[which][1]);
+                        else step = ShortcutMacro.Step.app(options[which][1]);
+                        applyStepEdit(replaceIdx, work, step, rerender);
                     }
                 })
                 .show();
@@ -3409,7 +3542,7 @@ public class MainActivity extends Activity {
         }
         logDirty = true;
         tvLogCount.setText(logRing.size() + " 条");
-        if (currentPage == 6) {
+        if (currentPage == 5) {
             flushLogs();
         }
     }
@@ -3449,26 +3582,149 @@ public class MainActivity extends Activity {
             int port = data.getIntExtra(QrScanActivity.EXTRA_PORT, Prefs.DEFAULT_PORT);
             String pin = data.getStringExtra(QrScanActivity.EXTRA_PIN);
             String name = data.getStringExtra(QrScanActivity.EXTRA_NAME);
-            if (ip != null && ip.length() > 0) {
+            String bt = data.getStringExtra(QrScanActivity.EXTRA_BT);
+            String btName = data.getStringExtra(QrScanActivity.EXTRA_BT_NAME);
+            boolean hasWifi = ip != null && ip.trim().length() > 0;
+            boolean hasBt = bt != null && bt.trim().length() > 0;
+            if (!hasWifi && !hasBt) {
+                return;
+            }
+            if (hasWifi) {
                 etHost.setText(ip);
                 etPort.setText(String.valueOf(port));
-                if (pin != null && pin.length() > 0) {
-                    pinSyncGuard = true;
-                    etPin.setText(pin);
-                    etSettingsPin.setText(pin);
-                    pinSyncGuard = false;
-                    prefs.setPin(pin);
-                }
                 prefs.setHost(ip);
                 prefs.setPort(port);
-                toast("已读取配对信息：" + (name != null ? name : ip));
-                connectNow();
+            }
+            if (pin != null && pin.length() > 0) {
+                pinSyncGuard = true;
+                etPin.setText(pin);
+                etSettingsPin.setText(pin);
+                pinSyncGuard = false;
+                prefs.setPin(pin);
+            }
+            if (hasBt && engine != null) {
+                // 蓝牙地址落盘（engine.setBtDeviceAddress 内部同时写 prefs）
+                engine.setBtDeviceAddress(bt.trim());
+            }
+            String pcName = (name != null && name.length() > 0) ? name : (hasWifi ? ip : bt);
+            toast("已读取配对信息：" + pcName + (hasBt ? "（含蓝牙链路）" : ""));
+            if (hasWifi && hasBt) {
+                // 二维码同时带 Wi-Fi 与蓝牙：让用户选这次走哪条链路（或两条并行）
+                showQrLinkChoice(ip, port, bt.trim(), btName, pcName);
+            } else if (hasWifi) {
+                applyQrLinkChoice(ChannelScheduler.LINK_WIFI, ip, port);
+            } else {
+                applyQrLinkChoice(ChannelScheduler.LINK_BT, ip, port);
             }
         }
     }
 
+    /** 二维码同时带 Wi-Fi 局域网与蓝牙信息时，选择本次连接方式。 */
+    private void showQrLinkChoice(final String ip, final int port, final String bt, String btName, String pcName) {
+        String btLabel = (btName != null && btName.length() > 0 ? btName + " · " : "") + bt;
+        final String[] labels = new String[] {
+                "Wi-Fi 局域网（" + ip + ":" + port + "）",
+                "蓝牙（" + btLabel + "）",
+                "Wi-Fi + 蓝牙（双链路并行）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("选择连接方式 · " + pcName)
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            applyQrLinkChoice(ChannelScheduler.LINK_WIFI, ip, port);
+                        } else if (which == 1) {
+                            applyQrLinkChoice(ChannelScheduler.LINK_BT, ip, port);
+                        } else {
+                            applyQrLinkChoice("wifi+bt", ip, port);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 按二维码选定的链路组合发起连接：wifi / bt / wifi+bt。 */
+    private void applyQrLinkChoice(String combo, String ip, int port) {
+        if (engine == null) {
+            return;
+        }
+        java.util.Set<String> links = new java.util.HashSet<String>();
+        if (ChannelScheduler.LINK_WIFI.equals(combo)) {
+            links.add(ChannelScheduler.LINK_WIFI);
+        } else if (ChannelScheduler.LINK_BT.equals(combo)) {
+            links.add(ChannelScheduler.LINK_BT);
+        } else {
+            links.add(ChannelScheduler.LINK_WIFI);
+            links.add(ChannelScheduler.LINK_BT);
+        }
+        if (links.contains(ChannelScheduler.LINK_BT)) {
+            String mac = engine.getBtDeviceAddress();
+            if (mac == null || mac.trim().length() == 0) mac = prefs.getBtDeviceAddress();
+            if (mac == null || mac.trim().length() == 0) {
+                toast("未读取到电脑蓝牙地址：请在电脑端重新生成二维码，或手动选择已配对电脑蓝牙");
+                return;
+            }
+            if (!hasBtConnectPermission()) {
+                requestNeededPermissions();
+            }
+        }
+        final int targetMode = links.contains(ChannelScheduler.LINK_WIFI)
+                ? BridgeEngine.MODE_WIFI : BridgeEngine.MODE_BT;
+        enabledLinks.clear();
+        enabledLinks.addAll(links);
+        engine.setEnabledLinks(enabledLinks);
+        homePanel = targetMode == BridgeEngine.MODE_BT ? 2 : 0;
+        lastModeSeen = targetMode;
+        etHost.setText(targetMode == BridgeEngine.MODE_USB ? usbHostLabel() : prefs.getHost());
+        final Runnable doConnect = new Runnable() {
+            @Override
+            public void run() {
+                if (engine == null || engine.isBusy()) return;
+                engine.connect();
+                refreshUi();
+            }
+        };
+        if (engine.getState() != BridgeEngine.STATE_IDLE) {
+            engine.disconnect();
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (engine == null || engine.getState() != BridgeEngine.STATE_IDLE) return;
+                    engine.setMode(targetMode);
+                    prefs.setMode(targetMode);
+                    doConnect.run();
+                }
+            }, 400);
+        } else {
+            engine.setMode(targetMode);
+            prefs.setMode(targetMode);
+            handler.postDelayed(doConnect, 150);
+        }
+        refreshUi();
+    }
+
     private void showPinDialog(String code, String message) {
         if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        boolean required = "pin_required".equals(code);
+        String title = required ? "需要连接 PIN" : "PIN 不正确";
+        String msg = message != null && message.length() > 0 ? message : (required ? "该电脑需要 PIN 校验" : "PIN 错误，请重新输入");
+        // 单实例复用：弹窗已显示时只更新提示并恢复输入，绝不叠出第二个弹窗
+        if (pinDialog != null && pinDialog.isShowing()) {
+            TextView tv = (TextView) pinDialog.findViewById(android.R.id.message);
+            if (tv != null) {
+                tv.setText(msg);
+            }
+            if (pinDialogInput != null) {
+                pinDialogInput.setEnabled(true);
+            }
+            if (pinDialogOk != null) {
+                pinDialogOk.setEnabled(true);
+                pinDialogOk.setText("连接");
+            }
             return;
         }
         final EditText input = new EditText(this);
@@ -3477,18 +3733,36 @@ public class MainActivity extends Activity {
         input.setSingleLine(true);
         input.setText(prefs.getPin());
         input.setSelection(input.getText().length());
-        boolean required = "pin_required".equals(code);
-        String title = required ? "需要连接 PIN" : "PIN 不正确";
-        String msg = message != null && message.length() > 0 ? message : (required ? "该电脑需要 PIN 校验" : "PIN 错误，请重新输入");
-        new AlertDialog.Builder(this)
+        final AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(msg)
                 .setView(input)
-                .setPositiveButton("连接", new DialogInterface.OnClickListener() {
+                .setPositiveButton("连接", null)
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
+                    public void onClick(DialogInterface d, int which) {
+                        // 取消即停止本次连接尝试，避免自动重连把弹窗再次弹出来
+                        if (engine != null) {
+                            engine.disconnect();
+                        }
+                    }
+                })
+                .setCancelable(false)
+                .create();
+        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface d) {
+                final AlertDialog ad = (AlertDialog) d;
+                Button ok = ad.getButton(DialogInterface.BUTTON_POSITIVE);
+                ok.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
                         String pin = input.getText().toString().trim();
+                        TextView tv = (TextView) ad.findViewById(android.R.id.message);
                         if (pin.length() == 0) {
+                            if (tv != null) {
+                                tv.setText("请输入 PIN 后再连接");
+                            }
                             return;
                         }
                         pinSyncGuard = true;
@@ -3496,14 +3770,132 @@ public class MainActivity extends Activity {
                         etSettingsPin.setText(pin);
                         pinSyncGuard = false;
                         prefs.setPin(pin);
-                        if (engine != null) {
-                            engine.setPin(pin);
-                            engine.retryPin(pin);
+                        if (engine == null) {
+                            ad.dismiss();
+                            return;
+                        }
+                        if (tv != null) {
+                            tv.setText("正在校验 PIN…");
+                        }
+                        ok.setEnabled(false);
+                        input.setEnabled(false);
+                        engine.setPin(pin);
+                        boolean sent = engine.retryPin(pin);
+                        if (!sent) {
+                            if (tv != null) {
+                                tv.setText("连接已断开，请检查连接设置后重试");
+                            }
+                            ok.setEnabled(true);
+                            input.setEnabled(true);
                         }
                     }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                });
+            }
+        });
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                if (pinDialog == d) {
+                    pinDialog = null;
+                    pinDialogInput = null;
+                    pinDialogOk = null;
+                }
+            }
+        });
+        pinDialog = dialog;
+        pinDialogInput = input;
+        dialog.show();
+        pinDialogOk = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+    }
+
+    // ---------------------------------------------------------------------
+    // 剪贴板双向同步 / 电脑截图存相册
+    // ---------------------------------------------------------------------
+
+    private String readClipboardText() {
+        try {
+            if (clipboardManager == null || !clipboardManager.hasPrimaryClip()) {
+                return "";
+            }
+            ClipData clip = clipboardManager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return "";
+            }
+            CharSequence cs = clip.getItemAt(0).coerceToText(this);
+            return cs == null ? "" : cs.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 收到电脑剪贴板文本 → 写入手机系统剪贴板（带防回环）。 */
+    private void applyClipboardFromPc(String text) {
+        if (prefs == null || !prefs.isClipboardSync()) {
+            return;
+        }
+        if (text == null || text.length() == 0) {
+            return;
+        }
+        String cur = readClipboardText();
+        if (text.equals(cur)) {
+            lastSyncedClipboard = text;
+            return;
+        }
+        lastSyncedClipboard = text;
+        clipboardApplyGuard = true;
+        try {
+            if (clipboardManager != null) {
+                clipboardManager.setPrimaryClip(ClipData.newPlainText("PhoneBridge", text));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "写入手机剪贴板失败: " + t.getMessage());
+        } finally {
+            clipboardApplyGuard = false;
+        }
+        String preview = text.replace('\n', ' ').replace('\r', ' ');
+        if (preview.length() > 18) {
+            preview = preview.substring(0, 18) + "…";
+        }
+        toast("已同步电脑剪贴板：" + preview);
+    }
+
+    /** 收到电脑回传的截图数据 → 保存到手机相册（Pictures/PhoneBridge）。 */
+    private void handlePcScreenshot(final byte[] data, final String error) {
+        if (error != null && error.length() > 0) {
+            toast("电脑截屏失败：" + error);
+            return;
+        }
+        if (data == null || data.length == 0) {
+            toast("电脑截屏失败：未收到图片数据");
+            return;
+        }
+        toast("已收到电脑截图，正在保存到相册…");
+        final Context appCtx = getApplicationContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final String name = "PC_Screenshot_"
+                            + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg";
+                    final String saved = GallerySaver.saveJpeg(appCtx, data, name);
+                    Log.i(TAG, "电脑截图已保存到相册: " + saved + "（" + data.length + " 字节）");
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("电脑截图已保存到相册：Pictures/PhoneBridge");
+                        }
+                    });
+                } catch (final Throwable t) {
+                    Log.w(TAG, "保存电脑截图失败: " + t.getMessage());
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("保存电脑截图失败：" + t.getMessage());
+                        }
+                    });
+                }
+            }
+        }, "pb-save-screenshot").start();
     }
 
     private void requestNeededPermissions() {
@@ -3513,6 +3905,11 @@ public class MainActivity extends Activity {
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             req.add(Manifest.permission.RECORD_AUDIO);
+        }
+        // Android 6~9 保存电脑截图到公共相册目录需要写外部存储权限（Android 10+ 走 MediaStore 无需权限）
+        if (Build.VERSION.SDK_INT <= 28
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            req.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
         }
         if (Build.VERSION.SDK_INT >= 31) {
             if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {

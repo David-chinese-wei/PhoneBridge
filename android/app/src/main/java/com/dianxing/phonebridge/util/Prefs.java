@@ -135,6 +135,15 @@ public class Prefs {
         return sp.getBoolean(K_AUTO_RECONNECT, true);
     }
 
+    /** 剪贴板双向同步（默认开启）。 */
+    public boolean isClipboardSync() {
+        return sp.getBoolean("clipboard_sync", true);
+    }
+
+    public void setClipboardSync(boolean on) {
+        sp.edit().putBoolean("clipboard_sync", on).apply();
+    }
+
     public void setAutoReconnect(boolean on) {
         sp.edit().putBoolean(K_AUTO_RECONNECT, on).apply();
     }

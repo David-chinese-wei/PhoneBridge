@@ -135,6 +135,10 @@ public partial class DevicesPage : UserControl
             AppSettings settings = _engine.Settings;
             IReadOnlyList<string> ips = _engine.LocalIPv4Addresses;
             LocalIpsText.Text = ips.Count > 0 ? string.Join("   /   ", ips) : _engine.PrimaryIp;
+            string btMac = _engine.LocalBluetoothMac;
+            LocalBtText.Text = string.IsNullOrEmpty(btMac)
+                ? "未检测到蓝牙适配器（蓝牙配对不可用，仅 Wi-Fi 可用）"
+                : (string.IsNullOrEmpty(_engine.LocalBluetoothName) ? btMac : $"{btMac}  ·  {_engine.LocalBluetoothName}");
             PairPortText.Text = settings.Port.ToString(CultureInfo.InvariantCulture);
             if (!PairPinBox.IsKeyboardFocused && PairPinBox.Text != settings.Pin)
             {

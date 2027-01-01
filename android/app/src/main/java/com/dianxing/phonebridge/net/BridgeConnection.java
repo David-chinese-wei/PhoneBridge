@@ -59,7 +59,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.26";
+        public String appVersion = "1.2.27";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -504,17 +504,21 @@ public class BridgeConnection {
         }
     }
 
-    /** 拨号方在收到 pin_required / pin_invalid 后使用新 PIN 重发 HELLO（同一连接）。 */
-    public void retryHello(String pin) {
+    /** 拨号方在收到 pin_required / pin_invalid 后使用新 PIN 重发 HELLO（同一连接）。返回是否真正发出。 */
+    public boolean retryHello(String pin) {
         Session s;
         synchronized (lock) {
             s = session;
         }
-        if (s != null && !s.aborted) {
+        if (s != null && !s.aborted && !s.handshakeDone) {
             log("重发 HELLO（PIN 重试）");
             lastPin = pin == null ? "" : pin;
+            // 延长等待 PIN 的会话超时，避免用户输入较慢时会话被提前回收
+            s.pinDeadlineMs = System.currentTimeMillis() + 120000L;
             s.sendHello(pin == null ? "" : pin);
+            return true;
         }
+        return false;
     }
 
     private void dialerConnect(String initialPin) {

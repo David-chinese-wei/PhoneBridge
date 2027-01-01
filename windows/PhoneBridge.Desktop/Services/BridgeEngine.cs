@@ -61,6 +61,9 @@ public sealed class BridgeEngine : IDisposable
     private Task? _workTask;
     private Task? _videoTask;
     private Timer? _volumeTimer;
+    private Timer? _clipboardTimer;
+    private string? _lastClipboardText;
+    private int _clipboardPolling;
     private double _lastSyncedVolume = -1;
     private long _lastVolumeErrLogTick;
     private readonly WindowsMediaSession _mediaSession = new();
@@ -172,6 +175,10 @@ public sealed class BridgeEngine : IDisposable
     /// <summary>蓝牙 RFCOMM 服务当前状态/失败原因，供界面直接展示，避免蓝牙静默不可用。</summary>
     public string BluetoothStatusText => _btServer?.StatusText ?? "蓝牙服务未启动";
     public bool BluetoothStatusHasError => _btServer != null && !string.IsNullOrEmpty(_btServer.LastError);
+    /// <summary>本机蓝牙适配器 MAC（AA:BB:CC:DD:EE:FF），写入二维码供手机蓝牙直连；无适配器为空。</summary>
+    public string LocalBluetoothMac => _btServer?.LocalAddress ?? string.Empty;
+    /// <summary>本机蓝牙适配器名称。</summary>
+    public string LocalBluetoothName => _btServer?.LocalName ?? string.Empty;
     public string ConnectionMode
     {
         get
@@ -236,8 +243,9 @@ public sealed class BridgeEngine : IDisposable
     public IReadOnlyList<string> LocalIPv4Addresses => _localIps;
     public string LocalEndpointText => $"{_primaryIp}:{Settings.Port}";
 
-    /// <summary>二维码配对 URI。</summary>
-    public string PairingUri => LocalNetwork.BuildPairingUri(_primaryIp, Settings.Port, Settings.Pin, _serverId, Settings.ServerName);
+    /// <summary>二维码配对 URI：同时包含 Wi-Fi 局域网（ip/port）与蓝牙（bt/btn）配对信息。</summary>
+    public string PairingUri => LocalNetwork.BuildPairingUri(_primaryIp, Settings.Port, Settings.Pin, _serverId,
+        Settings.ServerName, LocalBluetoothMac, LocalBluetoothName);
 
     public bool VideoOn => IsConnected && _session!.GetChannelState(StreamChannel.Video).IsOn;
     public bool MicrophoneOn => IsConnected && _session!.GetChannelState(StreamChannel.Microphone).IsOn;
@@ -488,6 +496,7 @@ public sealed class BridgeEngine : IDisposable
         _ = Task.Run(() => MicPlaybackLoopAsync(_cts.Token));
         _selfProcess = Process.GetCurrentProcess();
         _volumeTimer = new Timer(_ => PollVolumeSync(), null, 600, 400);
+        _clipboardTimer = new Timer(_ => PollClipboard(), null, 1200, 600);
         _keyboardVolume.VolumeKeyPressed += OnKeyboardVolumeKey;
         _keyboardVolume.Start();
 
@@ -504,6 +513,7 @@ public sealed class BridgeEngine : IDisposable
                 stream.Dispose();
             }
         };
+        _btServer.StatusChanged += () => RaiseStateChanged();
         _ = _btServer.StartAsync();
         try
         {
@@ -534,6 +544,8 @@ public sealed class BridgeEngine : IDisposable
         {
             _volumeTimer?.Dispose();
             _volumeTimer = null;
+            _clipboardTimer?.Dispose();
+            _clipboardTimer = null;
             _keyboardVolume.VolumeKeyPressed -= OnKeyboardVolumeKey;
             _keyboardVolume.Dispose();
             try { _udpAudio?.Dispose(); } catch { }
@@ -761,6 +773,7 @@ public sealed class BridgeEngine : IDisposable
             }
         }
         _lastSyncedVolume = -1;
+        _lastClipboardText = null;
         session.VideoFrameReceived += OnVideoFrameReceived;
         session.MicrophoneFrameReceived += OnMicrophoneFrameReceived;
         session.ChannelChanged += OnChannelChanged;
@@ -873,6 +886,19 @@ public sealed class BridgeEngine : IDisposable
             case "link_plan":
                 _scheduler.ApplyPlan(control);
                 AppLog.Info($"多链路分流计划已应用: {_scheduler.Plan.ToJson()}");
+                break;
+            case "pc_screenshot":
+                // 手机请求电脑截屏：抓取主屏 → JPEG base64 回传 screenshot_data，由手机保存到相册
+                HandleScreenshotRequest();
+                break;
+            case "clipboard":
+                if (!string.IsNullOrEmpty(control.Text))
+                {
+                    _lastClipboardText = control.Text; // 防回环：自己写入的内容不再回传给手机
+                    bool ok = ClipboardSync.TrySetText(control.Text);
+                    AppLog.Info($"手机反控: 剪贴板 → 电脑（{control.Text.Length} 字符，{(ok ? "成功" : "失败")}）");
+                }
+
                 break;
             case "volume_key":
                 if (!string.IsNullOrEmpty(control.Key))
@@ -1595,6 +1621,103 @@ public sealed class BridgeEngine : IDisposable
         RaiseStateChanged();
     }
 
+    /// <summary>电脑截屏并回传手机（pc_screenshot → screenshot_data）。</summary>
+    private void HandleScreenshotRequest()
+    {
+        try
+        {
+            byte[]? jpeg = ScreenCapture.CaptureJpeg(85, out int sw, out int sh, out string err);
+            if (jpeg == null)
+            {
+                AppLog.Warn($"手机请求截屏失败: {err}");
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "screenshot_data",
+                    Mime = "image/jpeg",
+                    Error = string.IsNullOrEmpty(err) ? "截屏失败" : err,
+                });
+                return;
+            }
+
+            bool sent = _scheduler.SendControl(new ControlMessage
+            {
+                Command = "screenshot_data",
+                Id = Guid.NewGuid().ToString("N"),
+                Mime = "image/jpeg",
+                Width = sw,
+                Height = sh,
+                Data = Convert.ToBase64String(jpeg),
+            });
+            AppLog.Info($"手机请求截屏: 已回传 {sw}x{sh} JPEG（{jpeg.Length} 字节，{(sent ? "发送成功" : "发送失败")}）");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"处理截屏请求异常: {ex.Message}");
+        }
+    }
+
+    /// <summary>每 ~600ms 检查 Windows 剪贴板文本，变化时通过 CONTROL clipboard 同步到手机。</summary>
+    private void PollClipboard()
+    {
+        // 定时器回调可能重叠，确保同一时刻只有一次轮询
+        if (Interlocked.Exchange(ref _clipboardPolling, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            Session? session = _session;
+            if (session == null || session.IsClosed)
+            {
+                _lastClipboardText = null;
+                return;
+            }
+
+            string? cur = ClipboardSync.TryGetText();
+            if (string.IsNullOrEmpty(cur))
+            {
+                return;
+            }
+
+            // 首次轮询只记录当前剪贴板，不主动覆盖手机剪贴板
+            if (_lastClipboardText == null)
+            {
+                _lastClipboardText = cur;
+                return;
+            }
+
+            if (string.Equals(cur, _lastClipboardText, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (cur.Length > 20000)
+            {
+                return; // 超长文本（如大段日志/文件内容）不同步，避免拖垮控制通道
+            }
+
+            _lastClipboardText = cur;
+            bool sent = _scheduler.SendControl(new ControlMessage
+            {
+                Command = "clipboard",
+                Text = cur,
+            });
+            if (sent)
+            {
+                AppLog.Info($"剪贴板同步: 电脑 → 手机（{cur.Length} 字符）");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogThrottled(ref _lastVolumeErrLogTick, $"剪贴板同步异常: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _clipboardPolling, 0);
+        }
+    }
+
     /// <summary>每 ~400ms 检查 Windows 系统音量，变化时通过 CONTROL set_speaker_volume 同步到手机。</summary>
     private void PollVolumeSync()
     {
@@ -1721,6 +1844,7 @@ public sealed class BridgeEngine : IDisposable
                 Command = "media_state",
                 Volume = Math.Round(Math.Clamp(volume, 0.0, 1.0), 3),
                 Level = Math.Round(level, 4),
+                MicLevel = Math.Round(this.MicLevel, 4),
                 Playing = mi.IsPlaying || level > 0.01,
                 Title = mi.Title,
                 Artist = mi.Artist,

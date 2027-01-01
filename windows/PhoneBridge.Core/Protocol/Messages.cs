@@ -287,6 +287,8 @@ public sealed class ControlMessage
     public bool? Playing { get; set; }
     /// <summary>media_state 命令：系统输出电平 RMS 0..1（可视化）。</summary>
     public double? Level { get; set; }
+    /// <summary>media_state 命令：手机麦克风输入到电脑后的电平 RMS 0..1（供手机端显示麦克风 dBFS）。</summary>
+    public double? MicLevel { get; set; }
     /// <summary>media_state：当前曲名 / 艺术家（来自 Windows 媒体会话，可能为空）。</summary>
     public string? Title { get; set; }
     public string? Artist { get; set; }
@@ -331,6 +333,16 @@ public sealed class ControlMessage
     public string? Action { get; set; }
     /// <summary>pc_action（action=launch）时目标应用：browser/vscode/blender/terminal/explorer/settings。</summary>
     public string? Target { get; set; }
+    /// <summary>clipboard 命令：同步的纯文本内容。</summary>
+    public string? Text { get; set; }
+    /// <summary>screenshot_data 命令：本次截图请求 id。</summary>
+    public string? Id { get; set; }
+    /// <summary>screenshot_data 命令：图片 MIME（image/jpeg）。</summary>
+    public string? Mime { get; set; }
+    /// <summary>screenshot_data 命令：base64 编码的图片字节。</summary>
+    public string? Data { get; set; }
+    /// <summary>screenshot_data 命令：截屏失败时的错误描述。</summary>
+    public string? Error { get; set; }
     /// <summary>扩展字段（如 link_plan 的 routes / link_mbps / audio_priority）。</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }

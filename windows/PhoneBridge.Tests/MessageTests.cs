@@ -354,6 +354,45 @@ public class MessageTests
     }
 
     [Fact]
+    public void Control_Clipboard_And_ScreenshotData_RoundTrip()
+    {
+        var clip = new ControlMessage { Command = "clipboard", Text = "手机复制的文本" };
+        string clipJson = ProtocolJson.Serialize(clip);
+        using (var doc = JsonDocument.Parse(clipJson))
+        {
+            Assert.Equal("clipboard", doc.RootElement.GetProperty("command").GetString());
+            Assert.Equal("手机复制的文本", doc.RootElement.GetProperty("text").GetString());
+        }
+
+        ControlMessage? clipParsed = ProtocolJson.Deserialize<ControlMessage>(clipJson);
+        Assert.Equal("clipboard", clipParsed!.Command);
+        Assert.Equal("手机复制的文本", clipParsed.Text);
+
+        var shot = new ControlMessage
+        {
+            Command = "screenshot_data",
+            Id = "abc123",
+            Mime = "image/jpeg",
+            Width = 1920,
+            Height = 1080,
+            Data = "QUJD",
+        };
+        string shotJson = ProtocolJson.Serialize(shot);
+        using (var doc = JsonDocument.Parse(shotJson))
+        {
+            Assert.Equal("screenshot_data", doc.RootElement.GetProperty("command").GetString());
+            Assert.Equal("image/jpeg", doc.RootElement.GetProperty("mime").GetString());
+            Assert.Equal("QUJD", doc.RootElement.GetProperty("data").GetString());
+            Assert.False(doc.RootElement.TryGetProperty("error", out _));
+        }
+
+        ControlMessage? shotParsed = ProtocolJson.Deserialize<ControlMessage>(shotJson);
+        Assert.Equal("abc123", shotParsed!.Id);
+        Assert.Equal(1920, shotParsed.Width);
+        Assert.Equal("QUJD", shotParsed.Data);
+    }
+
+    [Fact]
     public void Error_And_Bye_RoundTrip()
     {
         var error = new ErrorMessage { Code = "camera_in_use", Message = "摄像头被其他应用占用" };
@@ -470,5 +509,22 @@ public class MessageTests
         Assert.DoesNotContain("pin=", noPin);
         Assert.Contains("port=47811", noPin);
         Assert.Contains("name=" + Uri.EscapeDataString("我的电脑"), noPin);
+
+        // 同时携带蓝牙 MAC 与名称：手机扫码后可选择 Wi-Fi 局域网 / 蓝牙连接
+        string withBt = Core.Net.LocalNetwork.BuildPairingUri("192.168.1.20", 47811, "1234",
+            "windows-a1b2c3d4e5f60718", "DESKTOP ABC", "AA:BB:CC:DD:EE:FF", "DESKTOP-ABC-BT");
+        Assert.Contains("&bt=AA%3ABB%3ACC%3ADD%3AEE%3AFF", withBt);
+        Assert.Contains("&btn=DESKTOP-ABC-BT", withBt);
+
+        // 没有蓝牙适配器时不追加 bt/btn 参数
+        Assert.DoesNotContain("bt=", noPin);
+    }
+
+    [Fact]
+    public void BluetoothAddress_FormatsSixBytesBigEndian()
+    {
+        Assert.Equal("AA:BB:CC:DD:EE:FF", Core.Net.LocalNetwork.FormatBluetoothAddress(0xAABBCCDDEEFFUL));
+        Assert.Equal("00:00:00:00:00:01", Core.Net.LocalNetwork.FormatBluetoothAddress(1UL));
+        Assert.Equal(string.Empty, Core.Net.LocalNetwork.FormatBluetoothAddress(0UL));
     }
 }

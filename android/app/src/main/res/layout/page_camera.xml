@@ -8,7 +8,7 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
         android:orientation="horizontal"
         android:paddingLeft="10dp"
         android:paddingTop="0dp"
@@ -18,7 +18,7 @@
         <!-- 左列：预览 -->
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_marginRight="8dp"
             android:layout_weight="1.25"
             android:background="@drawable/bg_card"
@@ -53,9 +53,11 @@
 
             <com.dianxing.phonebridge.ui.AspectFrameLayout
                 android:id="@+id/previewBox"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_width="wrap_content"
+                android:layout_height="0dp"
+                android:layout_gravity="center_horizontal"
                 android:layout_marginTop="4dp"
+                android:layout_weight="1"
                 android:background="@drawable/bg_preview">
 
                 <SurfaceView
@@ -122,19 +124,124 @@
                 </LinearLayout>
             </com.dianxing.phonebridge.ui.AspectFrameLayout>
 
-            <!-- 预览画面下方的空地：扫码连接电脑（已连接时也显示，可随时扫另一台电脑换机） -->
-            <TextView
-                android:id="@+id/btnPreviewScan"
+            <!-- 预览画面下方：电脑端实时音频电平（麦克风=手机→电脑，扬声器=电脑→手机），替换与总览重复的扫码按钮 -->
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:background="@drawable/bg_btn_ghost"
-                android:gravity="center"
-                android:paddingTop="8dp"
-                android:paddingBottom="8dp"
-                android:text="扫码连接电脑  ·  扫电脑端二维码"
-                android:textColor="@color/pb_text"
-                android:textSize="12sp" />
+                android:background="@drawable/bg_tile"
+                android:orientation="vertical"
+                android:paddingLeft="10dp"
+                android:paddingTop="7dp"
+                android:paddingRight="10dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="电脑音频电平"
+                        android:textColor="@color/pb_text"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="dBFS · 实时"
+                        android:textColor="@color/pb_muted"
+                        android:textSize="9sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="52dp"
+                        android:layout_height="wrap_content"
+                        android:text="麦克风"
+                        android:textColor="@color/pb_text"
+                        android:textSize="11sp" />
+
+                    <ProgressBar
+                        android:id="@+id/pbMicLevel"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="0dp"
+                        android:layout_height="8dp"
+                        android:layout_weight="1"
+                        android:indeterminate="false"
+                        android:max="1000"
+                        android:progress="0"
+                        android:progressDrawable="@drawable/level_meter" />
+
+                    <TextView
+                        android:id="@+id/tvMicDb"
+                        android:layout_width="66dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="right"
+                        android:singleLine="true"
+                        android:text="-- dB"
+                        android:textColor="@color/pb_lime"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="52dp"
+                        android:layout_height="wrap_content"
+                        android:text="扬声器"
+                        android:textColor="@color/pb_text"
+                        android:textSize="11sp" />
+
+                    <ProgressBar
+                        android:id="@+id/pbSpkLevel"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="0dp"
+                        android:layout_height="8dp"
+                        android:layout_weight="1"
+                        android:indeterminate="false"
+                        android:max="1000"
+                        android:progress="0"
+                        android:progressDrawable="@drawable/level_meter" />
+
+                    <TextView
+                        android:id="@+id/tvSpkDb"
+                        android:layout_width="66dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="right"
+                        android:singleLine="true"
+                        android:text="-- dB"
+                        android:textColor="@color/pb_lime"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:text="开启麦克风 / 扬声器回传后显示电脑端实时电平（相对满刻度 dBFS）"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- 右列：控制 + 开关 -->

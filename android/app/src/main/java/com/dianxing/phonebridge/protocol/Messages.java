@@ -45,6 +45,12 @@ public final class Messages {
     public static final String CMD_LINK_STATUS = "link_status";
     /** 手机 → 电脑：键盘音量键映射事件（up / down / mute）。 */
     public static final String CMD_VOLUME_KEY = "volume_key";
+    /** 手机 → 电脑：请求电脑全屏截图并回传（回传数据保存到手机相册）。 */
+    public static final String CMD_PC_SCREENSHOT = "pc_screenshot";
+    /** 电脑 → 手机：电脑截图数据（base64 编码的 JPEG）。 */
+    public static final String CMD_SCREENSHOT_DATA = "screenshot_data";
+    /** 双向：剪贴板文本同步（text 字段）。 */
+    public static final String CMD_CLIPBOARD = "clipboard";
 
     // ---------------------------------------------------------------------
     // 通用辅助
@@ -306,7 +312,7 @@ public final class Messages {
         public String model = "";
         public String osVersion = "";
         public int sdk = 0;
-        public String appVersion = "1.2.26";
+        public String appVersion = "1.2.27";
         public String pin = "";
         /** 本连接使用的物理链路：wifi / usb / bt。 */
         public String link = "wifi";
@@ -684,11 +690,55 @@ public final class Messages {
         return o;
     }
 
+    /** 手机 → 电脑：请求电脑全屏截图，电脑以 screenshot_data 回传。 */
+    public static JSONObject controlPcScreenshot() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_PC_SCREENSHOT);
+        return o;
+    }
+
+    /** 双向剪贴板同步：text 为纯文本内容。 */
+    public static JSONObject controlClipboard(String text) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_CLIPBOARD);
+        put(o, "text", text == null ? "" : text);
+        return o;
+    }
+
+    /** 电脑 → 手机：电脑截图数据（screenshot_data）。data 为 base64 编码的图片字节。 */
+    public static class ScreenshotData {
+        public String id = "";
+        public String mime = "image/jpeg";
+        public int width = 0;
+        public int height = 0;
+        public String data = "";
+        public String error = "";
+
+        public static ScreenshotData fromJson(JSONObject c) {
+            ScreenshotData s = new ScreenshotData();
+            if (c == null) {
+                return s;
+            }
+            String i = c.optString("id", "");
+            String m = c.optString("mime", "image/jpeg");
+            String d = c.optString("data", "");
+            String e = c.optString("error", "");
+            s.id = i == null ? "" : i;
+            s.mime = (m == null || m.length() == 0) ? "image/jpeg" : m;
+            s.data = d == null ? "" : d;
+            s.error = e == null ? "" : e;
+            s.width = Math.max(0, c.optInt("width", 0));
+            s.height = Math.max(0, c.optInt("height", 0));
+            return s;
+        }
+    }
+
     /** 电脑 → 手机：播放状态（media_state）。含系统媒体会话的曲名/艺术家/进度/时长。 */
     public static class MediaState {
         public double volume = 0;       // 电脑系统音量 0..1
         public boolean playing = false; // 电脑是否正在输出声音
         public double level = 0;        // 系统输出电平 RMS 0..1（用于可视化）
+        public double micLevel = 0;     // 手机麦克风输入到电脑后的电平 RMS 0..1（用于分贝显示）
         public boolean hasSession = false; // 是否存在系统媒体会话（可显示曲名/进度）
         public String title = "";       // 曲名
         public String artist = "";      // 艺术家
@@ -712,6 +762,8 @@ public final class Messages {
             double l = c.optDouble("level", 0);
             m.volume = Double.isNaN(v) ? 0 : Math.max(0, Math.min(1, v));
             m.level = Double.isNaN(l) ? 0 : Math.max(0, Math.min(1, l));
+            double ml = c.optDouble("micLevel", 0);
+            m.micLevel = Double.isNaN(ml) ? 0 : Math.max(0, Math.min(1, ml));
             m.playing = c.optBoolean("playing", false);
             m.hasSession = c.optBoolean("hasSession", false);
             String t = c.optString("title", "");
@@ -969,7 +1021,11 @@ public final class Messages {
         }
     }
 
-    /** 解析二维码配对 URI：phonebridge://pair?ip=..&port=..&pin=..&id=..&name=.. ；非法返回 null。 */
+    /**
+     * 解析二维码配对 URI：phonebridge://pair?ip=..&port=..&pin=..&id=..&name=..[&bt=..&btn=..]。
+     * 同时支持 Wi-Fi 局域网（ip/port）与蓝牙（bt=电脑蓝牙 MAC，btn=电脑蓝牙名称）两种链路：
+     * 只要带 ip 或 bt 任一即可；两者都带时由界面让用户选择连接方式。非法返回 null。
+     */
     public static PairUri parsePairUri(String uri) {
         if (uri == null) {
             return null;
@@ -984,7 +1040,7 @@ public final class Messages {
         if (q >= 0) {
             query = s.substring(q + 1);
         }
-        String ip = "", pin = "", id = "", name = "";
+        String ip = "", pin = "", id = "", name = "", bt = "", btName = "";
         int port = Protocol.TCP_PORT;
         boolean portInvalid = false;
         String[] parts = query.split("&");
@@ -1011,12 +1067,16 @@ public final class Messages {
                     id = urlDecode(v);
                 } else if ("name".equals(k)) {
                     name = urlDecode(v);
+                } else if ("bt".equals(k)) {
+                    bt = normalizeBtMac(urlDecode(v));
+                } else if ("btn".equals(k)) {
+                    btName = urlDecode(v);
                 }
             } catch (Exception ignore) {
                 // 单个字段非法时忽略该字段
             }
         }
-        if (portInvalid || ip.length() == 0 || port <= 0 || port > 65535) {
+        if (portInvalid || (ip.length() == 0 && bt.length() == 0) || port <= 0 || port > 65535) {
             return null;
         }
         PairUri p = new PairUri();
@@ -1025,7 +1085,32 @@ public final class Messages {
         p.pin = pin;
         p.id = id;
         p.name = name;
+        p.bt = bt;
+        p.btName = btName;
         return p;
+    }
+
+    /** 规范化蓝牙 MAC：接受 AA:BB:CC:DD:EE:FF / aa-bb-... / 12 位无分隔十六进制；非法返回空串。 */
+    public static String normalizeBtMac(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String hex = raw.replace(":", "").replace("-", "").replace(" ", "").trim().toUpperCase(java.util.Locale.US);
+        if (hex.length() != 12) {
+            return "";
+        }
+        for (int i = 0; i < 12; i++) {
+            char c = hex.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) {
+                return "";
+            }
+        }
+        StringBuilder sb = new StringBuilder(17);
+        for (int i = 0; i < 12; i += 2) {
+            if (i > 0) sb.append(':');
+            sb.append(hex.charAt(i)).append(hex.charAt(i + 1));
+        }
+        return sb.toString();
     }
 
     public static class PairUri {
@@ -1034,6 +1119,10 @@ public final class Messages {
         public String pin = "";
         public String id = "";
         public String name = "";
+        /** 电脑蓝牙适配器 MAC（AA:BB:CC:DD:EE:FF），空串表示二维码未包含蓝牙信息。 */
+        public String bt = "";
+        /** 电脑蓝牙名称（可选，用于选择连接方式时展示）。 */
+        public String btName = "";
     }
 
     /** 仅解码 %XX 与 '+'（application/x-www-form-urlencoded）。 */

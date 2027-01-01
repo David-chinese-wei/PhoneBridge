@@ -488,6 +488,9 @@ Android                                  Windows
 | pc_stats | 电脑 → 手机 | 见 13.3 | 约 1 s 推送一次（优先 PDH 任务管理器同源计数器） |
 | link_plan | 手机 → 电脑 | 见 13.4 | 双端 ChannelScheduler 应用分流计划 |
 | link_status | 电脑 → 手机 | 见 13.4 | 约 1 s 推送各链路/通道实时统计 |
+| pc_screenshot | 手机 → 电脑 | 无 | 请求电脑全屏截图（主屏），电脑以 screenshot_data 回传 |
+| screenshot_data | 电脑 → 手机 | id, mime, width, height, data(base64 JPEG) 或 error | 电脑截屏结果；手机解码后保存到相册 Pictures/PhoneBridge |
+| clipboard | 双向 | text | 剪贴板文本同步：手机复制 → 电脑剪贴板；电脑复制 → 手机剪贴板（两端均做回环抑制） |
 
 ### 13.3 media_state / pc_stats 字段
 `media_state`：`volume`(0..1) `level`(0..1) `playing`(bool) `title` `artist` `positionMs` `durationMs` `hasSession` `coverHash` `cover`（可选）。

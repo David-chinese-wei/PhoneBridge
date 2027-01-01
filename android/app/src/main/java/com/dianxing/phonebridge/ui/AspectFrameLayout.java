@@ -22,8 +22,24 @@ public class AspectFrameLayout extends FrameLayout {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int width = MeasureSpec.getSize(widthMeasureSpec);
-        int height = (int) (width / RATIO + 0.5f);
+        int maxWidth = MeasureSpec.getSize(widthMeasureSpec);
+        int maxHeight = MeasureSpec.getSize(heightMeasureSpec);
+        int heightMode = MeasureSpec.getMode(heightMeasureSpec);
+        int width;
+        int height;
+        if (heightMode == MeasureSpec.UNSPECIFIED) {
+            width = maxWidth;
+            height = (int) (width / RATIO + 0.5f);
+        } else {
+            // Fill the height offered by the weighted parent (the preview page does),
+            // then trim the width if the column is narrower, keeping 16:9.
+            height = maxHeight;
+            width = (int) (height * RATIO + 0.5f);
+            if (width > maxWidth) {
+                width = maxWidth;
+                height = (int) (width / RATIO + 0.5f);
+            }
+        }
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
     }

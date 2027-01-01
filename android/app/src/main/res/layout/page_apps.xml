@@ -1,125 +1,75 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 应用页：只放「应用启动器」（全部通过 pc_action 在电脑端真实执行）。
-     锁定/睡眠/重启/关机等系统操作统一收在「遥控 → 电脑快捷操作」，这里不再重复。 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/pageApps"
+<!-- 快捷键页（原「应用」页）：自定义快捷键 / 宏。
+     复用「触控板 / 键盘」页的修饰键+主键选择器与键值映射；点击槽位在电脑执行，长按或「添加快捷键」编辑。
+     一个步骤就是快捷键，多个步骤顺序执行就是宏（键盘、文本、电脑动作、媒体键、打开应用）。
+     自适应：ScrollView + fillViewport，列数由代码按屏幕宽度决定（≥760dp 用 4 列，否则 3 列），常见横屏一屏放下。 -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/pageHotkeys"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:paddingLeft="10dp"
-    android:paddingTop="0dp"
-    android:paddingRight="10dp"
-    android:paddingBottom="6dp">
+    android:fillViewport="true"
+    android:overScrollMode="never"
+    android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_card"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:paddingLeft="10dp"
+        android:paddingRight="10dp"
+        android:paddingBottom="4dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:paddingLeft="9dp"
+            android:paddingTop="7dp"
+            android:paddingRight="9dp"
+            android:paddingBottom="8dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="快捷键与宏"
+                    android:textColor="@color/pb_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvMacroCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0 / 24 个槽位"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:fontFamily="sans-serif-medium"
-                android:text="应用启动器"
-                android:textColor="@color/pb_text"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:letterSpacing="0.08"
-                android:text="APP LAUNCHER"
-                android:textColor="#6F7D71"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="点击立即执行，长按编辑；单步是快捷键，多步顺序执行就是宏（组合键 / 文本 / 动作 / 媒体键 / 应用）"
+                android:textColor="@color/pb_muted"
                 android:textSize="9sp" />
+
+            <LinearLayout
+                android:id="@+id/macroGrid"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:orientation="vertical" />
         </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/btnAppBrowser"
-                style="@style/PbShortcut"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp"
-                android:text="◎ 浏览器" />
-
-            <TextView
-                android:id="@+id/btnAppVscode"
-                style="@style/PbShortcut"
-                android:layout_marginLeft="8dp"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp"
-                android:text="⌘ VS Code" />
-
-            <TextView
-                android:id="@+id/btnAppBlender"
-                style="@style/PbShortcut"
-                android:layout_marginLeft="8dp"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp"
-                android:text="◈ Blender" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/btnAppTerminal"
-                style="@style/PbShortcut"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp"
-                android:text="›_ 终端" />
-
-            <TextView
-                android:id="@+id/btnAppExplorer"
-                style="@style/PbShortcut"
-                android:layout_marginLeft="8dp"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp"
-                android:text="▱ 文件管理" />
-
-            <TextView
-                android:id="@+id/btnAppSettings"
-                style="@style/PbShortcut"
-                android:layout_marginLeft="8dp"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp"
-                android:text="⚙ 系统设置" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/tvAppsHint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:lineSpacingExtra="1dp"
-            android:text="点击后在电脑上启动对应程序（真实执行）。未安装的应用会在电脑端日志记录“未找到”而不会伪造成功。"
-            android:textColor="@color/pb_muted"
-            android:textSize="10sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:lineSpacingExtra="1dp"
-            android:text="锁定、睡眠、重启、关机等系统操作，以及可自定义的快捷槽位，统一在「遥控」页。"
-            android:textColor="@color/pb_muted"
-            android:textSize="10sp" />
     </LinearLayout>
-</LinearLayout>
+</ScrollView>

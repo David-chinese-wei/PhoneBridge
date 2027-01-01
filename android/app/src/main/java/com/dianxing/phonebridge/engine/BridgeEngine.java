@@ -40,7 +40,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.26";
+    public static final String APP_VERSION = "1.2.27";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -65,6 +65,12 @@ public class BridgeEngine {
 
         /** 拨号方需要用户输入/重输 PIN（主线程回调）。 */
         void onPinRequired(String code, String message);
+
+        /** 收到电脑剪贴板文本（主线程回调）。 */
+        void onClipboardReceived(String text);
+
+        /** 收到电脑截图回传数据（主线程回调；data 为解码后的图片字节，error 非空表示电脑截屏失败）。 */
+        void onPcScreenshot(String id, String mime, byte[] data, String error);
     }
 
     private final Context appCtx;
@@ -871,10 +877,29 @@ public class BridgeEngine {
         if (action == null || action.length() == 0) {
             return false;
         }
+        // 「截图」统一改为电脑全屏截屏并回传手机相册（而不是只触发系统截图工具）
+        if ("screenshot".equals(action)) {
+            return requestPcScreenshot();
+        }
         String what = "launch".equals(action)
                 ? "启动应用 " + target
                 : "快捷操作 " + action;
         return sendControlInternal(Messages.controlPcAction(action, target), what);
+    }
+
+    /** 请求电脑全屏截图：电脑以 screenshot_data 回传，手机端收到后保存到相册。 */
+    public boolean requestPcScreenshot() {
+        return sendControlInternal(Messages.controlPcScreenshot(), "电脑截屏");
+    }
+
+    /** 手机 → 电脑：把手机复制的文本同步到电脑剪贴板。 */
+    public boolean sendClipboard(String text) {
+        if (text == null || text.length() == 0) {
+            return false;
+        }
+        // 控制帧长度保护：超长文本截断，避免单帧过大拖垮控制通道
+        String t = text.length() > 20000 ? text.substring(0, 20000) : text;
+        return sendControlInternal(Messages.controlClipboard(t), "同步剪贴板（" + t.length() + " 字符）");
     }
 
     /** 在电脑上启动应用（browser / vscode / blender / terminal / explorer / settings）。 */
@@ -1405,13 +1430,29 @@ public class BridgeEngine {
     }
 
     /** 拨号方收到 pin_required / pin_invalid 后，使用新 PIN 在同一连接重发 HELLO。 */
-    public void retryPin(String pin) {
+    public boolean retryPin(String pin) {
         prefs.setPin(pin);
-        BridgeConnection c = conn;
-        if (c != null) {
-            Log.i(TAG, "使用新 PIN 重试握手");
-            c.retryHello(pin);
+        boolean sent = false;
+        for (BridgeConnection c : snapshotAllConnections()) {
+            try {
+                if (c.retryHello(pin)) {
+                    sent = true;
+                }
+            } catch (Throwable ignore) {
+                // 单条链路失败不影响其它链路
+            }
         }
+        if (sent) {
+            Log.i(TAG, "使用新 PIN 重试握手");
+            return true;
+        }
+        // 旧会话已经结束/已握手完成：按当前配置用新 PIN 重新发起连接
+        Log.w(TAG, "没有等待 PIN 的会话，使用新 PIN 重新发起连接");
+        if (state != STATE_IDLE) {
+            disconnect();
+        }
+        connect();
+        return state != STATE_IDLE;
     }
 
     private BridgeConnection.LocalInfo buildLocalInfo() {
@@ -1627,7 +1668,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.26、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.27、蓝牙已开启且已配对");
             }
             if (mode == MODE_USB || "usb".equals(primaryLinkName)) {
                 return prefs.isUsbDirectMode()
@@ -2420,7 +2461,14 @@ public class BridgeEngine {
             return;
         }
         String cmd = c.optString("command", "");
-        Log.i(TAG, "收到 CONTROL: " + c.toString());
+        if (Messages.CMD_SCREENSHOT_DATA.equals(cmd)) {
+            Log.i(TAG, "收到 CONTROL: screenshot_data " + c.optInt("width", 0) + "x" + c.optInt("height", 0)
+                    + " (" + c.optString("data", "").length() + " base64 字符)");
+        } else if (Messages.CMD_CLIPBOARD.equals(cmd)) {
+            Log.i(TAG, "收到 CONTROL: clipboard (" + c.optString("text", "").length() + " 字符)");
+        } else {
+            Log.i(TAG, "收到 CONTROL: " + c.toString());
+        }
         if (Messages.CMD_LINK_STATUS.equals(cmd)) {
             lastLinkStatus = c;
             notifyChanged();
@@ -2541,6 +2589,30 @@ public class BridgeEngine {
                 Log.i(TAG, "收到 request_keyframe，已请求 H.264 编码器立即输出 IDR");
             } catch (Throwable t) {
                 Log.w(TAG, "request_keyframe 处理失败: " + t.getMessage());
+            }
+        } else if (Messages.CMD_CLIPBOARD.equals(cmd)) {
+            String text = c.optString("text", "");
+            if (text != null && text.length() > 0) {
+                Listener l = listener;
+                if (l != null) {
+                    l.onClipboardReceived(text);
+                }
+            }
+        } else if (Messages.CMD_SCREENSHOT_DATA.equals(cmd)) {
+            Messages.ScreenshotData sd = Messages.ScreenshotData.fromJson(c);
+            byte[] bytes = new byte[0];
+            if (sd.error.length() == 0) {
+                try {
+                    bytes = android.util.Base64.decode(sd.data, android.util.Base64.DEFAULT);
+                } catch (Throwable t) {
+                    sd.error = "截图数据解码失败: " + t.getMessage();
+                }
+            }
+            Log.i(TAG, "电脑截图: " + sd.width + "x" + sd.height + " " + bytes.length + " 字节"
+                    + (sd.error.length() > 0 ? " 失败: " + sd.error : ""));
+            Listener l = listener;
+            if (l != null) {
+                l.onPcScreenshot(sd.id, sd.mime, bytes, sd.error);
             }
         } else if (Messages.CMD_SET_SPEAKER_CONFIG.equals(cmd)) {
             // 协议中 set_speaker_config 为手机→电脑方向；若电脑发来则按请求重启播放并回发实际状态

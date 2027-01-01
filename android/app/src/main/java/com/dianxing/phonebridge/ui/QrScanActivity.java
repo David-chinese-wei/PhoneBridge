@@ -38,7 +38,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * 扫码配对：Camera1 预览 + zxing MultiFormatReader 解码 QR_CODE。
- * 识别 phonebridge://pair?ip=..&port=..&pin=..&id=..&name=.. 后通过 Intent 返回字段。
+ * 识别 phonebridge://pair?ip=..&port=..&pin=..&id=..&name=..[&bt=..&btn=..] 后通过 Intent 返回字段：
+ * 同时支持 Wi-Fi 局域网（ip/port）与蓝牙（bt/btn）两种链路配对信息。
  */
 @SuppressWarnings("deprecation")
 public class QrScanActivity extends Activity implements SurfaceHolder.Callback {
@@ -47,6 +48,8 @@ public class QrScanActivity extends Activity implements SurfaceHolder.Callback {
     public static final String EXTRA_PIN = "pin";
     public static final String EXTRA_ID = "id";
     public static final String EXTRA_NAME = "name";
+    public static final String EXTRA_BT = "bt";
+    public static final String EXTRA_BT_NAME = "btName";
 
     private static final String TAG = "QrScan";
     private static final int REQ_CAMERA = 91;
@@ -312,13 +315,16 @@ public class QrScanActivity extends Activity implements SurfaceHolder.Callback {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                Log.i(TAG, "识别到配对信息: " + uri.name + " " + uri.ip + ":" + uri.port + (uri.pin.length() > 0 ? "（含 PIN）" : ""));
+                Log.i(TAG, "识别到配对信息: " + uri.name + " " + uri.ip + ":" + uri.port
+                        + (uri.bt.length() > 0 ? " 蓝牙 " + uri.bt : "") + (uri.pin.length() > 0 ? "（含 PIN）" : ""));
                 Intent data = new Intent();
                 data.putExtra(EXTRA_IP, uri.ip);
                 data.putExtra(EXTRA_PORT, uri.port);
                 data.putExtra(EXTRA_PIN, uri.pin);
                 data.putExtra(EXTRA_ID, uri.id);
                 data.putExtra(EXTRA_NAME, uri.name);
+                data.putExtra(EXTRA_BT, uri.bt);
+                data.putExtra(EXTRA_BT_NAME, uri.btName);
                 setResult(RESULT_OK, data);
                 finish();
             }

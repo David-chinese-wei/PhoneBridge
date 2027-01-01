@@ -158,10 +158,26 @@ public static class LocalNetwork
         return list;
     }
 
-    /// <summary>二维码配对 URI：phonebridge://pair?ip=...&amp;port=...&amp;pin=...&amp;id=...&amp;name=...（pin 为空省略，name 做 URL 编码）。</summary>
-    public static string BuildPairingUri(string ip, int port, string? pin, string serverId, string name)
+    /// <summary>把 WinRT 蓝牙地址（ulong，低 48 位）格式化为 AA:BB:CC:DD:EE:FF；0 返回空串。</summary>
+    public static string FormatBluetoothAddress(ulong address)
     {
-        var sb = new System.Text.StringBuilder(128);
+        if (address == 0) return string.Empty;
+        var parts = new string[6];
+        for (int i = 0; i < 6; i++)
+        {
+            parts[5 - i] = ((address >> (8 * i)) & 0xFF).ToString("X2");
+        }
+        return string.Join(":", parts);
+    }
+
+    /// <summary>
+    /// 二维码配对 URI：phonebridge://pair?ip=...&amp;port=...&amp;pin=...&amp;id=...&amp;name=...[&amp;bt=...&amp;btn=...]
+    /// （pin 为空省略，name/btn 做 URL 编码；bt=电脑蓝牙适配器 MAC，btn=电脑蓝牙名称，手机扫码后可选择 Wi-Fi 局域网或蓝牙连接）。
+    /// </summary>
+    public static string BuildPairingUri(string ip, int port, string? pin, string serverId, string name,
+        string? btMac = null, string? btName = null)
+    {
+        var sb = new System.Text.StringBuilder(160);
         sb.Append("phonebridge://pair?ip=").Append(Uri.EscapeDataString(ip ?? string.Empty));
         sb.Append("&port=").Append(port);
         if (!string.IsNullOrEmpty(pin))
@@ -171,6 +187,16 @@ public static class LocalNetwork
 
         sb.Append("&id=").Append(Uri.EscapeDataString(serverId ?? string.Empty));
         sb.Append("&name=").Append(Uri.EscapeDataString(name ?? string.Empty));
+        if (!string.IsNullOrEmpty(btMac))
+        {
+            sb.Append("&bt=").Append(Uri.EscapeDataString(btMac));
+        }
+
+        if (!string.IsNullOrEmpty(btName))
+        {
+            sb.Append("&btn=").Append(Uri.EscapeDataString(btName));
+        }
+
         return sb.ToString();
     }
 }
