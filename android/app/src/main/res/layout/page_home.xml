@@ -75,7 +75,7 @@
                         android:fontFamily="sans-serif-medium"
                         android:text="—%"
                         android:textColor="@color/pb_lime"
-                        android:textSize="30sp"
+                        android:textSize="26sp"
                         android:textStyle="bold" />
 
                     <LinearLayout
@@ -90,7 +90,7 @@
                             android:layout_height="wrap_content"
                             android:text="处理器总利用率"
                             android:textColor="@color/pb_text"
-                            android:textSize="11sp" />
+                            android:textSize="10sp" />
 
                         <TextView
                             android:id="@+id/tvPcCpuHint"
@@ -101,34 +101,52 @@
                             android:singleLine="true"
                             android:text="连接电脑后实时采样"
                             android:textColor="@color/pb_muted"
-                            android:textSize="9sp" />
+                            android:textSize="8sp" />
                     </LinearLayout>
 
                     <TextView
                         android:id="@+id/tvPcGpu"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginLeft="8dp"
+                        android:layout_marginLeft="10dp"
                         android:fontFamily="sans-serif-medium"
+                        android:singleLine="true"
                         android:text="—%"
                         android:textColor="@color/pb_lime"
-                        android:textSize="22sp"
+                        android:textSize="20sp"
                         android:textStyle="bold" />
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginLeft="2dp"
-                        android:layout_marginBottom="5dp"
-                        android:text="GPU\n利用率"
-                        android:textColor="@color/pb_text"
-                        android:textSize="9sp" />
+                        android:layout_marginLeft="3dp"
+                        android:layout_marginBottom="3dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:singleLine="true"
+                            android:text="GPU 利用率"
+                            android:textColor="@color/pb_text"
+                            android:textSize="10sp" />
+
+                        <TextView
+                            android:id="@+id/tvPcGpuHint"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:singleLine="true"
+                            android:text="任务管理器同源"
+                            android:textColor="@color/pb_muted"
+                            android:textSize="8sp" />
+                    </LinearLayout>
 
                     <com.dianxing.phonebridge.ui.SparklineView
                         android:id="@+id/sparkCpu"
                         android:layout_width="0dp"
                         android:layout_height="28dp"
-                        android:layout_marginLeft="6dp"
+                        android:layout_marginLeft="4dp"
                         android:layout_weight="1" />
                 </LinearLayout>
 

@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、极端网络抖动仍可能造成音频欠载、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.29`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.30`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -45,6 +45,10 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.30（2027-01-01）
+
+- **总览 GPU 利用率标签加粗清晰化**：GPU 读数旁改为与 CPU 一致的两行标签「GPU 利用率 / 任务管理器同源」（11sp + 9sp，单行不再折成「GPU / 利用率」），与左侧 `处理器总利用率` 对齐，未连接时提示「连接电脑后显示」，连接后显示实时 GPU 百分比。
 
 ### 1.2.29（2027-01-01）
 
@@ -341,8 +345,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：只需安装 `PhoneBridge-1.2.29.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.29.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
+- **Android**：只需安装 `PhoneBridge-1.2.30.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.30.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
 - **Linux**：源码保留在仓库，当前 Release 只提供 Windows 与 Android 的安装文件，不额外分发 Linux 包。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）

@@ -99,7 +99,7 @@ public class MainActivity extends Activity {
     private int currentPage = 0;
 
     // 总览
-    private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcGpu, tvPcUptime, tvPcMode;
+    private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcGpu, tvPcGpuHint, tvPcUptime, tvPcMode;
     private SparklineView sparkCpu;
     private final ArrayDeque<Float> cpuHistory = new ArrayDeque<Float>();
     private long lastPcStatsAt = -1;
@@ -322,6 +322,7 @@ public class MainActivity extends Activity {
         tvPcCpuHint = (TextView) findViewById(R.id.tvPcCpuHint);
         tvPcMem = (TextView) findViewById(R.id.tvPcMem);
         tvPcGpu = (TextView) findViewById(R.id.tvPcGpu);
+        tvPcGpuHint = (TextView) findViewById(R.id.tvPcGpuHint);
         tvPcUptime = (TextView) findViewById(R.id.tvPcUptime);
         tvPcMode = (TextView) findViewById(R.id.tvPcMode);
         sparkCpu = (SparklineView) findViewById(R.id.sparkCpu);
@@ -1537,6 +1538,7 @@ public class MainActivity extends Activity {
                 tvPcMem.setText("—");
             }
             tvPcGpu.setText(Math.round(pc.gpuPercent) + "%");
+            tvPcGpuHint.setText(fromTaskManager ? "任务管理器同源" : "实时采样");
             tvPcUptime.setText(formatUptimeSec(pc.uptimeSec));
             stylePill(tvPcLiveBadge, "● 实时", R.drawable.bg_pill_ok, Color.parseColor("#7EE0A0"));
             if (cpuHistory.size() >= 2) {
@@ -1553,6 +1555,7 @@ public class MainActivity extends Activity {
             tvPcCpuHint.setText("连接电脑后实时采样");
             tvPcMem.setText("—");
             tvPcGpu.setText("—%");
+            tvPcGpuHint.setText("连接电脑后显示");
             tvPcUptime.setText("—");
             stylePill(tvPcLiveBadge, "无数据", R.drawable.bg_pill_idle, Color.parseColor("#98A69A"));
             if (cpuHistory.isEmpty()) {
@@ -1606,7 +1609,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.29、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.30、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -1917,7 +1920,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.29";
+            return "1.2.30";
         }
     }
 
