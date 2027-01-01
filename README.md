@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、极端网络抖动仍可能造成音频欠载、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.27`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.28`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -45,6 +45,14 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.28（2027-01-01）
+
+- **总览页桌面小工具瘦身**：移除卡片里的「快捷操作」行（截图 / 显示桌面 / 任务管理器 / 静音）及底部提示，卡片高度按内容自适应（翻页时钟 / 音乐播放器两个入口保留）；电脑截屏仍可在「快捷键」页用宏触发。
+- **总览页新增 GPU 利用率**：电脑实时监控卡片底部改为四列：内存占用 / GPU 利用率 / 运行时间 / 在线链路，GPU 数据与任务管理器同源。
+- **CPU 利用率改为任务管理器同源口径**：电脑端直接读取任务管理器「性能 → CPU」使用的 PDH 计数器 `\Processor Information(_Total)\% Processor Utility`（含睿频/频率加权，不再使用 GetSystemTimes 的 Processor Time 算法）；若个别系统缺少该计数器，再依次回退 PDH 的 `\Processor Information(_Total)\% Processor Time`、`\Processor(_Total)\% Processor Time`，最后才回退 Win32。手机端总览提示会显示「任务管理器同源」。
+- **修复 GPU 利用率明显偏高**：任务管理器口径是先按「引擎」（同一显卡同一 eng/engtype）把各进程的利用率相加，再取最忙的那个引擎；旧实现把所有引擎（3D/Copy/Compute/Video…）直接相加导致数值约为任务管理器的 2 倍，现按引擎分组取最大值，并每 10 秒补抓新建的 GPU 引擎实例，实测与任务管理器「性能 → GPU」显示一致。
+- 电脑端日志新增「电脑状态数据源（CPU / GPU / GPU 引擎计数器数量）」，便于核对数据来源。
 
 ### 1.2.27（2027-01-01）
 
@@ -327,8 +335,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：只需安装 `PhoneBridge-1.2.27.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.27.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
+- **Android**：只需安装 `PhoneBridge-1.2.28.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.28.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
 - **Linux**：源码保留在仓库，当前 Release 只提供 Windows 与 Android 的安装文件，不额外分发 Linux 包。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）

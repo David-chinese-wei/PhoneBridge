@@ -99,7 +99,7 @@ public class MainActivity extends Activity {
     private int currentPage = 0;
 
     // 总览
-    private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcUptime, tvPcMode;
+    private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcGpu, tvPcUptime, tvPcMode;
     private SparklineView sparkCpu;
     private final ArrayDeque<Float> cpuHistory = new ArrayDeque<Float>();
     private long lastPcStatsAt = -1;
@@ -321,6 +321,7 @@ public class MainActivity extends Activity {
         tvPcCpu = (TextView) findViewById(R.id.tvPcCpu);
         tvPcCpuHint = (TextView) findViewById(R.id.tvPcCpuHint);
         tvPcMem = (TextView) findViewById(R.id.tvPcMem);
+        tvPcGpu = (TextView) findViewById(R.id.tvPcGpu);
         tvPcUptime = (TextView) findViewById(R.id.tvPcUptime);
         tvPcMode = (TextView) findViewById(R.id.tvPcMode);
         sparkCpu = (SparklineView) findViewById(R.id.sparkCpu);
@@ -960,19 +961,6 @@ public class MainActivity extends Activity {
                 openPlayer();
             }
         });
-        // 总览 · 桌面小工具里的电脑快捷操作
-        findViewById(R.id.btnHomeShot).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { runQuickAction("pc", "screenshot", "截图"); }
-        });
-        findViewById(R.id.btnHomeDesktop).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { runQuickAction("pc", "show_desktop", "显示桌面"); }
-        });
-        findViewById(R.id.btnHomeTaskMgr).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { runQuickAction("pc", "task_manager", "任务管理器"); }
-        });
-        findViewById(R.id.btnHomeMute).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { runQuickAction("media", "mute", "静音切换"); }
-        });
 
         // 相机预览 Surface
         svPreview.getHolder().addCallback(new SurfaceHolder.Callback() {
@@ -1541,12 +1529,14 @@ public class MainActivity extends Activity {
                 }
             }
             tvPcCpu.setText(Math.round(pc.cpuPercent) + "%");
-            tvPcCpuHint.setText("实时采样 · 最近 60 点趋势");
+            boolean fromTaskManager = pc.statsSource != null && pc.statsSource.startsWith("任务管理器");
+            tvPcCpuHint.setText((fromTaskManager ? "任务管理器同源" : "实时采样") + " · 最近 60 点趋势");
             if (pc.memTotalMb > 0) {
-                tvPcMem.setText(String.format(Locale.US, "%.1f / %.1f GB", pc.memUsedMb / 1024.0, pc.memTotalMb / 1024.0));
+                tvPcMem.setText(String.format(Locale.US, "%.1f/%.1f GB", pc.memUsedMb / 1024.0, pc.memTotalMb / 1024.0));
             } else {
                 tvPcMem.setText("—");
             }
+            tvPcGpu.setText(Math.round(pc.gpuPercent) + "%");
             tvPcUptime.setText(formatUptimeSec(pc.uptimeSec));
             stylePill(tvPcLiveBadge, "● 实时", R.drawable.bg_pill_ok, Color.parseColor("#7EE0A0"));
             if (cpuHistory.size() >= 2) {
@@ -1560,8 +1550,9 @@ public class MainActivity extends Activity {
             }
         } else {
             tvPcCpu.setText("—%");
-            tvPcCpuHint.setText("连接电脑后实时采样 CPU / 内存 / 网络");
+            tvPcCpuHint.setText("连接电脑后实时采样 CPU / GPU / 内存");
             tvPcMem.setText("—");
+            tvPcGpu.setText("—");
             tvPcUptime.setText("—");
             stylePill(tvPcLiveBadge, "无数据", R.drawable.bg_pill_idle, Color.parseColor("#98A69A"));
             if (cpuHistory.isEmpty()) {
@@ -1615,7 +1606,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.27、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.28、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -1926,7 +1917,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.27";
+            return "1.2.28";
         }
     }
 
@@ -3145,21 +3136,6 @@ public class MainActivity extends Activity {
         } else if (ShortcutMacro.TYPE_MEDIA.equals(step.type)) {
             e.sendMediaKey(step.value == null ? "" : step.value);
         }
-    }
-
-    /** 总览桌面小工具里的电脑快捷操作（截图 / 显示桌面 / 任务管理器 / 静音）。 */
-    private void runQuickAction(String kind, String value, String label) {
-        if (engine == null || !engine.isConnected()) {
-            toast("未连接电脑");
-            return;
-        }
-        if ("screenshot".equals(value)) {
-            boolean ok = engine.requestPcScreenshot();
-            toast(ok ? "正在截取电脑屏幕，完成后自动保存到手机相册" : "发送失败");
-            return;
-        }
-        boolean ok = "media".equals(kind) ? engine.sendMediaKey(value) : engine.sendPcAction(value);
-        toast(ok ? ("已发送：" + label) : "发送失败");
     }
 
     /** 预览页的麦克风/扬声器分贝表：RMS(0..1) → dBFS（显示 -60..0 dB），进度条同区间映射到 0..1000。 */

@@ -71,6 +71,7 @@ public sealed class BridgeEngine : IDisposable
     private readonly KeyboardVolumeHook _keyboardVolume = new();
     private BluetoothRfcommServer? _btServer;
     private long _lastPcStatsTick;
+    private string _lastStatsSource = string.Empty;
     private long _lastMediaQueryTick;
     private long _lastMediaAtTick;
     private WindowsMediaSession.MediaSessionInfo _lastMedia = new();
@@ -1749,6 +1750,12 @@ public sealed class BridgeEngine : IDisposable
             {
                 _lastPcStatsTick = nowTick;
                 PcStatsSnapshot pc = _pcStats.Sample();
+                if (!string.Equals(_lastStatsSource, pc.StatsSource, StringComparison.Ordinal))
+                {
+                    _lastStatsSource = pc.StatsSource;
+                    AppLog.Info($"电脑状态数据源: {pc.StatsSource}（CPU={pc.CpuPercent:0.0}% GPU={pc.GpuPercent:0.0}% GPU引擎计数器={_pcStats.GpuCounterCount}）");
+                }
+
                 _scheduler.SendControl(new ControlMessage
                 {
                     Command = "pc_stats",

@@ -33,9 +33,11 @@ public sealed class PcStatsSnapshot
 }
 
 /// <summary>
-/// Windows 系统状态采集：CPU 使用率（GetSystemTimes 差值）、内存（GlobalMemoryStatusEx）、
-/// 网络吞吐（NetworkInterface 字节计数差值）、系统盘容量（DriveInfo）、CPU 频率与逻辑处理器数、主机名与系统版本。
-/// 无第三方依赖；首次调用 CPU / 网络返回 0，之后正常。
+/// Windows 系统状态采集：CPU 利用率与 GPU 利用率优先走 PDH 任务管理器同源计数器
+/// （\Processor Information(_Total)\% Processor Utility、\GPU Engine(*)\Utilization Percentage），
+/// 与任务管理器「性能」页显示口径一致；PDH 不可用时 CPU 回退 GetSystemTimes 差值。
+/// 内存（GlobalMemoryStatusEx）、网络吞吐（NetworkInterface 字节计数差值）、系统盘容量（DriveInfo）、
+/// CPU 频率与逻辑处理器数、主机名与系统版本。无第三方依赖；首次调用 CPU / 网络返回 0，之后正常。
 /// </summary>
 public sealed class PcStatsProvider : IDisposable
 {
@@ -86,6 +88,9 @@ public sealed class PcStatsProvider : IDisposable
 
     private string _osCaption = string.Empty;
     private int _cpuFreqMhz;
+
+    /// <summary>已注册的 GPU 引擎实例计数器数量（诊断用）。</summary>
+    public int GpuCounterCount => _tm.GpuCounterCount;
 
     public PcStatsSnapshot Sample()
     {
