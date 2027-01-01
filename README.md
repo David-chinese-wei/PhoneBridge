@@ -9,12 +9,12 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、极端网络抖动仍可能造成音频欠载、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.22`），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.23`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
 - 📷 **摄像头**：手机摄像头 → 电脑实时预览 + 虚拟摄像头（可在 OBS / Zoom / Teams / 浏览器中选择）
-- 🎤 **麦克风**：手机麦克风 → 电脑虚拟麦克风（配合免费驱动 VB-CABLE，系统应用可直接选用）
+- 🎤 **麦克风**：手机麦克风 → 电脑虚拟麦克风（Windows 安装程序会自动安装 VB-CABLE 基础版驱动，系统应用可直接选用）
 - 🔊 **扬声器**：电脑系统声音（WASAPI Loopback）→ 手机扬声器/耳机实时回放
 - 🖱️ **触控板 + ⌨️ 电脑键盘**（v1.2.4 大改版）：
   - **触控板**：参考虚拟触控板界面重制，深色触控区 + 左侧快捷工具栏（剪贴板直发粘贴、Ctrl+X、Ctrl+Z、后退/前进 Alt+←/→）+ 右上灵敏度/旋转/键盘按钮 + 左/右键小按钮，支持多指触控与系统手势；安装包自带并**自动安装虚拟精确式触控板驱动**（也可无驱动降级）。
@@ -45,6 +45,13 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
 
+### 1.2.23（2027-01-01）
+
+- **彻底修复「麦克风被扬声器放出来」**：1.2.22 依赖的软件回声消除没有覆盖虚拟麦克风 120ms 预缓冲，导致开麦时自己的声音仍会混进电脑声音回传。Windows 11（build 20348+）现改用系统原生的**进程回环**捕获系统声音，并排除 PhoneBridge 自身进程树——手机麦克风只写入 CABLE Output 虚拟麦克风，不会再出现在电脑→手机的声音回传里，麦克风和扬声器可以同时开启。
+- **旧系统安全兜底**：Windows 10 等不支持进程回环的系统，若默认输出是 VB-CABLE 且麦克风开启，会自动暂停这一路系统声音回传，宁可暂时不回传也绝不把麦克风播回来；关闭麦克风后恢复正常。
+- **麦克风灵敏度提升**：手机端采集增加 2 倍固定增益+限幅，继续使用 VOICE_COMMUNICATION 的硬件回声消除/降噪，更轻的说话声更容易被电脑识别。
+- **安装包真正一体化**：PhoneBridge-Setup.exe 内置并自动静默安装/注册 VB-CABLE 基础版驱动（官方原包未修改，来源 www.vb-cable.com，Donationware）、虚拟触控板驱动、DirectShow softcam 虚拟摄像头注册，以及 Windows 11「PhoneBridge Camera」媒体源 COM 注册。用户只需要一个 Setup.exe + 一个 APK，不再需要另外下载驱动。
+- 发布页只保留 Windows 安装程序与 Android APK 两个安装文件；源码、便携目录仍保留在仓库用于开发。
 ### 1.2.22（2027-01-01）
 
 - **扬声器 / 麦克风跑不满的真正根因（已定位并修复）**：VB-CABLE 回环的软件回声消除原先在 WASAPI 采集线程上跑 48kHz × 4096 阶 NLMS。实测打开麦克风后，回环块率从 50 块/秒掉到约 41 块/秒，扬声器 PCM 只能到约 1.2Mbps、听起来断续。现改为 24kHz 抽取域 × 2048 阶（仍覆盖约 85ms 回声延迟），计算量降约 4 倍：麦克风+扬声器同时开启时回环回到 48~51 块/秒，扬声器约 1.5~1.6Mbps、麦克风 44.1kHz 单声道约 704kbps（标称 705.6kbps）。
@@ -273,20 +280,20 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：安装 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-1.2.16.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：运行 GitHub Releases 或 `binaries` 分支中的 `PhoneBridge-Setup-1.2.16.exe`（含内置 ADB、H.264 解码库、虚拟触控板驱动与安装器，自包含 .NET 运行时）。驱动为自签名证书，安装时会导入本地计算机受信任根证书与发布者（仅影响本软件签名信任链）。
-- **Linux（x86_64）**：从 GitHub Releases `v1.2.16` 选择 `PhoneBridge-1.2.16-linux-x64.AppImage`（免安装，需 FUSE；无 FUSE 可加 `--appimage-extract-and-run`）、`phonebridge_1.2.16_amd64.deb`（`sudo apt install ./phonebridge_1.2.16_amd64.deb`，附带 `/dev/uinput` udev 规则）或 `PhoneBridge-1.2.16-linux-x64.tar.gz`（解压即运行 `PhoneBridge-linux-x64/PhoneBridge`）。触控板/键盘优先 `/dev/uinput`（Wayland/X11 通用），无权限时自动降级 X11 XTest；蓝牙需 BlueZ（SPP RFCOMM，兼容 4.2+）。
+- **Android**：只需安装 `PhoneBridge-1.2.23.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.23.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
+- **Linux**：源码保留在仓库，当前 Release 只提供 Windows 与 Android 的安装文件，不额外分发 Linux 包。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
 
 | 目标 | 需要做的事 |
 |------|-----------|
 | 摄像头（预览） | 无需额外组件，连接后打开“摄像头”模块即可看到画面 |
-| 虚拟摄像头（给 OBS/Zoom/Teams 用） | Windows 端“设置 → 虚拟设备 → 注册虚拟摄像头”（弹出 UAC 确认）。注册后任何支持 DirectShow 摄像头的应用（OBS 的“视频捕获设备”、Zoom、Teams、浏览器等）里会出现设备 **DirectShow Softcam**，选择它即可 |
-| 虚拟麦克风（给系统/会议软件用） | 自行安装免费的 [VB-CABLE](https://vb-audio.com/Cable/)；PhoneBridge 会自动识别 VB-CABLE 的播放端点（兼容旧版 `CABLE Input` 与 Pack45 的 `CABLE Input (VB-Audio Virtual Cable)` 命名）并写入手机麦克风音频，应用中选择录音设备 `CABLE Output` |
+| 虚拟摄像头（给 OBS/Zoom/Teams 用） | Setup 已自动注册 DirectShow softcam 与 Windows 11「PhoneBridge Camera」；如被清理可在 Windows 端“设置 → 虚拟设备”重新注册。之后在 OBS/Zoom/Teams/浏览器中选择对应摄像头即可 |
+| 虚拟麦克风（给系统/会议软件用） | Windows 安装程序会自动安装官方 [VB-CABLE](https://vb-audio.com/Cable/) 基础版驱动；PhoneBridge 会自动识别 VB-CABLE 的播放端点（兼容旧版 `CABLE Input` 与 Pack45 的 `CABLE Input (VB-Audio Virtual Cable)` 命名）并写入手机麦克风音频，应用中选择录音设备 `CABLE Output` |
 | 电脑声音回传手机 | 无需额外组件，连接后打开“扬声器”模块即可 |
 
-> 说明：PhoneBridge 不捆绑 VB-CABLE 驱动；未安装时界面会明确显示“未检测到 CABLE Input”，不会假装可用。OBS Virtual Camera 由 OBS 独占，本项目使用 MIT 协议的 softcam DirectShow 滤镜，两者不冲突。
+> 说明：PhoneBridge 安装包内置 VB-CABLE 基础版驱动原包并自动安装；VB-CABLE 是 VB-Audio 的 Donationware（来源 www.vb-cable.com），如果它对你有帮助，建议向 VB-Audio 捐赠。若驱动安装后尚未生效，请重启电脑一次；未检测到时界面会明确显示“未检测到 CABLE Input”，不会假装可用。OBS Virtual Camera 由 OBS 独占，本项目使用 MIT 协议的 softcam DirectShow 滤镜，两者不冲突。
 
 ### 3. 连接
 

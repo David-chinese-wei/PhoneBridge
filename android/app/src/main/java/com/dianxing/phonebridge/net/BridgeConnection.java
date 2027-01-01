@@ -59,7 +59,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.22";
+        public String appVersion = "1.2.23";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 

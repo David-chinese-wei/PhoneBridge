@@ -5,7 +5,7 @@
 .DESCRIPTION
     - 自动定位 .NET 8 SDK（优先 E:\phonebridge-tools\dotnet\dotnet.exe）
     - 发布自包含 win-x64 到 dist\PhoneBridge-win-x64
-    - 生成 dist\PhoneBridge-1.2.22-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
+    - 生成 dist\PhoneBridge-1.2.23-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
 
 .PARAMETER Proxy
     可选 HTTP 代理（如 http://127.0.0.1:7890），用于 NuGet 还原。
@@ -152,7 +152,17 @@ if (Test-Path $licDir) { Copy-Item $licDir (Join-Path $publishDir "third-party-l
 $docsDir = Join-Path $root "docs"
 if (Test-Path $docsDir) { Copy-Item $docsDir (Join-Path $publishDir "docs") -Recurse -Force }
 
-$zip = Join-Path $distRoot "PhoneBridge-1.2.22-win-x64-portable.zip"
+# 官方 VB-CABLE 基础版驱动包（原样不修改，随安装程序一起分发；来源 www.vb-cable.com，Donationware）
+$vbCableZip = Join-Path $root "drivers\windows\VBCable\VBCABLE_Driver_Pack46.zip"
+if (Test-Path $vbCableZip) {
+    $vbCableDir = Join-Path $publishDir "vbcable"
+    New-Item -ItemType Directory -Force -Path $vbCableDir | Out-Null
+    Expand-Archive -Path $vbCableZip -DestinationPath $vbCableDir -Force
+} else {
+    Write-Host "警告：未找到 $vbCableZip，安装包将不包含 VB-CABLE 驱动" -ForegroundColor Yellow
+}
+
+$zip = Join-Path $distRoot "PhoneBridge-1.2.23-win-x64-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zip -CompressionLevel Optimal
 

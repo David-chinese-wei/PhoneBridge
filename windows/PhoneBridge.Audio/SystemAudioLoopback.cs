@@ -27,7 +27,7 @@ public sealed class SystemAudioLoopback : IDisposable
     private readonly object _sync = new();
     private readonly object _levelSync = new();
 
-    private WasapiLoopbackCapture? _capture;
+    private IWaveIn? _capture;
     private MMDevice? _captureDevice;
     private PcmChunker? _chunker;
     private volatile bool _stopRequested;
@@ -46,6 +46,8 @@ public sealed class SystemAudioLoopback : IDisposable
 
     public bool IsActive => _active;
     public string CaptureDeviceName { get; private set; } = "-";
+    /// <summary>当前捕获是否走了进程回环（排除 PhoneBridge 自身，因此不包含手机麦克风）。</summary>
+    public bool ProcessLoopbackActive { get; private set; }
     public string StatusText { get; private set; } = "未启动";
     public string SourceFormatText { get; private set; } = "-";
     public int TargetSampleRate => _targetRate;
@@ -112,26 +114,60 @@ public sealed class SystemAudioLoopback : IDisposable
             return false;
         }
 
-        WasapiLoopbackCapture capture;
-        try
-        {
-            capture = new WasapiLoopbackCapture(captureDevice);
-        }
-        catch (Exception ex)
+        IWaveIn capture;
+        bool processLoopback = false;
+        ProcessLoopbackCapture? processCapture = null;
+        if (ProcessLoopbackCapture.IsSupported)
         {
             try
             {
-                captureDevice.Dispose();
+                processCapture = new ProcessLoopbackCapture();
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+                Debug.WriteLine($"[SystemAudioLoopback] 进程回环初始化失败，回退默认设备回环: {ex.Message}");
+            }
+        }
+
+        if (processCapture != null)
+        {
+            capture = processCapture;
+            processLoopback = true;
+            // 进程回环与默认端点无关；仍保留已选设备用于释放，界面使用明确描述。
+            try
+            {
+                captureDevice?.Dispose();
             }
             catch
             {
                 // ignore
             }
+            captureDevice = null;
+            captureDeviceName = "系统声音（进程回环，排除 PhoneBridge 自身）";
+        }
+        else
+        {
+            try
+            {
+                capture = new WasapiLoopbackCapture(captureDevice!);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    captureDevice?.Dispose();
+                }
+                catch
+                {
+                    // ignore
+                }
 
-            _active = false;
-            StatusText = $"无法初始化系统声音回环捕获（输出设备 {captureDeviceName}）：{ex.Message}";
-            RaiseStatusChanged();
-            return false;
+                _active = false;
+                StatusText = $"无法初始化系统声音回环捕获（输出设备 {captureDeviceName}）：{ex.Message}";
+                RaiseStatusChanged();
+                return false;
+            }
         }
 
         CaptureDeviceName = captureDeviceName;
@@ -155,6 +191,7 @@ public sealed class SystemAudioLoopback : IDisposable
             _capture = capture;
             _captureDevice = captureDevice;
         }
+        ProcessLoopbackActive = processLoopback;
 
         capture.DataAvailable += OnDataAvailable;
         capture.RecordingStopped += OnRecordingStopped;
@@ -191,6 +228,7 @@ public sealed class SystemAudioLoopback : IDisposable
             }
 
             _chunker = null;
+            ProcessLoopbackActive = false;
             _active = false;
             StatusText = $"启动系统声音捕获失败（设备 {captureDeviceName}）：{ex.Message}";
             LastError = ex.Message;
@@ -274,7 +312,7 @@ public sealed class SystemAudioLoopback : IDisposable
 
     private void StopInternal(bool resetStatus)
     {
-        WasapiLoopbackCapture? capture;
+        IWaveIn? capture;
         MMDevice? device;
         lock (_sync)
         {
@@ -286,6 +324,7 @@ public sealed class SystemAudioLoopback : IDisposable
 
         _stopRequested = true;
         _active = false;
+        ProcessLoopbackActive = false;
         _chunker = null;
 
         if (capture != null)
@@ -354,7 +393,7 @@ public sealed class SystemAudioLoopback : IDisposable
             Interlocked.Increment(ref _callbacks);
             Interlocked.Add(ref _sourceBytes, e.BytesRecorded);
 
-            var capture = sender as WasapiLoopbackCapture ?? _capture;
+            IWaveIn? capture = sender as IWaveIn ?? _capture;
             WaveFormat? format = capture?.WaveFormat;
             if (format == null)
             {

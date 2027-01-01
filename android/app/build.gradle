@@ -11,8 +11,8 @@ android {
         applicationId 'com.dianxing.phonebridge'
         minSdk 23
         targetSdk 34
-        versionCode 25
-        versionName '1.2.22'
+        versionCode 26
+        versionName '1.2.23'
     }
 
     // 公开仓库不包含发布签名密钥：本地有 keystore 时用 release 签名，否则回退 debug 签名（仍可构建安装）。

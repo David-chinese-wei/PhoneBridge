@@ -15,6 +15,8 @@ import com.dianxing.phonebridge.util.Log;
  */
 public class MicStreamer {
     private static final String TAG = "Mic";
+    /** 手机麦克风经过 VOICE_COMMUNICATION 时增益偏低；固定提升 2 倍并限幅，避免远处小声完全收不到。 */
+    private static final float INPUT_GAIN = 2.0f;
 
     public interface Callback {
         void onFrame(byte[] pcm, long timestampUs);
@@ -201,11 +203,23 @@ public class MicStreamer {
                 break;
             }
             // 用单调时钟 + 固定墙钟偏移得到 Unix 微秒时间戳，避免系统时间跳变导致抖动
+            applyInputGain(buf, frame);
             long tsUs = (System.nanoTime() / 1000L) + wallClockOffsetUs - 20000L;
             Callback c = cb;
             if (c != null) {
                 c.onFrame(buf, tsUs);
             }
+        }
+    }
+
+    private static void applyInputGain(byte[] pcm, int length) {
+        for (int i = 0; i + 1 < length; i += 2) {
+            int v = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            int boosted = Math.round(v * INPUT_GAIN);
+            if (boosted > 32767) boosted = 32767;
+            else if (boosted < -32768) boosted = -32768;
+            pcm[i] = (byte) (boosted & 0xFF);
+            pcm[i + 1] = (byte) ((boosted >> 8) & 0xFF);
         }
     }
 

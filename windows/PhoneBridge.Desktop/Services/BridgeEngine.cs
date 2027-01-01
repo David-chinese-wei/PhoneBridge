@@ -2235,6 +2235,17 @@ public sealed class BridgeEngine : IDisposable
             return;
         }
 
+        // 安全兜底：如果系统不支持进程回环、只能回退到默认端点回环，且默认输出是 VB-CABLE，
+        // 那么回环流里会混入手机麦克风。此时绝不再把这一路送给扬声器，宁可回退为“开麦时暂停系统声音回传”，
+        // 也不能让用户听到自己的麦克风被播放回来。Windows 11 正常走进程回环时不会进入这里。
+        if (session.GetChannelState(StreamChannel.Microphone).IsOn
+            && _loopback != null
+            && !_loopback.ProcessLoopbackActive
+            && VirtualMicOutput.VirtualCableMatchScore(_loopback.CaptureDeviceName) >= 0)
+        {
+            return;
+        }
+
         // WiFi 链路同时走独立 UDP+Opus 音频（手机端在 UDP 活跃时自动忽略重复 TCP 包，UDP 被拦则无缝落回 TCP）
         UdpAudioLink? udp = _udpAudio;
         if (udp != null && udp.IsRunning)
@@ -2364,13 +2375,20 @@ public sealed class BridgeEngine : IDisposable
                     if (started)
                     {
                         // 默认输出是 VB-CABLE 时，回环里会混入写入 CABLE Input 的手机麦克风 → 启用 NLMS 回声消除
-                        bool vbCapture = VirtualMicOutput.VirtualCableMatchScore(_loopback.CaptureDeviceName) >= 0;
+                        // 进程回环已经排除了 PhoneBridge 自身（手机麦克风写入的虚拟麦），
+                        // 因此不需要也不应再做回声消除；只有回退到默认端点回环且该端点是 VB-CABLE 时才启用。
+                        bool vbCapture = !_loopback.ProcessLoopbackActive
+                            && VirtualMicOutput.VirtualCableMatchScore(_loopback.CaptureDeviceName) >= 0;
                         _echoCanceller.Reset();
                         _echoCanceller.Enabled = vbCapture;
                         AppLog.Info($"WASAPI 回环捕获已启动: {_loopback.StatusText}");
                         if (vbCapture)
                         {
-                            AppLog.Warn("检测到 Windows 默认输出为 VB-CABLE（CABLE Input）：已启用软件回声消除，手机麦克风不会被回传；如可在“声音设置”把默认输出改为扬声器/耳机，效果更佳");
+                            AppLog.Warn("检测到 Windows 默认输出为 VB-CABLE（CABLE Input），且系统不支持进程回环：已启用软件回声消除；建议升级 Windows 11 或把默认输出改为真实扬声器/耳机");
+                        }
+                        else if (_loopback.ProcessLoopbackActive)
+                        {
+                            AppLog.Info("系统声音采用进程回环捕获：已排除 PhoneBridge 自身，手机麦克风不会进入电脑声音回传");
                         }
                     }
                     else

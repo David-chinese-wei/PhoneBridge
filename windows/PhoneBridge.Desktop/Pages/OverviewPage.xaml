@@ -255,7 +255,7 @@
                                 <StackPanel>
                                     <TextBlock Text="未检测到 VB-CABLE（CABLE Input / VB-Audio Virtual Cable，未安装）" Foreground="{StaticResource WarningBrush}" FontSize="12" TextWrapping="Wrap" />
                                     <TextBlock Margin="0,4,0,0" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap">
-                                        <Run Text="虚拟麦克风需要免费驱动 VB-CABLE：" />
+                                        <Run Text="虚拟麦克风使用 VB-CABLE 基础版驱动（Donationware，来源 www.vb-cable.com），请运行 PhoneBridge Setup 自动安装：" />
                                         <Hyperlink NavigateUri="https://vb-audio.com/Cable/" RequestNavigate="Hyperlink_RequestNavigate" Foreground="{StaticResource AccentCyanBrush}">https://vb-audio.com/Cable/</Hyperlink>
                                     </TextBlock>
                                 </StackPanel>

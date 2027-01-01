@@ -87,13 +87,13 @@ internal static class Program
             if (opts.Uninstall)
             {
                 if (logFile != null) TryWriteLog(logFile, logLines);
-                return rc;
+                return opts.IgnoreErrors ? 0 : rc;
             }
         }
 
         rc = installer.Install(baseDir, opts.DriverDir);
         if (logFile != null) TryWriteLog(logFile, logLines);
-        return rc;
+        return opts.IgnoreErrors ? 0 : rc;
     }
 
     private static void TryWriteLog(string path, List<string> lines)
@@ -115,6 +115,7 @@ internal static class Program
         public bool Repair;
         public bool Status;
         public bool Silent;
+        public bool IgnoreErrors;
         public string? DriverDir;
         public string? StatusFile;
 
@@ -131,6 +132,7 @@ internal static class Program
                     case "--repair": o.Repair = true; break;
                     case "--status": o.Status = true; break;
                     case "--silent": o.Silent = true; break;
+                    case "--ignore-errors": o.IgnoreErrors = true; break;
                     case "--driver-dir" when i + 1 < args.Length: o.DriverDir = args[++i]; break;
                     case "--status-file" when i + 1 < args.Length: o.StatusFile = args[++i]; break;
                 }
@@ -146,6 +148,7 @@ internal static class Program
             if (Repair) parts.Add("--repair");
             if (Status) parts.Add("--status");
             parts.Add("--silent");
+            if (IgnoreErrors) parts.Add("--ignore-errors");
             if (!string.IsNullOrEmpty(DriverDir))
             {
                 parts.Add($"--driver-dir \"{DriverDir}\"");
