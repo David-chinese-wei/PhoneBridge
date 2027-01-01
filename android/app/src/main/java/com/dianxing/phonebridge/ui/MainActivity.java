@@ -100,8 +100,9 @@ public class MainActivity extends Activity {
 
     // 总览
     private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcGpu, tvPcGpuHint, tvPcUptime, tvPcMode;
-    private SparklineView sparkCpu;
+    private SparklineView sparkCpu, sparkGpu;
     private final ArrayDeque<Float> cpuHistory = new ArrayDeque<Float>();
+    private final ArrayDeque<Float> gpuHistory = new ArrayDeque<Float>();
     private long lastPcStatsAt = -1;
     private TextView btnModeWifi, btnModeUsb, btnModeBt, btnModeListen, tvConnModeBadge;
     private TextView tvBtStatus, btnBtPick, btnBtPair, tvBtHint;
@@ -326,6 +327,7 @@ public class MainActivity extends Activity {
         tvPcUptime = (TextView) findViewById(R.id.tvPcUptime);
         tvPcMode = (TextView) findViewById(R.id.tvPcMode);
         sparkCpu = (SparklineView) findViewById(R.id.sparkCpu);
+        sparkGpu = (SparklineView) findViewById(R.id.sparkGpu);
         btnModeWifi = (TextView) findViewById(R.id.btnModeWifi);
         btnModeUsb = (TextView) findViewById(R.id.btnModeUsb);
         btnModeBt = (TextView) findViewById(R.id.btnModeBt);
@@ -1528,6 +1530,10 @@ public class MainActivity extends Activity {
                 while (cpuHistory.size() > 60) {
                     cpuHistory.pollFirst();
                 }
+                gpuHistory.addLast((float) pc.gpuPercent);
+                while (gpuHistory.size() > 60) {
+                    gpuHistory.pollFirst();
+                }
             }
             tvPcCpu.setText(Math.round(pc.cpuPercent) + "%");
             boolean fromTaskManager = pc.statsSource != null && pc.statsSource.startsWith("任务管理器");
@@ -1550,6 +1556,14 @@ public class MainActivity extends Activity {
                 sparkCpu.setData(vals);
                 sparkCpuBig.setData(vals);
             }
+            if (gpuHistory.size() >= 2) {
+                float[] gvals = new float[gpuHistory.size()];
+                int i = 0;
+                for (Float f : gpuHistory) {
+                    gvals[i++] = f;
+                }
+                sparkGpu.setData(gvals);
+            }
         } else {
             tvPcCpu.setText("—%");
             tvPcCpuHint.setText("连接电脑后实时采样");
@@ -1562,9 +1576,13 @@ public class MainActivity extends Activity {
                 sparkCpu.setData(null);
                 sparkCpuBig.setData(null);
             }
+            if (gpuHistory.isEmpty()) {
+                sparkGpu.setData(null);
+            }
         }
         if (!connected) {
             cpuHistory.clear();
+            gpuHistory.clear();
             lastPcStatsAt = -1;
         }
         // 在线链路不依赖 PC 统计包，每次刷新同步，避免蓝牙/Wi-Fi 中断后显示滞后
@@ -1609,7 +1627,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.30、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.31、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -1920,7 +1938,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.30";
+            return "1.2.31";
         }
     }
 

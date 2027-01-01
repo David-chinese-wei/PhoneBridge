@@ -40,7 +40,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.30";
+    public static final String APP_VERSION = "1.2.31";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -1668,7 +1668,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.30、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.31、蓝牙已开启且已配对");
             }
             if (mode == MODE_USB || "usb".equals(primaryLinkName)) {
                 return prefs.isUsbDirectMode()
