@@ -73,10 +73,36 @@ public sealed class BridgeEngine : IDisposable
     private readonly ClipboardHistory _clipHistory = new();
     /// <summary>进程查看器采样器（手机端「进程」页按需请求时才采样，不常驻轮询）。</summary>
     private readonly ProcessSampler _processSampler = new();
-    /// <summary>电脑画面投屏采集器（手机端「投屏」页 screen_start/screen_stop 控制）。</summary>
-    private readonly ScreenStreamer _screenStreamer = new();
-    private readonly object _screenLock = new();
-    private string _screenStatus = "未投屏";
+    /// <summary>米家（小米智能家居）云端接入：扫码登录 / 设备列表 / MIoT 属性读写。</summary>
+    private readonly MiJiaService _mijia = new();
+
+    /// <summary>供设置页、米家页与手机端复用的米家服务（登录状态 / 二维码 / 设备）。</summary>
+    public MiJiaService MiJia => _mijia;
+
+    /// <summary>手机端下发米家属性设置成功时通知桌面端米家页同步开关状态。</summary>
+    public event EventHandler<MiJiaPropChangedEventArgs>? MiJiaPropChanged;
+
+    public sealed class MiJiaPropChangedEventArgs : EventArgs
+    {
+        public string Did { get; init; } = string.Empty;
+        public int Siid { get; init; }
+        public int Piid { get; init; }
+        public JsonElement Value { get; init; }
+    }
+
+    /// <summary>桌面端设置米家属性成功后，把最新状态同步到已连接手机端。</summary>
+    public void PushMiJiaPropToPhone(string did, int siid, int piid, JsonElement value)
+    {
+        _scheduler.SendControl(new ControlMessage
+        {
+            Command = "mijia_prop",
+            Did = did,
+            Siid = siid,
+            Piid = piid,
+            Ok = true,
+            Value = value,
+        });
+    }
     private int _clipboardPolling;
     private double _lastSyncedVolume = -1;
     private long _lastVolumeErrLogTick;
@@ -265,20 +291,6 @@ public sealed class BridgeEngine : IDisposable
     public bool VideoOn => IsConnected && _session!.GetChannelState(StreamChannel.Video).IsOn;
     public bool MicrophoneOn => IsConnected && _session!.GetChannelState(StreamChannel.Microphone).IsOn;
     public bool SpeakerOn => IsConnected && _session!.GetChannelState(StreamChannel.Speaker).IsOn;
-
-    /// <summary>电脑画面是否正在投屏到手机。</summary>
-    public bool ScreenStreaming => _screenStreamer.IsRunning;
-    /// <summary>投屏状态文字（真实状态：帧数 / 实测 fps / 每帧字节 / 错误原因）。</summary>
-    public string ScreenStatus
-    {
-        get
-        {
-            lock (_screenLock)
-            {
-                return _screenStatus;
-            }
-        }
-    }
 
     public ChannelState? GetChannelState(StreamChannel channel) => IsConnected ? _session!.GetChannelState(channel) : null;
 
@@ -808,7 +820,6 @@ public sealed class BridgeEngine : IDisposable
         session.MicrophoneFrameReceived += OnMicrophoneFrameReceived;
         session.ChannelChanged += OnChannelChanged;
         session.ControlReceived += OnSessionControlReceived;
-        session.ScreenStreamRequested += OnSessionScreenStreamRequested;
         session.TouchpadFrameReceived += OnSessionTouchpadFrame;
         session.KeyboardFrameReceived += OnSessionKeyboardFrame;
         session.ErrorReceived += (_, err) => AppLog.Warn($"手机端 ERROR: {err.Code} {err.Message}");
@@ -990,6 +1001,49 @@ public sealed class BridgeEngine : IDisposable
                 });
                 AppLog.Info($"剪贴板历史已回传: {_clipHistory.Count} 条");
                 break;
+            case "mijia_status":
+                // 米家登录态：只读本地凭证，无需网络
+                _ = Task.Run(() => HandleMiJiaStatus());
+                break;
+            case "mijia_login":
+                // 获取扫码登录二维码（内部含 HTTP 请求，必须离开读线程）
+                _ = Task.Run(HandleMiJiaLoginAsync);
+                break;
+            case "mijia_poll":
+                _ = Task.Run(HandleMiJiaPollAsync);
+                break;
+            case "mijia_devices":
+                _ = Task.Run(HandleMiJiaDevicesAsync);
+                break;
+            case "mijia_get":
+                {
+                    ControlMessage req = control;
+                    _ = Task.Run(() => HandleMiJiaGetAsync(req));
+                    break;
+                }
+
+            case "mijia_set":
+                {
+                    ControlMessage req = control;
+                    _ = Task.Run(() => HandleMiJiaSetAsync(req));
+                    break;
+                }
+
+            case "mijia_logout":
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        _mijia.Logout();
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn($"米家退出登录异常: {ex.Message}");
+                    }
+
+                    _scheduler.SendControl(new ControlMessage { Command = "mijia_logout", Ok = true });
+                });
+                break;
             case "volume_key":
                 if (!string.IsNullOrEmpty(control.Key))
                 {
@@ -1016,125 +1070,6 @@ public sealed class BridgeEngine : IDisposable
                 AppLog.Info($"收到控制命令: {control.Command}（PC 端已忽略）");
                 break;
         }
-    }
-
-    // ------------------------------------------------------------------
-    // 电脑画面投屏（PC → 手机）：screen_start / screen_stop → ScreenFrame 帧
-    // ------------------------------------------------------------------
-
-    /// <summary>手机端「投屏」页的启停请求。会话层只分发，抓屏与编码全部由 ScreenStreamer 完成。</summary>
-    private void OnSessionScreenStreamRequested(Session session, ControlMessage control)
-    {
-        try
-        {
-            if (string.Equals(control.Command, "screen_stop", StringComparison.Ordinal))
-            {
-                AppLog.Info("手机端请求停止电脑投屏（screen_stop）");
-                StopScreenStreaming("手机端停止");
-                SendScreenState(null);
-                RaiseStateChanged();
-                return;
-            }
-
-            Session? current = _session;
-            if (current == null || current.IsClosed)
-            {
-                AppLog.Warn("screen_start 失败：当前没有活动会话");
-                SendScreenState("当前没有活动会话");
-                return;
-            }
-
-            int quality = Math.Clamp(control.Quality ?? 70, 30, 90);
-            int fps = control.Fps ?? 15;
-            if (fps != 5 && fps != 10 && fps != 15 && fps != 20) fps = 15;
-            int maxWidth = control.MaxWidth ?? 1280;
-            if (maxWidth != 640 && maxWidth != 960 && maxWidth != 1280 && maxWidth != 1920) maxWidth = 1280;
-
-            // 已在投屏时按新参数重启（手机端切档位会直接发新的 screen_start）
-            StopScreenStreaming("按新参数重启");
-
-            if (!_screenStreamer.Start(quality, fps, maxWidth, OnScreenJpeg, OnScreenStreamFailed))
-            {
-                string err = string.IsNullOrEmpty(_screenStreamer.LastError) ? "投屏启动失败" : _screenStreamer.LastError;
-                SetScreenStatus("投屏已停止：" + err);
-                SendScreenState(err);
-                RaiseStateChanged();
-                return;
-            }
-
-            SetScreenStatus($"投屏中 {_screenStreamer.OutputWidth}x{_screenStreamer.OutputHeight} @{fps}fps q{quality}");
-            AppLog.Info($"手机请求投屏: 最大宽度 {maxWidth} / fps={fps} / quality={quality}（screen_start）");
-            SendScreenState(null);
-            RaiseStateChanged();
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn($"处理投屏请求异常: {ex.Message}");
-            StopScreenStreaming("处理异常");
-            SendScreenState(ex.Message);
-        }
-    }
-
-    /// <summary>投屏帧回调（在 ScreenStreamer 采集线程上）：把单帧 JPEG 交给当前会话发出。</summary>
-    private void OnScreenJpeg(byte[] jpeg)
-    {
-        Session? current = _session;
-        if (current == null || current.IsClosed)
-        {
-            StopScreenStreaming("会话已断开");
-            return;
-        }
-
-        if (!current.SendScreenFrame(jpeg))
-        {
-            // 发送失败（会话关闭/负载超限）立刻停流，不让采集线程空转
-            StopScreenStreaming("帧发送失败");
-            SetScreenStatus("投屏已停止：帧发送失败");
-            SendScreenState("投屏帧发送失败");
-        }
-    }
-
-    /// <summary>抓屏/编码失败回调：如实上报错误并携带 running=false 通知手机。</summary>
-    private void OnScreenStreamFailed(string error)
-    {
-        SetScreenStatus("投屏已停止：" + error);
-        AppLog.Warn($"电脑投屏异常停止: {error}");
-        SendScreenState(error);
-    }
-
-    private void StopScreenStreaming(string reason)
-    {
-        bool wasRunning = _screenStreamer.IsRunning;
-        _screenStreamer.Stop();
-        if (wasRunning)
-        {
-            AppLog.Info($"电脑投屏已停止（{reason}）：共发出 {_screenStreamer.FramesSent} 帧 / {_screenStreamer.BytesSent} 字节");
-        }
-
-        SetScreenStatus("未投屏");
-    }
-
-    private void SetScreenStatus(string status)
-    {
-        lock (_screenLock)
-        {
-            _screenStatus = status ?? string.Empty;
-        }
-    }
-
-    /// <summary>向手机回传投屏状态（screen_state）：running=true 时带真实输出分辨率与目标帧率。</summary>
-    private void SendScreenState(string? error)
-    {
-        bool running = _screenStreamer.IsRunning;
-        _ = _scheduler.SendControl(new ControlMessage
-        {
-            Command = "screen_state",
-            Running = running,
-            Width = running ? _screenStreamer.OutputWidth : null,
-            Height = running ? _screenStreamer.OutputHeight : null,
-            Fps = running ? _screenStreamer.TargetFps : null,
-            Error = string.IsNullOrEmpty(error) ? null : error,
-        });
     }
 
     private static double? TryReadDouble(Dictionary<string, JsonElement>? extra, string key)
@@ -1166,18 +1101,12 @@ public sealed class BridgeEngine : IDisposable
         session.MicrophoneFrameReceived -= OnMicrophoneFrameReceived;
         session.ChannelChanged -= OnChannelChanged;
         session.ControlReceived -= OnSessionControlReceived;
-        session.ScreenStreamRequested -= OnSessionScreenStreamRequested;
         session.TouchpadFrameReceived -= OnSessionTouchpadFrame;
         session.KeyboardFrameReceived -= OnSessionKeyboardFrame;
         _touchpad.ReleaseAll();
         _keyboard.ReleaseAll();
         session.Closed -= OnSessionClosed;
         ChannelState[] previousStates = session.GetAllChannelStates();
-        // 主会话断开时立刻停掉投屏，避免采集线程继续抓屏
-        if (ReferenceEquals(_session, session) || _session == null)
-        {
-            StopScreenStreaming("主会话断开");
-        }
         PostWork(() =>
         {
             Session? current = _session;
@@ -1296,8 +1225,6 @@ public sealed class BridgeEngine : IDisposable
             _micLevel = 0;
             _micLevelTick = Stopwatch.GetTimestamp();
         }
-
-        StopScreenStreaming("停止全部通道");
     }
 
     // ------------------------------------------------------------------
@@ -1870,6 +1797,275 @@ public sealed class BridgeEngine : IDisposable
         catch (Exception ex)
         {
             AppLog.Warn($"处理截屏请求异常: {ex.Message}");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 手机端「米家」页：云端登录 / 设备列表 / 属性读写
+    // 全部在线程池执行（Task.Run 入口），绝不占用会话读线程。
+    // ------------------------------------------------------------------
+
+    private void HandleMiJiaStatus()
+    {
+        try
+        {
+            MiJiaLoginStatus st = _mijia.Status();
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_status",
+                Ok = st.Error == null,
+                LoggedIn = st.LoggedIn,
+                ExpireMs = st.ExpireMs,
+                Error = st.Error,
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：查询登录状态失败: {ex.Message}");
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_status",
+                Ok = false,
+                LoggedIn = false,
+                ExpireMs = 0L,
+                Error = "查询米家登录状态失败：" + ex.Message,
+            });
+        }
+    }
+
+    private async Task HandleMiJiaLoginAsync()
+    {
+        try
+        {
+            MiJiaLoginStatus st = _mijia.Status();
+            if (st.LoggedIn)
+            {
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "mijia_qr",
+                    Ok = true,
+                    LoggedIn = true,
+                    ExpireMs = st.ExpireMs,
+                    Error = "米家已登录，无需重复扫码",
+                });
+                return;
+            }
+
+            MiJiaLoginStart start = await _mijia.BeginLoginAsync().ConfigureAwait(false);
+            if (!start.Ok)
+            {
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "mijia_qr",
+                    Ok = false,
+                    LoggedIn = false,
+                    Error = string.IsNullOrEmpty(start.Error) ? "获取米家登录二维码失败" : start.Error,
+                });
+                AppLog.Warn($"米家：获取登录二维码失败 — {start.Error}");
+                return;
+            }
+
+            if (start.AlreadyLoggedIn)
+            {
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "mijia_qr",
+                    Ok = true,
+                    LoggedIn = true,
+                    Error = "米家已登录，无需重复扫码",
+                });
+                return;
+            }
+
+            if (start.QrPng == null || start.QrPng.Length == 0)
+            {
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "mijia_qr",
+                    Ok = false,
+                    LoginUrl = start.LoginUrl,
+                    Error = "二维码图片生成失败",
+                });
+                return;
+            }
+
+            bool sent = _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_qr",
+                Ok = true,
+                LoggedIn = false,
+                LoginUrl = start.LoginUrl,
+                QrPng = Convert.ToBase64String(start.QrPng),
+            });
+            AppLog.Info($"米家：登录二维码已回传手机（{start.QrPng.Length} 字节，{(sent ? "发送成功" : "发送失败")}）");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：获取登录二维码异常: {ex.Message}");
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_qr",
+                Ok = false,
+                Error = "获取米家登录二维码异常：" + ex.Message,
+            });
+        }
+    }
+
+    private async Task HandleMiJiaPollAsync()
+    {
+        try
+        {
+            MiJiaPollResult r = await _mijia.PollScanAsync().ConfigureAwait(false);
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_poll",
+                Ok = string.Equals(r.Status, "ok", StringComparison.Ordinal),
+                Status = r.Status,
+                LoggedIn = string.Equals(r.Status, "ok", StringComparison.Ordinal),
+                Error = r.Error,
+            });
+            if (string.Equals(r.Status, "ok", StringComparison.Ordinal))
+            {
+                AppLog.Info("米家：手机端轮询确认扫码登录成功");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：扫码轮询异常: {ex.Message}");
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_poll",
+                Ok = false,
+                Status = "error",
+                Error = "扫码轮询异常：" + ex.Message,
+            });
+        }
+    }
+
+    private async Task HandleMiJiaDevicesAsync()
+    {
+        try
+        {
+            (List<MiJiaDeviceEntry> devices, string? error) = await _mijia.ListDevicesAsync().ConfigureAwait(false);
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_devices",
+                Ok = error == null,
+                Devices = devices,
+                Total = devices.Count,
+                Error = error,
+            });
+            AppLog.Info(error == null
+                ? $"米家：设备列表已回传手机（{devices.Count} 台）"
+                : $"米家：设备列表获取失败 — {error}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：获取设备列表异常: {ex.Message}");
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_devices",
+                Ok = false,
+                Devices = new List<MiJiaDeviceEntry>(),
+                Total = 0,
+                Error = "获取米家设备列表异常：" + ex.Message,
+            });
+        }
+    }
+
+    private async Task HandleMiJiaGetAsync(ControlMessage req)
+    {
+        string did = req.Did ?? string.Empty;
+        int siid = req.Siid ?? 2;
+        int piid = req.Piid ?? 1;
+        try
+        {
+            MiJiaPropResult r = await _mijia.GetPropAsync(did, siid, piid).ConfigureAwait(false);
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_prop",
+                Did = did,
+                Siid = siid,
+                Piid = piid,
+                Ok = r.Ok,
+                Value = r.Value,
+                Error = r.Error,
+            });
+            AppLog.Info(r.Ok
+                ? $"米家：读取属性 did={did} siid={siid} piid={piid} 成功"
+                : $"米家：读取属性 did={did} siid={siid} piid={piid} 失败 — {r.Error}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：读取属性异常: {ex.Message}");
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_prop",
+                Did = did,
+                Siid = siid,
+                Piid = piid,
+                Ok = false,
+                Error = "读取米家属性异常：" + ex.Message,
+            });
+        }
+    }
+
+    private async Task HandleMiJiaSetAsync(ControlMessage req)
+    {
+        string did = req.Did ?? string.Empty;
+        int siid = req.Siid ?? 2;
+        int piid = req.Piid ?? 1;
+        try
+        {
+            if (req.Value is not JsonElement value)
+            {
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "mijia_set",
+                    Did = did,
+                    Ok = false,
+                    Error = "缺少属性值 value",
+                });
+                return;
+            }
+
+            MiJiaPropResult r = await _mijia.SetPropAsync(did, siid, piid, value).ConfigureAwait(false);
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_set",
+                Did = did,
+                Siid = siid,
+                Piid = piid,
+                Ok = r.Ok,
+                Error = r.Error,
+            });
+            if (r.Ok)
+            {
+                MiJiaPropChanged?.Invoke(this, new MiJiaPropChangedEventArgs
+                {
+                    Did = did,
+                    Siid = siid,
+                    Piid = piid,
+                    Value = value,
+                });
+            }
+
+            AppLog.Info(r.Ok
+                ? $"米家：设置属性 did={did} siid={siid} piid={piid} → {value.GetRawText()} 成功"
+                : $"米家：设置属性 did={did} siid={siid} piid={piid} 失败 — {r.Error}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：设置属性异常: {ex.Message}");
+            _scheduler.SendControl(new ControlMessage
+            {
+                Command = "mijia_set",
+                Did = did,
+                Siid = siid,
+                Piid = piid,
+                Ok = false,
+                Error = "设置米家属性异常：" + ex.Message,
+            });
         }
     }
 

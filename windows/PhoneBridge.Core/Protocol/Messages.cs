@@ -278,12 +278,20 @@ public sealed class ControlMessage
     public int? Width { get; set; }
     public int? Height { get; set; }
     public int? Fps { get; set; }
-    /// <summary>screen_state 命令：电脑投屏是否正在运行。</summary>
     public bool? Running { get; set; }
-    /// <summary>screen_start 命令：JPEG 质量 30..90。</summary>
+    /// <summary>视频质量（JPEG 30..90）。</summary>
     public int? Quality { get; set; }
-    /// <summary>screen_start 命令：投屏最大宽度 640/960/1280/1920。</summary>
+    /// <summary>最大宽度。</summary>
     public int? MaxWidth { get; set; }
+    public string? Mode { get; set; }
+    public bool? Touch { get; set; }
+    public int? SrcWidth { get; set; }
+    public int? SrcHeight { get; set; }
+    public double? X { get; set; }
+    public double? Y { get; set; }
+    public int? Dx { get; set; }
+    public int? Dy { get; set; }
+    public int? Wheel { get; set; }
     public string? Facing { get; set; }
     public bool? On { get; set; }
     public int? SampleRate { get; set; }
@@ -361,6 +369,25 @@ public sealed class ControlMessage
     public string? Data { get; set; }
     /// <summary>screenshot_data 命令：截屏失败时的错误描述。</summary>
     public string? Error { get; set; }
+    /// <summary>mijia_status / mijia_qr 命令：是否已登录米家。</summary>
+    public bool? LoggedIn { get; set; }
+    /// <summary>mijia_status 命令：米家凭证过期时间（Unix 毫秒，0 表示未登录）。</summary>
+    public long? ExpireMs { get; set; }
+    /// <summary>mijia_qr 命令：登录二维码 PNG 的 base64。</summary>
+    public string? QrPng { get; set; }
+    /// <summary>mijia_qr 命令：二维码内容（小米登录 loginUrl）。</summary>
+    public string? LoginUrl { get; set; }
+    /// <summary>mijia_poll 命令：pending / ok / expired / error。</summary>
+    public string? Status { get; set; }
+    /// <summary>mijia_devices 命令：米家设备列表（全部来自小米云端真实数据）。</summary>
+    public List<MiJiaDeviceEntry>? Devices { get; set; }
+    /// <summary>mijia_get / mijia_set 请求：设备 did。</summary>
+    public string? Did { get; set; }
+    /// <summary>mijia_get / mijia_set 请求：MIoT 属性 siid / piid（开关默认 2 / 1）。</summary>
+    public int? Siid { get; set; }
+    public int? Piid { get; set; }
+    /// <summary>mijia_get / mijia_set 请求：属性值（布尔 / 数值 / 字符串，原样透传）。</summary>
+    public JsonElement? Value { get; set; }
     /// <summary>扩展字段（如 link_plan 的 routes / link_mbps / audio_priority）。</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
@@ -392,6 +419,22 @@ public sealed class ProcessEntry
     public string? Window { get; set; }
     /// <summary>是否受保护（关键系统进程 / PhoneBridge 自身，不允许结束）。</summary>
     public bool Protected { get; set; }
+}
+
+/// <summary>mijia_devices 响应中的单台米家设备（来自小米云端，未发现的设备不会出现）。</summary>
+public sealed class MiJiaDeviceEntry
+{
+    /// <summary>设备 did（云端唯一标识，可能为纯数字字符串）。</summary>
+    public string Did { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
+    public bool Online { get; set; } = true;
+    /// <summary>局域网 IP（米家云端未提供时为空）。</summary>
+    [JsonPropertyName("localip")]
+    public string LocalIp { get; set; } = string.Empty;
+    /// <summary>默认开关属性：siid=2 / piid=1。</summary>
+    public int Siid { get; set; } = 2;
+    public int Piid { get; set; } = 1;
 }
 
 /// <summary>ERROR（type=0x60）。</summary>

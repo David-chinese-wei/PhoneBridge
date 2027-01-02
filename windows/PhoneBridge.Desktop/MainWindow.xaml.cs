@@ -17,6 +17,7 @@ public partial class MainWindow : Window
     private readonly ProcessesPage _processesPage;
     private readonly SettingsPage _settingsPage;
     private readonly LogsPage _logsPage;
+    private readonly MiJiaPage _mijiaPage;
     private readonly UserControl[] _pages;
     private bool _forceClose;
 
@@ -31,7 +32,8 @@ public partial class MainWindow : Window
         _processesPage = new ProcessesPage(engine);
         _settingsPage = new SettingsPage(engine);
         _logsPage = new LogsPage();
-        _pages = new UserControl[] { _overviewPage, _devicesPage, _processesPage, _settingsPage, _logsPage };
+        _mijiaPage = new MiJiaPage(engine);
+        _pages = new UserControl[] { _overviewPage, _devicesPage, _processesPage, _settingsPage, _logsPage, _mijiaPage };
 
         SourceInitialized += OnSourceInitialized;
         Closing += OnWindowClosing;
@@ -67,6 +69,7 @@ public partial class MainWindow : Window
             : ReferenceEquals(sender, NavProcess) ? 2
             : ReferenceEquals(sender, NavSettings) ? 3
             : ReferenceEquals(sender, NavLogs) ? 4
+            : ReferenceEquals(sender, NavMijia) ? 5
             : 0;
         ShowPage(index);
     }
@@ -93,6 +96,9 @@ public partial class MainWindow : Window
                     break;
                 case LogsPage logs:
                     logs.OnNavigatedTo();
+                    break;
+                case MiJiaPage mijia:
+                    mijia.OnNavigatedTo();
                     break;
             }
         }

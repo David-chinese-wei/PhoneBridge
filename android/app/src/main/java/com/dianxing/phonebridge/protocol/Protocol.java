@@ -25,9 +25,7 @@ public final class Protocol {
     public static final int CH_MICROPHONE = 2;
     public static final int CH_SPEAKER = 3;
     public static final int CH_HEARTBEAT = 4;
-    /** 电脑画面投屏通道（电脑 → 手机，负载为单帧 JPEG）。 */
-    public static final int CH_SCREEN = 5;
-    public static final int CHANNEL_COUNT = 6;
+    public static final int CHANNEL_COUNT = 5;
 
     // message types
     public static final int TYPE_HELLO = 0x01;
@@ -37,8 +35,6 @@ public final class Protocol {
     public static final int TYPE_STREAM_STATE = 0x12;
     public static final int TYPE_VIDEO_FRAME = 0x20;
     public static final int TYPE_AUDIO_FRAME = 0x21;
-    /** 电脑画面投屏帧（电脑 → 手机，负载为单帧 JPEG）。 */
-    public static final int TYPE_SCREEN_FRAME = 0x22;
     public static final int TYPE_STATS = 0x30;
     public static final int TYPE_CONTROL = 0x40;
     public static final int TYPE_HEARTBEAT = 0x50;
@@ -77,7 +73,6 @@ public final class Protocol {
             case TYPE_STREAM_STATE: return "STREAM_STATE";
             case TYPE_VIDEO_FRAME: return "VIDEO_FRAME";
             case TYPE_AUDIO_FRAME: return "AUDIO_FRAME";
-            case TYPE_SCREEN_FRAME: return "SCREEN_FRAME";
             case TYPE_STATS: return "STATS";
             case TYPE_CONTROL: return "CONTROL";
             case TYPE_HEARTBEAT: return "HEARTBEAT";
@@ -97,7 +92,6 @@ public final class Protocol {
             case CH_MICROPHONE: return "MICROPHONE";
             case CH_SPEAKER: return "SPEAKER";
             case CH_HEARTBEAT: return "HEARTBEAT";
-            case CH_SCREEN: return "SCREEN";
             default: return "CH" + channel;
         }
     }

@@ -59,7 +59,7 @@ public class BridgeConnection {
         public String model = "";
         public String osVersion = "";
         public int sdk;
-        public String appVersion = "1.2.35";
+        public String appVersion = "1.2.37";
         public Messages.StreamConfigSet config = new Messages.StreamConfigSet();
     }
 
@@ -114,12 +114,6 @@ public class BridgeConnection {
 
         /** 收到电脑回传的扬声器 PCM 块（通道 SPEAKER）。 */
         void onSpeakerAudio(byte[] pcm, long timestampUs);
-
-        /**
-         * 收到电脑画面投屏帧（TYPE_SCREEN_FRAME，负载为单帧 JPEG）。
-         * 在读线程上回调：实现方必须立刻返回（只做入槽/丢弃），禁止在此解码 JPEG。
-         */
-        void onScreenFrame(byte[] jpeg, long timestampUs);
 
         void onStats(StatsSnapshot snapshot);
     }
@@ -1555,13 +1549,6 @@ public class BridgeConnection {
                 case Protocol.TYPE_VIDEO_FRAME:
                 case Protocol.TYPE_STATS:
                     break; // 手机端不消费视频/对端统计
-                case Protocol.TYPE_SCREEN_FRAME: {
-                    // 读线程只把 JPEG 交给上层单元素槽（丢旧保新）；解码必须在独立线程做
-                    if (f.payload != null && f.payload.length > 0) {
-                        cb.onScreenFrame(f.payload, f.timestamp);
-                    }
-                    break;
-                }
                 default:
                     log("忽略未知帧类型 " + Protocol.typeName(f.type) + " len=" + (f.payload == null ? 0 : f.payload.length));
                     break;

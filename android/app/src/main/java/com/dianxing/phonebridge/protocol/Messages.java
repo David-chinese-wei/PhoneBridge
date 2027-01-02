@@ -55,14 +55,26 @@ public final class Messages {
     public static final String CMD_PROCESS_LIST = "process_list";
     /** 双向：结束进程（手机发 pid，电脑回 ok/error/target）。 */
     public static final String CMD_PROCESS_KILL = "process_kill";
-    /** 手机 → 电脑：开启电脑画面实时投屏（quality 30~90 / fps 5,10,15,20 / maxWidth 640,960,1280,1920）。 */
-    public static final String CMD_SCREEN_START = "screen_start";
-    /** 手机 → 电脑：停止电脑画面投屏。 */
-    public static final String CMD_SCREEN_STOP = "screen_stop";
-    /** 电脑 → 手机：投屏状态（running / width / height / fps / error）。 */
-    public static final String CMD_SCREEN_STATE = "screen_state";
-    /** 手机 → 电脑：拉取剪贴板历史；电脑 → 手机：返回 items 数组。 */
+    /** 双向：拉取剪贴板历史；电脑 → 手机：返回 items 数组。 */
     public static final String CMD_CLIPBOARD_HISTORY = "clipboard_history";
+    /** 手机 → 电脑：查询米家登录状态；电脑 → 手机：loggedIn / expireMs。 */
+    public static final String CMD_MIJIA_STATUS = "mijia_status";
+    /** 手机 → 电脑：请求米家扫码登录（电脑回 mijia_qr 带二维码 PNG）。 */
+    public static final String CMD_MIJIA_LOGIN = "mijia_login";
+    /** 电脑 → 手机：米家登录二维码（qrPng base64 / loginUrl）。 */
+    public static final String CMD_MIJIA_QR = "mijia_qr";
+    /** 手机 → 电脑：轮询扫码结果；电脑 → 手机：status = pending/ok/expired/error。 */
+    public static final String CMD_MIJIA_POLL = "mijia_poll";
+    /** 手机 → 电脑：拉取米家设备列表；电脑 → 手机：devices 数组。 */
+    public static final String CMD_MIJIA_DEVICES = "mijia_devices";
+    /** 手机 → 电脑：读取米家设备属性（did / siid / piid）。 */
+    public static final String CMD_MIJIA_GET = "mijia_get";
+    /** 手机 → 电脑：设置米家设备属性（did / siid / piid / value）。 */
+    public static final String CMD_MIJIA_SET = "mijia_set";
+    /** 电脑 → 手机：米家属性回读结果（value / ok / error）。 */
+    public static final String CMD_MIJIA_PROP = "mijia_prop";
+    /** 手机 → 电脑：退出米家登录（清除电脑端凭证）。 */
+    public static final String CMD_MIJIA_LOGOUT = "mijia_logout";
 
     // ---------------------------------------------------------------------
     // 通用辅助
@@ -324,7 +336,7 @@ public final class Messages {
         public String model = "";
         public String osVersion = "";
         public int sdk = 0;
-        public String appVersion = "1.2.35";
+        public String appVersion = "1.2.37";
         public String pin = "";
         /** 本连接使用的物理链路：wifi / usb / bt。 */
         public String link = "wifi";
@@ -941,6 +953,203 @@ public final class Messages {
         }
     }
 
+    // ---------------------------------------------------------------------
+    // 米家智能家居模型（电脑端读取小米云端后的真实数据）
+    // ---------------------------------------------------------------------
+
+    /** 电脑 → 手机：米家登录状态。 */
+    public static class MiJiaStatus {
+        public boolean loggedIn = false;
+        /** 凭证过期时间（Unix 毫秒，0 表示未登录）。 */
+        public long expireMs = 0;
+        public String error = "";
+        public boolean valid = false;
+        public long updatedAtMs = 0;
+
+        public static MiJiaStatus fromJson(JSONObject c) {
+            MiJiaStatus s = new MiJiaStatus();
+            s.updatedAtMs = System.currentTimeMillis();
+            if (c == null) {
+                return s;
+            }
+            s.loggedIn = c.optBoolean("loggedIn", false);
+            s.expireMs = Math.max(0, c.optLong("expireMs", 0));
+            String e = c.optString("error", "");
+            s.error = e == null ? "" : e;
+            s.valid = true;
+            return s;
+        }
+    }
+
+    /** 电脑 → 手机：米家登录二维码（qrPng 为 base64 编码的 PNG）。 */
+    public static class MiJiaQr {
+        public boolean ok = false;
+        public boolean loggedIn = false;
+        public String loginUrl = "";
+        public String qrPng = "";
+        public String error = "";
+
+        public static MiJiaQr fromJson(JSONObject c) {
+            MiJiaQr q = new MiJiaQr();
+            if (c == null) {
+                return q;
+            }
+            q.ok = c.optBoolean("ok", false);
+            q.loggedIn = c.optBoolean("loggedIn", false);
+            String u = c.optString("loginUrl", "");
+            String p = c.optString("qrPng", "");
+            String e = c.optString("error", "");
+            q.loginUrl = u == null ? "" : u;
+            q.qrPng = p == null ? "" : p;
+            q.error = e == null ? "" : e;
+            return q;
+        }
+    }
+
+    /** 电脑 → 手机：扫码轮询状态（pending / ok / expired / error）。 */
+    public static class MiJiaPoll {
+        public String status = "pending";
+        public String error = "";
+
+        public static MiJiaPoll fromJson(JSONObject c) {
+            MiJiaPoll p = new MiJiaPoll();
+            if (c == null) {
+                return p;
+            }
+            String s = c.optString("status", "pending");
+            p.status = s == null || s.length() == 0 ? "pending" : s;
+            String e = c.optString("error", "");
+            p.error = e == null ? "" : e;
+            return p;
+        }
+    }
+
+    /** 米家设备单条（did 为小米云端唯一标识，siid/piid 为默认开关属性）。 */
+    public static class MiJiaDevice {
+        public String did = "";
+        public String name = "";
+        public String model = "";
+        public boolean online = true;
+        public String localip = "";
+        public int siid = 2;
+        public int piid = 1;
+        /** 最近一次从云端回读到的开关值（hasPower=false 表示尚未读到，界面不做猜测）。 */
+        public boolean hasPower = false;
+        public boolean power = false;
+
+        public static MiJiaDevice fromJson(JSONObject o) {
+            MiJiaDevice d = new MiJiaDevice();
+            if (o == null) {
+                return d;
+            }
+            String did = o.optString("did", "");
+            String nm = o.optString("name", "");
+            String md = o.optString("model", "");
+            String ip = o.optString("localip", "");
+            d.did = did == null ? "" : did;
+            d.name = nm == null || nm.length() == 0 ? d.did : nm;
+            d.model = md == null ? "" : md;
+            d.localip = ip == null ? "" : ip;
+            d.online = o.optBoolean("online", true);
+            int siid = o.optInt("siid", 2);
+            int piid = o.optInt("piid", 1);
+            d.siid = siid <= 0 ? 2 : siid;
+            d.piid = piid <= 0 ? 1 : piid;
+            return d;
+        }
+    }
+
+    /** 电脑 → 手机：米家设备列表快照。 */
+    public static class MiJiaDevices {
+        public final java.util.List<MiJiaDevice> items = new java.util.ArrayList<MiJiaDevice>();
+        public int total = 0;
+        public String error = "";
+        public boolean valid = false;
+        public long updatedAtMs = 0;
+
+        public static MiJiaDevices fromJson(JSONObject c) {
+            MiJiaDevices l = new MiJiaDevices();
+            l.updatedAtMs = System.currentTimeMillis();
+            if (c == null) {
+                return l;
+            }
+            JSONArray arr = c.optJSONArray("devices");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o != null) {
+                        l.items.add(MiJiaDevice.fromJson(o));
+                    }
+                }
+            }
+            l.total = Math.max(0, c.optInt("total", l.items.size()));
+            String e = c.optString("error", "");
+            l.error = e == null ? "" : e;
+            l.valid = true;
+            return l;
+        }
+
+        /** 按 did 查找设备（找不到返回 null）。 */
+        public MiJiaDevice find(String did) {
+            if (did == null) {
+                return null;
+            }
+            for (MiJiaDevice d : items) {
+                if (did.equals(d.did)) {
+                    return d;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** 电脑 → 手机：米家属性回读结果（value 为云端原样返回的布尔/数值/字符串）。 */
+    public static class MiJiaProp {
+        public String did = "";
+        public int siid = 2;
+        public int piid = 1;
+        public boolean ok = false;
+        public boolean hasValue = false;
+        public Object value = null;
+        public String error = "";
+
+        public static MiJiaProp fromJson(JSONObject c) {
+            MiJiaProp p = new MiJiaProp();
+            if (c == null) {
+                return p;
+            }
+            String did = c.optString("did", "");
+            p.did = did == null ? "" : did;
+            int siid = c.optInt("siid", 2);
+            int piid = c.optInt("piid", 1);
+            p.siid = siid <= 0 ? 2 : siid;
+            p.piid = piid <= 0 ? 1 : piid;
+            p.ok = c.optBoolean("ok", false);
+            Object v = c.opt("value");
+            if (v != null && v != JSONObject.NULL) {
+                p.value = v;
+                p.hasValue = true;
+            }
+            String e = c.optString("error", "");
+            p.error = e == null ? "" : e;
+            return p;
+        }
+
+        /** 属性值按开关语义解释：布尔原样，数值 >0 / 字符串 "true" 视为开。 */
+        public boolean boolValue(boolean fallback) {
+            if (!hasValue) {
+                return fallback;
+            }
+            if (value instanceof Boolean) {
+                return (Boolean) value;
+            }
+            if (value instanceof Number) {
+                return ((Number) value).doubleValue() > 0.5;
+            }
+            return "true".equalsIgnoreCase(String.valueOf(value));
+        }
+    }
+
     /** 电脑 → 手机：剪贴板历史快照（纯文本，最新在前，已去重）。 */
     public static class ClipboardHistory {
         public final java.util.List<Entry> items = new java.util.ArrayList<Entry>();
@@ -1024,48 +1233,6 @@ public final class Messages {
         return o;
     }
 
-    /** 手机请求电脑开启画面投屏：quality 30~90，fps 5/10/15/20，maxWidth 640/960/1280/1920。 */
-    public static JSONObject controlScreenStart(int quality, int fps, int maxWidth) {
-        JSONObject o = new JSONObject();
-        put(o, "command", CMD_SCREEN_START);
-        put(o, "quality", Math.max(30, Math.min(90, quality)));
-        put(o, "fps", fps <= 0 ? 15 : fps);
-        put(o, "maxWidth", maxWidth <= 0 ? 1280 : maxWidth);
-        return o;
-    }
-
-    /** 手机请求电脑停止画面投屏。 */
-    public static JSONObject controlScreenStop() {
-        JSONObject o = new JSONObject();
-        put(o, "command", CMD_SCREEN_STOP);
-        return o;
-    }
-
-    /** 电脑 → 手机：投屏状态（screen_state，running=false 时 error 为真实失败原因）。 */
-    public static class ScreenState {
-        public boolean running = false;
-        public int width = 0;
-        public int height = 0;
-        public int fps = 0;
-        public String error = "";
-        public boolean valid = false;
-
-        public static ScreenState fromJson(JSONObject c) {
-            ScreenState s = new ScreenState();
-            if (c == null) {
-                return s;
-            }
-            s.running = c.optBoolean("running", false);
-            s.width = Math.max(0, c.optInt("width", 0));
-            s.height = Math.max(0, c.optInt("height", 0));
-            s.fps = Math.max(0, c.optInt("fps", 0));
-            String e = c.optString("error", "");
-            s.error = e == null ? "" : e;
-            s.valid = true;
-            return s;
-        }
-    }
-
     /** 手机请求电脑进程列表：sort ∈ cpu/mem/name/pid，limit 为条数上限。 */
     public static JSONObject controlProcessList(String sort, int limit) {
         JSONObject o = new JSONObject();
@@ -1080,6 +1247,68 @@ public final class Messages {
         JSONObject o = new JSONObject();
         put(o, "command", CMD_PROCESS_KILL);
         put(o, "pid", pid);
+        return o;
+    }
+
+    // ---------------------------------------------------------------------
+    // 米家智能家居（电脑端访问小米云端，手机端只做遥控）
+    // ---------------------------------------------------------------------
+
+    /** 手机 → 电脑：查询米家登录状态。 */
+    public static JSONObject controlMijiaStatus() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MIJIA_STATUS);
+        return o;
+    }
+
+    /** 手机 → 电脑：请求扫码登录（电脑回 mijia_qr，带二维码 PNG）。 */
+    public static JSONObject controlMijiaLogin() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MIJIA_LOGIN);
+        return o;
+    }
+
+    /** 手机 → 电脑：轮询一次扫码结果。 */
+    public static JSONObject controlMijiaPoll() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MIJIA_POLL);
+        return o;
+    }
+
+    /** 手机 → 电脑：拉取米家设备列表。 */
+    public static JSONObject controlMijiaDevices() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MIJIA_DEVICES);
+        return o;
+    }
+
+    /** 手机 → 电脑：读取米家设备属性（默认开关属性 siid=2 / piid=1）。 */
+    public static JSONObject controlMijiaGet(String did, int siid, int piid) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MIJIA_GET);
+        put(o, "did", did == null ? "" : did);
+        put(o, "siid", siid <= 0 ? 2 : siid);
+        put(o, "piid", piid <= 0 ? 1 : piid);
+        return o;
+    }
+
+    /** 手机 → 电脑：设置米家设备属性（value 可为 Boolean / 数值）。 */
+    public static JSONObject controlMijiaSet(String did, int siid, int piid, Object value) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MIJIA_SET);
+        put(o, "did", did == null ? "" : did);
+        put(o, "siid", siid <= 0 ? 2 : siid);
+        put(o, "piid", piid <= 0 ? 1 : piid);
+        if (value != null) {
+            put(o, "value", value);
+        }
+        return o;
+    }
+
+    /** 手机 → 电脑：退出米家登录（清除电脑端本地凭证）。 */
+    public static JSONObject controlMijiaLogout() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_MIJIA_LOGOUT);
         return o;
     }
 

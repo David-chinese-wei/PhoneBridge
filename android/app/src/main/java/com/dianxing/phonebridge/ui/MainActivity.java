@@ -104,6 +104,27 @@ public class MainActivity extends Activity {
     private final TextView[] navLabels = new TextView[PAGE_COUNT];
     private int currentPage = 0;
 
+    // 米家页（电脑端持有小米云端凭证，手机端只发控制命令）
+    private TextView mjStatusText;
+    private TextView mjFooterText;
+    private TextView mjBtnLogin;
+    private TextView mjBtnRefresh;
+    private TextView mjBtnLogout;
+    private LinearLayout mjDeviceList;
+    /** 已请求二维码、等待电脑回包时置 true（回包到达后按状态弹窗或提示）。 */
+    private boolean mijiaWaitingQr = false;
+    private int mijiaRenderedSignature = 0;
+    /** 二维码约 2 分钟有效，提前 20 秒自动换新并原地替换弹窗图片。 */
+    private static final long MIJIA_QR_TTL_MS = 100000L;
+    /** 二维码弹窗与扫码轮询任务（每 2 秒一次）。 */
+    private AlertDialog mijiaQrDialog;
+    private ImageView mijiaQrImage;
+    private TextView mijiaQrStatusText;
+    private long mijiaQrShownAt = 0;
+    private long mijiaQrLastRequestAt = 0;
+    private boolean mijiaQrRefreshing = false;
+    private Runnable mijiaPollTask;
+
     // 进程页（按需请求电脑真实进程列表）
     private LinearLayout procList;
     private TextView tvProcSummary;
@@ -116,25 +137,7 @@ public class MainActivity extends Activity {
     private long procLastRequestMs = 0;
     private int procRenderedSignature = 0;
 
-    // 投屏页（电脑画面 → 手机，参数为真实下发档位）
-    private ImageView scrImage;
-    private TextView scrStatus, scrHint, scrBtnStart, scrBtnStop, scrBtnFullscreen;
-    private TextView scrQualitySmooth, scrQualityStd, scrQualityHigh;
-    private TextView scrFps10, scrFps15, scrFps20;
-    private TextView scrRes960, scrRes1280, scrRes1920;
-    private int scrQuality = 65;
-    private int scrFps = 15;
-    private int scrMaxWidth = 1280;
-    private Bitmap scrBitmap;
-    private long scrStatFramesLast = -1;
-    private long scrStatBytesLast = -1;
-    private long scrStatTickMs = 0;
-    private double scrStatFps = 0;
-    private double scrStatKb = 0;
-    private Dialog scrFullDialog;
-    private ImageView scrFullImage;
-    private Bitmap scrFullRotated;
-    private boolean scrFullRotate = false;
+    private View topBar, navRail;
 
     // 总览
     private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcGpu, tvPcGpuHint, tvPcUptime, tvPcMode;
@@ -227,10 +230,12 @@ public class MainActivity extends Activity {
     private TextView tvLogCount, tvLogs, btnClearLogs;
     private ScrollView logScroll;
 
-    // 多链路分流页（v2 · 车机式卡片 + 三通道激活中心）
+    // 多链路分流页（v2 · 摘要 + 链路×通道矩阵 + 参数行）
     private TextView tvLinksHint;
     private LinearLayout linkLaneContainer;
-    private final TextView[][] routeButtons = new TextView[3][3]; // 行=video/mic/speaker, 列=wifi/usb/bt
+    private final TextView[][] routeButtons = new TextView[3][3]; // 行=wifi/usb/bt, 列=video/mic/speaker
+    private final TextView[] laneButtons = new TextView[3]; // 每链路的启用开关芯片
+    private TextView tvPrimaryLink, tvEnabledLinks, tvVideoLane;
     private SeekBar seekVideoQuota;
     private TextView tvVideoQuota;
     private Switch swAudioPriority;
@@ -309,10 +314,6 @@ public class MainActivity extends Activity {
                     refreshProcessList(true);
                 }
             }
-            // 投屏页：停留期间刷新实测 fps / 每帧 KB / 真实状态
-            if (currentPage == 8) {
-                refreshScreenStatus();
-            }
             handler.postDelayed(this, 600);
         }
     };
@@ -368,13 +369,13 @@ public class MainActivity extends Activity {
         navViews[5] = findViewById(R.id.navLogs);
         navViews[6] = findViewById(R.id.navLinks);
         navViews[7] = findViewById(R.id.navProc);
-        navViews[8] = findViewById(R.id.navScreen);
+        navViews[8] = findViewById(R.id.navMijia);
         int[] glyphIds = { R.id.navHomeGlyph, R.id.navMonitorGlyph, R.id.navCameraGlyph,
                 R.id.navAppsGlyph, R.id.navSettingsGlyph, R.id.navLogsGlyph, R.id.navLinksGlyph,
-                R.id.navProcGlyph, R.id.navScreenGlyph };
+                R.id.navProcGlyph, R.id.navMijiaGlyph };
         int[] labelIds = { R.id.navHomeLabel, R.id.navMonitorLabel, R.id.navCameraLabel,
                 R.id.navAppsLabel, R.id.navSettingsLabel, R.id.navLogsLabel, R.id.navLinksLabel,
-                R.id.navProcLabel, R.id.navScreenLabel };
+                R.id.navProcLabel, R.id.navMijiaLabel };
         for (int i = 0; i < PAGE_COUNT; i++) {
             navGlyphs[i] = (TextView) findViewById(glyphIds[i]);
             navLabels[i] = (TextView) findViewById(labelIds[i]);
@@ -387,6 +388,32 @@ public class MainActivity extends Activity {
         optProcSortMem = (TextView) findViewById(R.id.optProcSortMem);
         optProcSortName = (TextView) findViewById(R.id.optProcSortName);
         btnProcRefresh = (TextView) findViewById(R.id.btnProcRefresh);
+
+        // 米家页
+        mjStatusText = (TextView) findViewById(R.id.mjStatusText);
+        mjFooterText = (TextView) findViewById(R.id.mjFooterText);
+        mjBtnLogin = (TextView) findViewById(R.id.mjBtnLogin);
+        mjBtnRefresh = (TextView) findViewById(R.id.mjBtnRefresh);
+        mjBtnLogout = (TextView) findViewById(R.id.mjBtnLogout);
+        mjDeviceList = (LinearLayout) findViewById(R.id.mjDeviceList);
+        mjBtnLogin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startMijiaLogin();
+            }
+        });
+        mjBtnRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestMijiaDevices(true);
+            }
+        });
+        mjBtnLogout.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                logoutMijia();
+            }
+        });
         styleOption(optProcSortCpu, true);
         styleOption(optProcSortMem, false);
         styleOption(optProcSortName, false);
@@ -411,75 +438,6 @@ public class MainActivity extends Activity {
                 refreshProcessList(true);
             }
         });
-
-        // 投屏页
-        scrImage = (ImageView) findViewById(R.id.scrImage);
-        scrHint = (TextView) findViewById(R.id.scrHint);
-        scrStatus = (TextView) findViewById(R.id.scrStatus);
-        scrBtnStart = (TextView) findViewById(R.id.scrBtnStart);
-        scrBtnStop = (TextView) findViewById(R.id.scrBtnStop);
-        scrBtnFullscreen = (TextView) findViewById(R.id.scrBtnFullscreen);
-        scrQualitySmooth = (TextView) findViewById(R.id.scrQualitySmooth);
-        scrQualityStd = (TextView) findViewById(R.id.scrQualityStd);
-        scrQualityHigh = (TextView) findViewById(R.id.scrQualityHigh);
-        scrFps10 = (TextView) findViewById(R.id.scrFps10);
-        scrFps15 = (TextView) findViewById(R.id.scrFps15);
-        scrFps20 = (TextView) findViewById(R.id.scrFps20);
-        scrRes960 = (TextView) findViewById(R.id.scrRes960);
-        scrRes1280 = (TextView) findViewById(R.id.scrRes1280);
-        scrRes1920 = (TextView) findViewById(R.id.scrRes1920);
-        styleScreenOptions();
-        scrBtnStart.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startScreenStream();
-            }
-        });
-        scrBtnStop.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                stopScreenStream();
-            }
-        });
-        scrBtnFullscreen.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showScreenFullscreen();
-            }
-        });
-        View.OnClickListener qualityClick = new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                scrQuality = v == scrQualitySmooth ? 45 : (v == scrQualityHigh ? 80 : 65);
-                styleScreenOptions();
-                restartScreenIfStreaming();
-            }
-        };
-        scrQualitySmooth.setOnClickListener(qualityClick);
-        scrQualityStd.setOnClickListener(qualityClick);
-        scrQualityHigh.setOnClickListener(qualityClick);
-        View.OnClickListener fpsClick = new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                scrFps = v == scrFps10 ? 10 : (v == scrFps20 ? 20 : 15);
-                styleScreenOptions();
-                restartScreenIfStreaming();
-            }
-        };
-        scrFps10.setOnClickListener(fpsClick);
-        scrFps15.setOnClickListener(fpsClick);
-        scrFps20.setOnClickListener(fpsClick);
-        View.OnClickListener resClick = new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                scrMaxWidth = v == scrRes960 ? 960 : (v == scrRes1920 ? 1920 : 1280);
-                styleScreenOptions();
-                restartScreenIfStreaming();
-            }
-        };
-        scrRes960.setOnClickListener(resClick);
-        scrRes1280.setOnClickListener(resClick);
-        scrRes1920.setOnClickListener(resClick);
 
         // 总览
         tvPcLiveBadge = (TextView) findViewById(R.id.tvPcLiveBadge);
@@ -638,11 +596,26 @@ public class MainActivity extends Activity {
 
         tvLinksHint = (TextView) findViewById(R.id.tvLinksHint);
         tvLaneSummary = (TextView) findViewById(R.id.tvLaneSummary);
+        tvPrimaryLink = (TextView) findViewById(R.id.tvPrimaryLink);
+        tvEnabledLinks = (TextView) findViewById(R.id.tvEnabledLinks);
+        tvVideoLane = (TextView) findViewById(R.id.tvVideoLane);
         linkLaneContainer = (LinearLayout) findViewById(R.id.linkLaneContainer);
+        // 链路启用开关：点一下启用/停用该链路（沿用总览页的同一套切换与重连逻辑）
+        int[] laneIds = { R.id.btnLaneWifi, R.id.btnLaneUsb, R.id.btnLaneBt };
+        for (int c = 0; c < 3; c++) {
+            final int cc = c;
+            laneButtons[c] = (TextView) findViewById(laneIds[c]);
+            laneButtons[c].setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleHomeLink(cc);
+                }
+            });
+        }
         int[][] routeIds = {
-                { R.id.btnRouteVideoWifi, R.id.btnRouteVideoUsb, R.id.btnRouteVideoBt },
-                { R.id.btnRouteMicWifi, R.id.btnRouteMicUsb, R.id.btnRouteMicBt },
-                { R.id.btnRouteSpkWifi, R.id.btnRouteSpkUsb, R.id.btnRouteSpkBt },
+                { R.id.btnRouteVideoWifi, R.id.btnRouteMicWifi, R.id.btnRouteSpkWifi },
+                { R.id.btnRouteVideoUsb, R.id.btnRouteMicUsb, R.id.btnRouteSpkUsb },
+                { R.id.btnRouteVideoBt, R.id.btnRouteMicBt, R.id.btnRouteSpkBt },
         };
         for (int r = 0; r < 3; r++) {
             for (int c = 0; c < 3; c++) {
@@ -651,11 +624,11 @@ public class MainActivity extends Activity {
                 routeButtons[r][c].setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        routeMatrix[rr][cc] = !routeMatrix[rr][cc];
-                        // 至少保留一条链路
+                        // 矩阵行=链路，列=通道；切换后至少保留一条链路承载该通道
+                        routeMatrix[cc][rr] = !routeMatrix[cc][rr];
                         boolean any = false;
-                        for (int k = 0; k < 3; k++) any |= routeMatrix[rr][k];
-                        if (!any) routeMatrix[rr][cc] = true;
+                        for (int k = 0; k < 3; k++) any |= routeMatrix[cc][k];
+                        if (!any) routeMatrix[cc][rr] = true;
                         updateRouteButtons();
                     }
                 });
@@ -766,14 +739,31 @@ public class MainActivity extends Activity {
 
     }
 
+    /** 矩阵芯片：行=链路（Wi-Fi/USB/蓝牙），列=通道（摄像头/麦克风/扬声器）；未连接时置灰不可点。 */
     private void updateRouteButtons() {
-        String[] names = { "Wi-Fi", "USB", "蓝牙" };
-        for (int r = 0; r < 3; r++) {
-            for (int c = 0; c < 3; c++) {
-                routeButtons[r][c].setText(names[c]);
-                routeButtons[r][c].setBackgroundResource(routeMatrix[r][c] ? R.drawable.bg_option_on : R.drawable.bg_option);
-                routeButtons[r][c].setTextColor(getResources().getColor(routeMatrix[r][c] ? R.color.pb_dark_text : R.color.pb_muted));
+        boolean connected = engine != null && engine.isConnected();
+        for (int row = 0; row < 3; row++) {
+            for (int col = 0; col < 3; col++) {
+                TextView chip = routeButtons[row][col];
+                if (chip == null) {
+                    continue;
+                }
+                boolean on = routeMatrix[col][row];
+                chip.setText(on ? "●" : "○");
+                chip.setBackgroundResource(on ? R.drawable.bg_option_on : R.drawable.bg_option);
+                chip.setTextColor(getResources().getColor(on ? R.color.pb_dark_text : R.color.pb_muted));
+                chip.setAlpha(connected ? 1f : 0.45f);
+                chip.setClickable(connected);
             }
+        }
+        for (int c = 0; c < 3; c++) {
+            if (laneButtons[c] == null) {
+                continue;
+            }
+            boolean enabled = enabledLinks.contains(ChannelScheduler.ALL_LINKS[c]);
+            laneButtons[c].setBackgroundResource(enabled ? R.drawable.bg_option_on : R.drawable.bg_option);
+            laneButtons[c].setTextColor(getResources().getColor(enabled ? R.color.pb_dark_text : R.color.pb_muted));
+            laneButtons[c].setText(c == 0 ? "Wi-Fi" : (c == 1 ? "USB" : "蓝牙"));
         }
     }
 
@@ -1523,37 +1513,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (engine != null) {
-            engine.setPcScreenPageVisible(currentPage == 8);
-        }
-        if (currentPage == 8) {
-            refreshScreenStatus();
-        }
     }
 
     @Override
     protected void onPause() {
-        // 界面不可见时不接收/不解码投屏帧（投屏流本身不停，回前台立刻继续）
-        if (engine != null) {
-            engine.setPcScreenPageVisible(false);
-        }
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(ticker);
-        if (engine != null) {
-            // 退出界面：停止向本界面投递投屏帧（投屏流本身由用户「停止」或断线结束）
-            engine.setPcScreenPageVisible(false);
-        }
-        if (scrFullDialog != null && scrFullDialog.isShowing()) {
-            try { scrFullDialog.dismiss(); } catch (Throwable ignore) { }
-        }
-        if (scrBitmap != null && !scrBitmap.isRecycled()) {
-            scrBitmap.recycle();
-        }
-        scrBitmap = null;
+        // 米家二维码弹窗与轮询随界面销毁一起停止
+        stopMijiaPolling();
+        dismissMijiaQrDialog();
         super.onDestroy();
     }
 
@@ -1564,7 +1536,6 @@ public class MainActivity extends Activity {
             engine = b.getEngine();
             if (engine != null) {
                 engine.setListener(engineListener);
-                engine.setPcScreenPageVisible(currentPage == 8);
                 if (engine.getState() == BridgeEngine.STATE_IDLE && engine.getMode() != prefs.getMode()) {
                     engine.setMode(prefs.getMode());
                 }
@@ -1654,29 +1625,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        @Override
-        public void onPcScreenFrame(final Bitmap bmp, int width, int height) {
-            // 引擎已切到主线程回调
-            if (bmp == null || bmp.isRecycled()) {
-                return;
-            }
-            if (currentPage != 8) {
-                // 不在投屏页：不更新 UI，直接回收，省掉无谓绘制（投屏本身不停）
-                bmp.recycle();
-                return;
-            }
-            Bitmap old = scrBitmap;
-            scrBitmap = bmp;
-            if (scrImage != null) {
-                scrImage.setImageBitmap(bmp);
-            }
-            if (scrFullDialog != null && scrFullDialog.isShowing()) {
-                applyFullscreenBitmap(bmp);
-            }
-            if (old != null && old != bmp && !old.isRecycled()) {
-                old.recycle();
-            }
-        }
     };
 
     // ---------------------------------------------------------------------
@@ -1726,11 +1674,17 @@ public class MainActivity extends Activity {
             refreshProcessList(true);
         }
         if (index == 8) {
-            refreshScreenStatus();
-        }
-        if (engine != null) {
-            // 投屏页可见性：不可见时引擎跳过解码，减少开销；投屏本身不停止
-            engine.setPcScreenPageVisible(index == 8);
+            // 进入米家页：查询登录状态，未拉取过设备时自动拉一次
+            mijiaRenderedSignature = 0;
+            BridgeEngine me = engine;
+            if (me != null && me.isConnected()) {
+                me.requestMijiaStatus();
+                Messages.MiJiaDevices dev = me.getMijiaDevices();
+                if (dev == null || !dev.valid) {
+                    requestMijiaDevices(false);
+                }
+            }
+            refreshMijiaPage(true);
         }
         refreshUi();
     }
@@ -1913,6 +1867,483 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------------
+    // 米家页（电脑端持有小米云端凭证，手机端发命令遥控真实设备）
+    // ---------------------------------------------------------------------
+
+    /** 点「登录」：向电脑请求二维码；回包到达后由 onEngineChanged 触发弹窗。 */
+    private void startMijiaLogin() {
+        BridgeEngine e = engine;
+        if (e == null || !e.isConnected()) {
+            toast("未连接电脑");
+            return;
+        }
+        Messages.MiJiaStatus st = e.getMijiaStatus();
+        if (st != null && st.loggedIn) {
+            toast("米家已登录，无需重复扫码");
+            requestMijiaDevices(true);
+            return;
+        }
+        mijiaWaitingQr = true;
+        mijiaQrRefreshing = false;
+        mijiaQrLastRequestAt = System.currentTimeMillis();
+        if (!e.requestMijiaLogin()) {
+            mijiaWaitingQr = false;
+            toast("请求发送失败，请检查连接");
+            return;
+        }
+        toast("正在向小米账号服务申请登录二维码…");
+    }
+
+    /** 请求设备列表；manual=true 时给出明确的用户反馈。 */
+    private void requestMijiaDevices(boolean manual) {
+        BridgeEngine e = engine;
+        if (e == null || !e.isConnected()) {
+            toast("未连接电脑");
+            return;
+        }
+        if (!e.requestMijiaDevices()) {
+            toast("请求发送失败，请检查连接");
+            return;
+        }
+        if (manual) {
+            toast("正在读取米家设备列表…");
+        }
+    }
+
+    private void logoutMijia() {
+        BridgeEngine e = engine;
+        if (e == null || !e.isConnected()) {
+            toast("未连接电脑");
+            return;
+        }
+        e.mijiaLogout();
+        stopMijiaPolling();
+        dismissMijiaQrDialog();
+        mijiaRenderedSignature = 0;
+        toast("已请求退出米家登录");
+    }
+
+    /** 每次引擎变更/切页调用：只更新状态文字与设备列表（列表签名不变时跳过重建）。 */
+    private void refreshMijiaPage(boolean force) {
+        BridgeEngine e = engine;
+        boolean connected = e != null && e.isConnected();
+        Messages.MiJiaStatus st = e == null ? null : e.getMijiaStatus();
+        Messages.MiJiaDevices devices = e == null ? null : e.getMijiaDevices();
+
+        if (mjStatusText != null) {
+            String text;
+            if (!connected) {
+                text = "未连接电脑 · 登录状态未知";
+            } else if (st == null || !st.valid) {
+                text = "正在查询米家登录状态…";
+            } else if (st.loggedIn) {
+                text = "已登录" + (st.expireMs > 0
+                        ? " · 凭证至 " + new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(st.expireMs))
+                        : "");
+            } else {
+                text = st.error != null && st.error.length() > 0 ? ("未登录 · " + st.error) : "未登录 · 点「登录」用米家 App 扫码";
+            }
+            mjStatusText.setText(text);
+        }
+
+        // 底部状态行：设备总数 + 最近一次失败原因（真实数据，不做估算）
+        if (mjFooterText != null) {
+            String footer;
+            if (!connected) {
+                footer = "未连接电脑 · 设备信息不可用";
+            } else if (devices == null || !devices.valid) {
+                footer = "尚未读取设备 · 点「刷新设备」";
+            } else {
+                int online = 0;
+                for (Messages.MiJiaDevice dd : devices.items) {
+                    if (dd.online) {
+                        online++;
+                    }
+                }
+                footer = "共 " + devices.items.size() + " 台设备（在线 " + online + " 台）";
+            }
+            String err = e == null ? "" : e.getMijiaError();
+            if (err != null && err.length() > 0) {
+                footer = footer + " · " + err;
+            } else {
+                footer = footer + " · 点开关下发控制，长按查看 did / IP";
+            }
+            mjFooterText.setText(footer);
+        }
+
+        // 二维码回包：页面可见才弹窗，不可见只保留状态；已弹窗时原地换新不打断扫码
+        if (mijiaWaitingQr && e != null) {
+            byte[] png = e.getMijiaQrPng();
+            String poll = e.getMijiaPollStatus();
+            if (png != null) {
+                mijiaWaitingQr = false;
+                mijiaQrRefreshing = false;
+                if (currentPage == 8 || (mijiaQrDialog != null && mijiaQrDialog.isShowing())) {
+                    showMijiaQrDialog(png);
+                }
+            } else if ("ok".equals(poll)) {
+                mijiaWaitingQr = false;
+                mijiaQrRefreshing = false;
+                toast("米家已登录");
+                requestMijiaDevices(true);
+            } else if (e.getMijiaError() != null && e.getMijiaError().length() > 0) {
+                mijiaWaitingQr = false;
+                mijiaQrRefreshing = false;
+                if (mijiaQrDialog != null && mijiaQrDialog.isShowing()) {
+                    if (mijiaQrStatusText != null) {
+                        mijiaQrStatusText.setText("二维码更新失败：" + e.getMijiaError() + "，稍后自动重试");
+                    }
+                } else {
+                    toast("获取二维码失败：" + e.getMijiaError());
+                }
+            }
+        }
+
+        // 扫码结果：成功则关窗并刷新设备；过期自动申请新二维码并原地替换
+        if (!mijiaWaitingQr && mijiaQrDialog != null && mijiaQrDialog.isShowing() && e != null) {
+            String poll = e.getMijiaPollStatus();
+            if ("ok".equals(poll)) {
+                stopMijiaPolling();
+                dismissMijiaQrDialog();
+                toast("扫码成功，已登录米家");
+                requestMijiaDevices(true);
+            } else if ("expired".equals(poll)) {
+                refreshMijiaQr("二维码已过期");
+            } else if ("error".equals(poll)) {
+                // 网络抖动不终止轮询，继续重试；到时自动换新二维码
+                if (mijiaQrStatusText != null) {
+                    mijiaQrStatusText.setText("扫码轮询异常：" + e.getMijiaError() + "，自动重试中");
+                }
+            }
+        }
+
+        if (mjDeviceList == null) {
+            return;
+        }
+        if (!force && currentPage != 8) {
+            return;
+        }
+        renderMijiaDevices(devices, connected);
+    }
+
+    private void renderMijiaDevices(Messages.MiJiaDevices devices, boolean connected) {
+        if (mjDeviceList == null) {
+            return;
+        }
+        if (!connected) {
+            renderMijiaPlaceholder("未连接电脑 · 连接后读取米家设备", true);
+            return;
+        }
+        if (devices == null || !devices.valid) {
+            renderMijiaPlaceholder("尚未读取设备 · 点「刷新设备」", true);
+            return;
+        }
+        if (devices.items.isEmpty()) {
+            String msg = devices.error != null && devices.error.length() > 0
+                    ? devices.error
+                    : "该米家账号下没有云端设备";
+            renderMijiaPlaceholder(msg, true);
+            return;
+        }
+        StringBuilder sig = new StringBuilder(devices.items.size() * 24);
+        for (Messages.MiJiaDevice d : devices.items) {
+            sig.append(d.did).append(':').append(d.online).append(':').append(d.hasPower).append(':')
+                    .append(d.power).append(';');
+        }
+        int signature = sig.toString().hashCode();
+        if (signature == mijiaRenderedSignature) {
+            return;
+        }
+        mijiaRenderedSignature = signature;
+        mjDeviceList.removeAllViews();
+        float d = getResources().getDisplayMetrics().density;
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (final Messages.MiJiaDevice dev : devices.items) {
+            View row = inflater.inflate(R.layout.item_mijia_device, mjDeviceList, false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = (int) (3 * d);
+            row.setLayoutParams(lp);
+            TextView name = (TextView) row.findViewById(R.id.itemMjName);
+            TextView sub = (TextView) row.findViewById(R.id.itemMjSub);
+            TextView state = (TextView) row.findViewById(R.id.itemMjState);
+            Switch sw = (Switch) row.findViewById(R.id.itemMjSwitch);
+            name.setText(dev.name);
+            String model = dev.model == null || dev.model.length() == 0 ? "未知型号" : dev.model;
+            sub.setText(model + (dev.localip != null && dev.localip.length() > 0 ? " · " + dev.localip : ""));
+            if (!dev.online) {
+                state.setText("离线");
+                state.setTextColor(getResources().getColor(R.color.pb_err));
+            } else if (!dev.hasPower) {
+                state.setText("状态未知");
+                state.setTextColor(getResources().getColor(R.color.pb_muted));
+            } else {
+                state.setText(dev.power ? "开" : "关");
+                state.setTextColor(getResources().getColor(dev.power ? R.color.pb_lime : R.color.pb_muted));
+            }
+            sw.setOnCheckedChangeListener(null);
+            sw.setChecked(dev.online && dev.hasPower && dev.power);
+            sw.setEnabled(dev.online);
+            sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                    if (buttonView.isPressed()) {
+                        setMijiaDevicePower(dev, isChecked);
+                    }
+                }
+            });
+            row.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    showMijiaDeviceDetail(dev);
+                    return true;
+                }
+            });
+            mjDeviceList.addView(row);
+        }
+    }
+
+    private void renderMijiaPlaceholder(String text, boolean resetSignature) {
+        if (mjDeviceList == null) {
+            return;
+        }
+        if (resetSignature) {
+            int sig = text == null ? 0 : text.hashCode();
+            if (sig == mijiaRenderedSignature) {
+                return;
+            }
+            mijiaRenderedSignature = sig;
+        }
+        mjDeviceList.removeAllViews();
+        TextView tv = new TextView(this);
+        tv.setText(text == null ? "" : text);
+        tv.setTextColor(getResources().getColor(R.color.pb_muted));
+        tv.setTextSize(11);
+        float d = getResources().getDisplayMetrics().density;
+        tv.setPadding((int) (8 * d), (int) (10 * d), (int) (8 * d), (int) (10 * d));
+        mjDeviceList.addView(tv);
+    }
+
+    /** 下发开关：只发命令，不回填本地状态（3 秒不回包时提示，最终以云端回读为准）。 */
+    private void setMijiaDevicePower(final Messages.MiJiaDevice dev, boolean on) {
+        BridgeEngine e = engine;
+        if (e == null || !e.isConnected()) {
+            toast("未连接电脑");
+            mijiaRenderedSignature = 0;
+            refreshMijiaPage(true);
+            return;
+        }
+        if (dev.hasPower && dev.power == on) {
+            return;
+        }
+        if (!e.setMijiaProp(dev.did, dev.siid, dev.piid, Boolean.valueOf(on))) {
+            toast("请求发送失败，请检查连接");
+            mijiaRenderedSignature = 0;
+            refreshMijiaPage(true);
+            return;
+        }
+        toast("已下发「" + dev.name + "」→ " + (on ? "开" : "关") + "，等待云端回读…");
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                // 3 秒后强制按云端回读值重绘；没回包时仍显示服务器值，绝不猜测
+                mijiaRenderedSignature = 0;
+                refreshMijiaPage(true);
+            }
+        }, 3000);
+    }
+
+    private void showMijiaDeviceDetail(Messages.MiJiaDevice dev) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("名称：").append(dev.name).append('\n');
+        sb.append("型号：").append(dev.model == null || dev.model.length() == 0 ? "未知" : dev.model).append('\n');
+        sb.append("did：").append(dev.did).append('\n');
+        sb.append("局域网 IP：").append(dev.localip == null || dev.localip.length() == 0 ? "云端未提供" : dev.localip).append('\n');
+        sb.append("在线：").append(dev.online ? "是" : "否").append('\n');
+        sb.append("开关属性：siid=").append(dev.siid).append(" piid=").append(dev.piid).append('\n');
+        sb.append("最近回读：").append(dev.hasPower ? (dev.power ? "开" : "关") : "尚未读取");
+        new AlertDialog.Builder(this)
+                .setTitle("米家设备详情")
+                .setMessage(sb.toString())
+                .setPositiveButton("读取当前状态", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        BridgeEngine e = engine;
+                        if (e != null && e.isConnected()) {
+                            e.requestMijiaGet(dev.did, dev.siid, dev.piid);
+                            toast("正在读取「" + dev.name + "」当前状态…");
+                        }
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 弹全屏二维码弹窗并启动 2 秒轮询；弹窗已打开时原地替换二维码，不打断扫码。 */
+    private void showMijiaQrDialog(byte[] png) {
+        if (isFinishing()) {
+            return;
+        }
+        Bitmap bmp = null;
+        try {
+            bmp = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+        } catch (Throwable ignore) {
+            bmp = null;
+        }
+        if (bmp == null) {
+            toast("二维码图片解码失败，请重试");
+            return;
+        }
+        if (mijiaQrDialog != null && mijiaQrDialog.isShowing() && mijiaQrImage != null) {
+            mijiaQrImage.setImageBitmap(bmp);
+            mijiaQrShownAt = System.currentTimeMillis();
+            if (mijiaQrStatusText != null) {
+                mijiaQrStatusText.setText("等待扫码…（米家 App → 我的 → 右上角扫一扫，过期自动更新）");
+            }
+            startMijiaPolling();
+            return;
+        }
+        dismissMijiaQrDialog();
+
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding((int) (16 * d), (int) (16 * d), (int) (16 * d), (int) (8 * d));
+
+        TextView title = new TextView(this);
+        title.setText("用米家 App 扫码登录");
+        title.setTextColor(getResources().getColor(R.color.pb_lime));
+        title.setTextSize(14);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ivLp.topMargin = (int) (12 * d);
+        iv.setLayoutParams(ivLp);
+        mijiaQrImage = iv;
+        box.addView(iv);
+
+        mijiaQrStatusText = new TextView(this);
+        mijiaQrStatusText.setText("等待扫码…（米家 App → 我的 → 右上角扫一扫，过期自动更新）");
+        mijiaQrStatusText.setTextColor(getResources().getColor(R.color.pb_muted));
+        mijiaQrStatusText.setTextSize(11);
+        mijiaQrStatusText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = (int) (10 * d);
+        mijiaQrStatusText.setLayoutParams(stLp);
+        box.addView(mijiaQrStatusText);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setGravity(Gravity.CENTER);
+        outer.addView(box);
+        scroll.addView(outer);
+
+        mijiaQrDialog = new AlertDialog.Builder(this)
+                .setView(scroll)
+                .setNegativeButton("取消", null)
+                .create();
+        mijiaQrDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                stopMijiaPolling();
+                mijiaQrDialog = null;
+                mijiaQrImage = null;
+                mijiaQrStatusText = null;
+                mijiaQrShownAt = 0;
+                mijiaQrRefreshing = false;
+            }
+        });
+        mijiaQrDialog.show();
+        if (mijiaQrDialog.getWindow() != null) {
+            mijiaQrDialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+        mijiaQrShownAt = System.currentTimeMillis();
+        startMijiaPolling();
+    }
+
+    private void dismissMijiaQrDialog() {
+        try {
+            if (mijiaQrDialog != null && mijiaQrDialog.isShowing()) {
+                mijiaQrDialog.dismiss();
+            }
+        } catch (Throwable ignore) {
+            // 弹窗已被系统回收
+        }
+        mijiaQrDialog = null;
+        mijiaQrImage = null;
+        mijiaQrStatusText = null;
+        mijiaQrShownAt = 0;
+        mijiaQrRefreshing = false;
+    }
+
+    /** 每 2 秒向电脑请求一次扫码结果；到时或电脑报 expired 时自动换新二维码。 */
+    private void startMijiaPolling() {
+        stopMijiaPolling();
+        mijiaPollTask = new Runnable() {
+            @Override
+            public void run() {
+                BridgeEngine e = engine;
+                if (e == null || !e.isConnected() || mijiaQrDialog == null) {
+                    mijiaPollTask = null;
+                    return;
+                }
+                if (!mijiaWaitingQr) {
+                    if (mijiaQrShownAt > 0
+                            && System.currentTimeMillis() - mijiaQrShownAt >= MIJIA_QR_TTL_MS) {
+                        refreshMijiaQr("二维码即将过期");
+                    } else {
+                        e.requestMijiaPoll();
+                    }
+                }
+                handler.postDelayed(this, 2000);
+            }
+        };
+        handler.postDelayed(mijiaPollTask, 2000);
+    }
+
+    /** 自动向电脑申请新二维码；成功回包时原地替换弹窗图片，失败则稍后重试。 */
+    private void refreshMijiaQr(String reason) {
+        BridgeEngine e = engine;
+        if (e == null || !e.isConnected() || mijiaQrDialog == null || !mijiaQrDialog.isShowing()) {
+            return;
+        }
+        if (mijiaWaitingQr || mijiaQrRefreshing
+                || System.currentTimeMillis() - mijiaQrLastRequestAt < 5000L) {
+            return;
+        }
+        mijiaQrRefreshing = true;
+        mijiaWaitingQr = true;
+        mijiaQrLastRequestAt = System.currentTimeMillis();
+        if (mijiaQrStatusText != null) {
+            mijiaQrStatusText.setText(reason + "，正在自动更新二维码…");
+        }
+        if (!e.requestMijiaLogin()) {
+            mijiaWaitingQr = false;
+            mijiaQrRefreshing = false;
+            if (mijiaQrStatusText != null) {
+                mijiaQrStatusText.setText("二维码更新失败，稍后自动重试");
+            }
+        }
+    }
+
+    private void stopMijiaPolling() {
+        if (mijiaPollTask != null) {
+            handler.removeCallbacks(mijiaPollTask);
+            mijiaPollTask = null;
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // 刷新 UI
     // ---------------------------------------------------------------------
 
@@ -1974,6 +2405,8 @@ public class MainActivity extends Activity {
         refreshSettings();
         refreshModuleTiles(connected, msFresh, ms, speakerOn);
         refreshLinks(e, connected, pcFresh, pc, msFresh, ms);
+        // 米家页：状态文字 / 二维码到货处理 / 设备列表（签名不变时跳过重建）
+        refreshMijiaPage(false);
 
         // 会话信息（连接卡片）
         tvSession.setText(buildSessionText(e, state, connected, mode(e)));
@@ -2103,7 +2536,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.35、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.37、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -2537,8 +2970,8 @@ public class MainActivity extends Activity {
                 row.setBackgroundResource(R.drawable.bg_tile);
                 row.setPadding((int) (8 * density), (int) (5 * density), (int) (8 * density), (int) (5 * density));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                if (c > 0) lp.topMargin = (int) (4 * density);
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+                if (c > 0) lp.topMargin = (int) (3 * density);
                 row.setLayoutParams(lp);
                 linkLaneContainer.addView(row);
                 linkLaneCards[c] = row;
@@ -2589,9 +3022,42 @@ public class MainActivity extends Activity {
             row.setTextColor(m.tone == LinkStatusPresenter.TONE_ONLINE ? 0xFFEDF3E9 : toneColor);
             row.setBackgroundResource(bgRes);
         }
-        tvLaneSummary.setText("在线 " + online + " · 已启用 " + enabledLinks.size());
-        tvLinksHint.setText("在线 " + online + "/3 · " + (sched.isAudioPriority() ? "音频优先" : "均衡模式"));
+        // 摘要：当前主链路（USB > Wi-Fi > 蓝牙）、已启用链路数、视频实际承载链路
+        int primary = -1;
+        int[] rank = { 1, 0, 2 };
+        for (int i = 0; i < rank.length && primary < 0; i++) {
+            if (activeFlags[rank[i]]) primary = rank[i];
+        }
+        if (tvPrimaryLink != null) {
+            tvPrimaryLink.setText(primary >= 0 ? laneNames[primary] : "—");
+        }
+        if (tvEnabledLinks != null) {
+            tvEnabledLinks.setText(enabledLinks.size() + "/3");
+        }
+        String videoLane = "—";
+        double bestTx = -1;
+        for (int c = 0; c < 3; c++) {
+            if (!activeFlags[c] || !routeMatrix[0][c]) continue;
+            ChannelScheduler.LinkSnapshot ls = findSnap(local, ChannelScheduler.ALL_LINKS[c]);
+            double tx = ls != null ? ls.txKbps : 0;
+            if (tx > bestTx) {
+                bestTx = tx;
+                videoLane = laneNames[c];
+            }
+        }
+        if (tvVideoLane != null) {
+            tvVideoLane.setText(videoLane);
+        }
+        tvLaneSummary.setText(connected
+                ? ("在线 " + online + " · 已启用 " + enabledLinks.size())
+                : "未连接 · 矩阵不可用");
+        tvLinksHint.setText(connected
+                ? ("在线 " + online + "/3 · " + (sched.isAudioPriority() ? "音频优先" : "均衡模式"))
+                : "未连接");
+        tvLinksHint.setTextColor(getResources().getColor(connected ? R.color.pb_ok : R.color.pb_muted));
+        tvLinksHint.setBackgroundResource(connected ? R.drawable.bg_pill_ok : R.drawable.bg_pill_idle);
 
+        updateRouteButtons();
         updateChannelCards();
     }
 
@@ -2620,7 +3086,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.35";
+            return "1.2.37";
         }
     }
 
@@ -3383,243 +3849,6 @@ public class MainActivity extends Activity {
                 toast("无法打开系统连接界面：" + ex2.getMessage());
             }
         }
-    }
-
-    // ---------------------------------------------------------------------
-    // 投屏页（电脑画面 → 手机）：真实下发参数 + 真实统计 + 全屏观看
-    // ---------------------------------------------------------------------
-
-    /** 三组档位的选中样式（画质 / 帧率 / 分辨率）。 */
-    private void styleScreenOptions() {
-        if (scrQualitySmooth == null) {
-            return;
-        }
-        styleOption(scrQualitySmooth, scrQuality == 45);
-        styleOption(scrQualityStd, scrQuality == 65);
-        styleOption(scrQualityHigh, scrQuality == 80);
-        styleOption(scrFps10, scrFps == 10);
-        styleOption(scrFps15, scrFps == 15);
-        styleOption(scrFps20, scrFps == 20);
-        styleOption(scrRes960, scrMaxWidth == 960);
-        styleOption(scrRes1280, scrMaxWidth == 1280);
-        styleOption(scrRes1920, scrMaxWidth == 1920);
-    }
-
-    private void startScreenStream() {
-        BridgeEngine e = engine;
-        if (e == null || !e.isConnected()) {
-            toast("请先连接电脑再开启投屏");
-            return;
-        }
-        scrStatFramesLast = -1;
-        scrStatBytesLast = -1;
-        scrStatTickMs = 0;
-        scrStatFps = 0;
-        scrStatKb = 0;
-        if (scrHint != null) {
-            scrHint.setText("正在请求电脑画面…");
-            scrHint.setVisibility(View.VISIBLE);
-        }
-        boolean ok = e.startPcScreen(scrQuality, scrFps, scrMaxWidth);
-        refreshScreenStatus();
-        if (!ok) {
-            toast("投屏请求发送失败，请检查连接");
-        }
-    }
-
-    private void stopScreenStream() {
-        BridgeEngine e = engine;
-        if (e != null) {
-            e.stopPcScreen();
-        }
-        scrStatFps = 0;
-        scrStatKb = 0;
-        refreshScreenStatus();
-    }
-
-    /** 档位切换：只有当前正在投屏时才按新参数重启，避免无意义请求。 */
-    private void restartScreenIfStreaming() {
-        BridgeEngine e = engine;
-        if (e == null || !e.isPcScreenRequested()) {
-            refreshScreenStatus();
-            return;
-        }
-        scrStatFramesLast = -1;
-        scrStatBytesLast = -1;
-        scrStatTickMs = 0;
-        e.startPcScreen(scrQuality, scrFps, scrMaxWidth);
-        refreshScreenStatus();
-    }
-
-    /** 底部状态行：实测 fps / 每帧 KB / 分辨率 / 连接与投屏状态，全部来自真实收发统计。 */
-    private void refreshScreenStatus() {
-        if (scrStatus == null) {
-            return;
-        }
-        BridgeEngine e = engine;
-        boolean connected = e != null && e.isConnected();
-        Messages.ScreenState st = e == null ? null : e.getPcScreenState();
-        long frames = e == null ? 0 : e.getPcScreenDecodedFrames();
-        long bytes = e == null ? 0 : e.getPcScreenDecodedBytes();
-        long now = SystemClock.elapsedRealtime();
-        if (scrStatFramesLast < 0 || scrStatTickMs == 0) {
-            scrStatFramesLast = frames;
-            scrStatBytesLast = bytes;
-            scrStatTickMs = now;
-        } else if (now - scrStatTickMs >= 1000) {
-            long dt = now - scrStatTickMs;
-            long df = frames - scrStatFramesLast;
-            long db = bytes - scrStatBytesLast;
-            scrStatFps = df * 1000.0 / dt;
-            scrStatKb = df > 0 ? (db / 1024.0) / df : 0;
-            scrStatFramesLast = frames;
-            scrStatBytesLast = bytes;
-            scrStatTickMs = now;
-        }
-
-        StringBuilder sb = new StringBuilder();
-        if (!connected) {
-            sb.append("未连接电脑");
-        } else if (e != null && e.isPcScreenRequested()) {
-            sb.append("投屏中");
-        } else {
-            sb.append("已停止");
-        }
-        sb.append(" · 实测 ").append(String.format(Locale.US, "%.1f fps", scrStatFps));
-        sb.append(" · ").append(scrStatKb > 0 ? String.format(Locale.US, "%.0f KB/帧", scrStatKb) : "-- KB/帧");
-        String res = (st != null && st.running && st.width > 0)
-                ? (st.width + "x" + st.height + "@" + st.fps)
-                : ("请求 " + scrMaxWidth + " 宽");
-        sb.append(" · ").append(res);
-        if (st != null && st.error != null && st.error.length() > 0) {
-            sb.append(" · ").append(st.error);
-        }
-        if (e != null && e.getPcScreenDroppedFrames() > 0) {
-            sb.append(" · 丢帧 ").append(e.getPcScreenDroppedFrames());
-        }
-        scrStatus.setText(sb.toString());
-
-        boolean hasFrame = scrBitmap != null && !scrBitmap.isRecycled();
-        if (scrHint != null) {
-            if (hasFrame || (e != null && e.isPcScreenRequested())) {
-                scrHint.setVisibility(View.GONE);
-            } else {
-                scrHint.setVisibility(View.VISIBLE);
-                scrHint.setText(connected ? "点击「开启」后显示电脑画面" : "未连接电脑 · 连接后可开启投屏");
-            }
-        }
-    }
-
-    /** 全屏观看：弹一个 FLAG_FULLSCREEN 深色 Dialog，与页面共用同一帧序列。 */
-    private void showScreenFullscreen() {
-        if (scrFullDialog != null && scrFullDialog.isShowing()) {
-            return;
-        }
-        final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#0A0E0B"));
-
-        final ImageView view = new ImageView(this);
-        view.setLayoutParams(new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        root.addView(view);
-
-        TextView btnRotate = makeOverlayButton("旋转 90°");
-        FrameLayout.LayoutParams rotLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        rotLp.gravity = Gravity.TOP | Gravity.RIGHT;
-        rotLp.rightMargin = (int) (10 * getResources().getDisplayMetrics().density);
-        rotLp.topMargin = (int) (8 * getResources().getDisplayMetrics().density);
-        root.addView(btnRotate, rotLp);
-
-        TextView btnClose = makeOverlayButton("关闭");
-        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        closeLp.gravity = Gravity.TOP | Gravity.LEFT;
-        closeLp.leftMargin = (int) (10 * getResources().getDisplayMetrics().density);
-        closeLp.topMargin = (int) (8 * getResources().getDisplayMetrics().density);
-        root.addView(btnClose, closeLp);
-
-        btnClose.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dialog.dismiss();
-            }
-        });
-        btnRotate.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                scrFullRotate = !scrFullRotate;
-                applyFullscreenBitmap(scrBitmap);
-            }
-        });
-
-        dialog.setContentView(root);
-        dialog.getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
-                WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface d) {
-                // 关闭时解绑，避免弹窗继续持有位图
-                view.setImageDrawable(null);
-                if (scrFullRotated != null && !scrFullRotated.isRecycled()) {
-                    scrFullRotated.recycle();
-                }
-                scrFullRotated = null;
-                scrFullImage = null;
-                scrFullDialog = null;
-            }
-        });
-
-        scrFullDialog = dialog;
-        scrFullImage = view;
-        applyFullscreenBitmap(scrBitmap);
-        dialog.show();
-    }
-
-    /** 把一帧写进全屏弹窗；旋转模式会生成旋转副本并回收上一张副本。 */
-    private void applyFullscreenBitmap(Bitmap frame) {
-        if (scrFullImage == null || frame == null || frame.isRecycled()) {
-            return;
-        }
-        Bitmap oldRotated = scrFullRotated;
-        scrFullRotated = null;
-        if (scrFullRotate) {
-            Bitmap rotated = null;
-            try {
-                Matrix m = new Matrix();
-                m.postRotate(90);
-                rotated = Bitmap.createBitmap(frame, 0, 0, frame.getWidth(), frame.getHeight(), m, true);
-            } catch (Throwable t) {
-                rotated = null;
-            }
-            if (rotated != null && !rotated.isRecycled()) {
-                scrFullRotated = rotated;
-                scrFullImage.setImageBitmap(rotated);
-            } else {
-                scrFullImage.setImageBitmap(frame);
-            }
-        } else {
-            scrFullImage.setImageBitmap(frame);
-        }
-        if (oldRotated != null && !oldRotated.isRecycled()) {
-            oldRotated.recycle();
-        }
-    }
-
-    private TextView makeOverlayButton(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(12f);
-        tv.setTextColor(getResources().getColor(R.color.pb_text));
-        tv.setBackgroundResource(R.drawable.bg_pill_ghost);
-        tv.setGravity(Gravity.CENTER);
-        float d = getResources().getDisplayMetrics().density;
-        tv.setPadding((int) (12 * d), (int) (6 * d), (int) (12 * d), (int) (6 * d));
-        tv.setClickable(true);
-        tv.setFocusable(true);
-        return tv;
     }
 
     private void styleOption(TextView v, boolean on) {

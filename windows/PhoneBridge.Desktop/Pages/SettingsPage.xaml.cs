@@ -2,9 +2,11 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using PhoneBridge.Core.Diagnostics;
 using PhoneBridge.Core.Settings;
@@ -28,6 +30,12 @@ public partial class SettingsPage : UserControl
     private bool _softcamOpRunning;
     private bool _mfVcamOpRunning;
     private readonly DispatcherTimer _statusTimer;
+    /// <summary>米家扫码登录：开始登录后每 2 秒轮询一次扫码结果。</summary>
+    private readonly DispatcherTimer _mijiaPollTimer;
+    private bool _mijiaBusy;
+    /// <summary>扫码轮询发现二维码过期时，等当前轮询结束后自动申请新二维码。</summary>
+    private bool _mijiaRefreshQrAfterBusy;
+    private DateTime _mijiaLastAutoRefreshUtc = DateTime.MinValue;
 
     public SettingsPage(BridgeEngine engine)
     {
@@ -42,12 +50,18 @@ public partial class SettingsPage : UserControl
         SpeakerRateCombo.ItemsSource = new[] { "48 kHz", "44.1 kHz" };
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _statusTimer.Tick += (_, _) => RefreshVirtualStatus();
+        _mijiaPollTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
+        _mijiaPollTimer.Tick += MijiaPollTimer_Tick;
         Loaded += (_, _) =>
         {
             LoadFromSettings();
             _statusTimer.Start();
         };
-        Unloaded += (_, _) => _statusTimer.Stop();
+        Unloaded += (_, _) =>
+        {
+            _statusTimer.Stop();
+            _mijiaPollTimer.Stop();
+        };
     }
 
     public void OnNavigatedTo()
@@ -89,6 +103,7 @@ public partial class SettingsPage : UserControl
             RefreshVmicDeviceCombo(s.VirtualMicDevice);
             RefreshVirtualStatus();
             UpdateVideoQualityHint();
+            RefreshMijiaStatus();
         }
         catch (Exception ex)
         {
@@ -660,6 +675,238 @@ public partial class SettingsPage : UserControl
         catch (Exception ex)
         {
             AppLog.Warn($"打开数据目录失败: {ex.Message}");
+        }
+    }
+
+    // 米家智能家居：扫码登录（卡片内显示二维码）/ 设备数量 / 退出登录
+    // ------------------------------------------------------------------
+
+    private void RefreshMijiaStatus()
+    {
+        try
+        {
+            MiJiaLoginStatus st = _engine.MiJia.Status();
+            if (st.LoggedIn)
+            {
+                string expire = st.ExpireMs > 0
+                    ? DateTimeOffset.FromUnixTimeMilliseconds(st.ExpireMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                    : "未知";
+                MijiaStatusText.Text = $"登录状态：已登录（本地凭证有效至 {expire}，过期后需重新扫码）";
+                MijiaLoginButton.IsEnabled = false;
+                MijiaLogoutButton.IsEnabled = true;
+            }
+            else
+            {
+                MijiaStatusText.Text = string.IsNullOrEmpty(st.Error)
+                    ? "登录状态：未登录（点「登录（显示二维码）」，用米家 App 扫码授权）"
+                    : "登录状态：" + st.Error;
+                MijiaLoginButton.IsEnabled = true;
+                MijiaLogoutButton.IsEnabled = st.ExpireMs > 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"刷新米家状态失败: {ex.Message}");
+            MijiaStatusText.Text = "登录状态：读取失败 — " + ex.Message;
+        }
+    }
+
+    private void MijiaLoginButton_Click(object sender, RoutedEventArgs e) => _ = StartMijiaLoginAsync();
+
+    private async Task StartMijiaLoginAsync()
+    {
+        if (_mijiaBusy)
+        {
+            return;
+        }
+
+        _mijiaBusy = true;
+        _mijiaLastAutoRefreshUtc = DateTime.UtcNow;
+        MijiaLoginButton.IsEnabled = false;
+        MijiaErrorText.Text = "正在向小米账号服务申请登录二维码…";
+        try
+        {
+            MiJiaLoginStart start = await _engine.MiJia.BeginLoginAsync();
+            if (!start.Ok)
+            {
+                _mijiaPollTimer.Stop();
+                MijiaQrBox.Visibility = Visibility.Collapsed;
+                MijiaErrorText.Text = "获取二维码失败：" + (string.IsNullOrEmpty(start.Error) ? "未知错误" : start.Error);
+                AppLog.Warn($"米家：设置页获取二维码失败 — {start.Error}");
+                return;
+            }
+
+            if (start.AlreadyLoggedIn)
+            {
+                _mijiaPollTimer.Stop();
+                MijiaQrBox.Visibility = Visibility.Collapsed;
+                MijiaErrorText.Text = "米家已登录，无需重复扫码";
+                RefreshMijiaStatus();
+                await RefreshMijiaDevicesAsync();
+                return;
+            }
+
+            BitmapImage? bitmap = MijiaQrBitmap(start.QrPng);
+            if (bitmap == null)
+            {
+                MijiaQrBox.Visibility = Visibility.Collapsed;
+                MijiaErrorText.Text = "二维码图片生成失败，请重试";
+                return;
+            }
+
+            MijiaQrImage.Source = bitmap;
+            MijiaQrBox.Visibility = Visibility.Visible;
+            MijiaErrorText.Text = "已获取二维码，请用米家 App 扫码（约 2 分钟有效，过期自动更新）";
+            _mijiaPollTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            _mijiaPollTimer.Stop();
+            MijiaQrBox.Visibility = Visibility.Collapsed;
+            MijiaErrorText.Text = "获取二维码异常：" + ex.Message;
+            AppLog.Warn($"米家：设置页获取二维码异常: {ex.Message}");
+        }
+        finally
+        {
+            _mijiaBusy = false;
+            RefreshMijiaStatus();
+        }
+    }
+
+    private async void MijiaPollTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_mijiaBusy)
+        {
+            return;
+        }
+
+        _mijiaBusy = true;
+        try
+        {
+            MiJiaPollResult r = await _engine.MiJia.PollScanAsync();
+            if (string.Equals(r.Status, "ok", StringComparison.Ordinal))
+            {
+                _mijiaPollTimer.Stop();
+                MijiaQrBox.Visibility = Visibility.Collapsed;
+                MijiaQrImage.Source = null;
+                MijiaErrorText.Text = "扫码成功，已登录米家";
+                RefreshMijiaStatus();
+                await RefreshMijiaDevicesAsync();
+            }
+            else if (string.Equals(r.Status, "expired", StringComparison.Ordinal))
+            {
+                // 二维码过期不打断扫码流程：自动申请新二维码并原地替换
+                AppLog.Info("米家：二维码已过期，自动申请新二维码");
+                MijiaErrorText.Text = "二维码已过期，正在自动更新…";
+                _mijiaRefreshQrAfterBusy = true;
+            }
+            else if (string.Equals(r.Status, "error", StringComparison.Ordinal))
+            {
+                // 网络抖动不终止轮询，继续重试；连续失败由 MiJiaService 触发自动换新
+                MijiaErrorText.Text = (string.IsNullOrEmpty(r.Error) ? "扫码轮询异常" : r.Error) + "，自动重试中";
+            }
+            else if (!string.IsNullOrEmpty(r.Error))
+            {
+                MijiaErrorText.Text = r.Error;
+            }
+        }
+        catch (Exception ex)
+        {
+            MijiaErrorText.Text = "扫码轮询异常：" + ex.Message + "，自动重试中";
+            AppLog.Warn($"米家：设置页扫码轮询异常: {ex.Message}");
+        }
+        finally
+        {
+            _mijiaBusy = false;
+            if (_mijiaRefreshQrAfterBusy)
+            {
+                _mijiaRefreshQrAfterBusy = false;
+                // 网络异常时避免每 2 秒高频申请，至少间隔 5 秒
+                if ((DateTime.UtcNow - _mijiaLastAutoRefreshUtc).TotalSeconds >= 5)
+                {
+                    _ = StartMijiaLoginAsync();
+                }
+            }
+        }
+    }
+
+    private void MijiaRefreshButton_Click(object sender, RoutedEventArgs e) => _ = RefreshMijiaDevicesAsync();
+
+    private async Task RefreshMijiaDevicesAsync()
+    {
+        if (_mijiaBusy)
+        {
+            return;
+        }
+
+        _mijiaBusy = true;
+        MijiaErrorText.Text = "正在读取米家设备列表…";
+        try
+        {
+            (List<PhoneBridge.Core.Protocol.MiJiaDeviceEntry> devices, string? error) = await _engine.MiJia.ListDevicesAsync();
+            MijiaDevicesText.Text = $"已发现设备：{devices.Count} 台" + (devices.Count > 0 ? $"（在线 {devices.Count(d => d.Online)} 台）" : string.Empty);
+            if (error != null)
+            {
+                MijiaErrorText.Text = "读取设备失败：" + error;
+            }
+            else
+            {
+                MijiaErrorText.Text = devices.Count == 0 ? "该米家账号下没有可读取的云端设备" : string.Empty;
+            }
+        }
+        catch (Exception ex)
+        {
+            MijiaErrorText.Text = "读取设备异常：" + ex.Message;
+            AppLog.Warn($"米家：设置页读取设备异常: {ex.Message}");
+        }
+        finally
+        {
+            _mijiaBusy = false;
+        }
+    }
+
+    private void MijiaLogoutButton_Click(object sender, RoutedEventArgs e)
+    {
+        _mijiaPollTimer.Stop();
+        _mijiaRefreshQrAfterBusy = false;
+        MijiaQrBox.Visibility = Visibility.Collapsed;
+        MijiaQrImage.Source = null;
+        try
+        {
+            _engine.MiJia.Logout();
+            MijiaDevicesText.Text = "已发现设备：—";
+            MijiaErrorText.Text = "已退出米家登录（本地凭证已清除）";
+        }
+        catch (Exception ex)
+        {
+            MijiaErrorText.Text = "退出登录失败：" + ex.Message;
+        }
+
+        RefreshMijiaStatus();
+    }
+
+    private static BitmapImage? MijiaQrBitmap(byte[]? png)
+    {
+        if (png == null || png.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var bitmap = new BitmapImage();
+            using var ms = new MemoryStream(png);
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.StreamSource = ms;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：二维码 PNG 解码失败: {ex.Message}");
+            return null;
         }
     }
 

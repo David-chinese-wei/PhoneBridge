@@ -1,4 +1,4 @@
-# 下载 Windows 构建所需的第三方原生依赖（FFmpeg H.264 解码库 + 官方 ADB）并解压到仓库根目录
+﻿# 下载 Windows 构建所需的第三方原生依赖（FFmpeg H.264 解码库 + 官方 ADB）并解压到仓库根目录
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/fetch-third-party.ps1 [-Repo owner/repo] [-Tag v1.2.1]
 param(
     [string]$Repo = "David-chinese-wei/PhoneBridge",

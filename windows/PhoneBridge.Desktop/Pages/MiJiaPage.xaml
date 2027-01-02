@@ -1,0 +1,62 @@
+<UserControl x:Class="PhoneBridge.Desktop.Pages.MiJiaPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="Transparent">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,22,24,24">
+            <TextBlock Text="米家智能家居" Style="{StaticResource PageTitle}" />
+            <TextBlock Text="与手机端共用小米云端凭证，设备列表与开关状态双向实时同步" Style="{StaticResource PageSubtitle}" Margin="0,6,0,0" />
+
+            <!-- 账号与登录 -->
+            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
+                <StackPanel>
+                    <TextBlock Text="小米账号" Style="{StaticResource CardTitle}" />
+                    <TextBlock x:Name="StatusText" Text="登录状态：未登录" Style="{StaticResource SecondaryText}" Margin="0,10,0,0" TextWrapping="Wrap" />
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button x:Name="LoginButton" Content="登录（显示二维码）" Style="{StaticResource PrimaryButton}" Margin="0,0,8,6" Click="LoginButton_Click" />
+                        <Button x:Name="RefreshButton" Content="刷新设备" Style="{StaticResource SecondaryButton}" Margin="0,0,8,6" Click="RefreshButton_Click" />
+                        <Button x:Name="LogoutButton" Content="退出登录" Style="{StaticResource DangerButton}" Margin="0,0,8,6" Click="LogoutButton_Click" />
+                    </WrapPanel>
+                    <Border x:Name="QrBox" Visibility="Collapsed" Background="{StaticResource InsetBrush}" CornerRadius="8" Padding="12" Margin="0,10,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Image x:Name="QrImage" Width="180" Height="180" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                            <StackPanel Margin="14,0,0,0" VerticalAlignment="Center" MaxWidth="360">
+                                <TextBlock Text="用米家 App 扫码" Foreground="{StaticResource TextPrimaryBrush}" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="米家 App → 我的 → 右上角扫一扫；二维码约 2 分钟有效，过期会自动更新，登录凭证与手机端同步。" Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="ErrorText" Text="" Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <!-- 设备列表与开关 -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock x:Name="DevicesHeader" Text="设备（0）" Style="{StaticResource CardTitle}" />
+                    <TextBlock Text="开关默认读取 MIoT siid=2 / piid=1；点开关立即下发到米家云端并同步手机端" Style="{StaticResource MutedText}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="DeviceList" Margin="0,12,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{StaticResource InsetBrush}" CornerRadius="8" Padding="12,10" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource MutedText}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ToggleButton Grid.Column="1" Style="{StaticResource SwitchToggle}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                                      IsChecked="{Binding On, Mode=TwoWay}" Click="DeviceSwitch_Click" Tag="{Binding}" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

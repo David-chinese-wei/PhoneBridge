@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     使用 Inno Setup 编译 PhoneBridge Windows 安装包（Setup.exe）。
 
@@ -26,6 +26,6 @@ if (-not (Test-Path (Join-Path $publishDir "PhoneBridge.exe"))) {
 & $IsccPath $iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败（exit $LASTEXITCODE）" }
 
-$setup = Join-Path $root "dist\PhoneBridge-Setup-1.2.35.exe"
+$setup = Join-Path $root "dist\PhoneBridge-Setup-1.2.37.exe"
 if (Test-Path $setup) { Write-Host ("安装包: {0}  ({1:N1} MB)" -f $setup, ((Get-Item $setup).Length / 1MB)) }
 Write-Host "安装包构建完成。"

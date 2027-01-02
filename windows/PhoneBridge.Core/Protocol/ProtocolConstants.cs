@@ -11,7 +11,7 @@ public static class ProtocolConstants
     public const string Magic = "PBRG";
     public const string ProductName = "PhoneBridge";
     public const string CompanyName = "点星科技";
-    public const string AppVersion = "1.2.35";
+    public const string AppVersion = "1.2.37";
 }
 
 /// <summary>消息类型（帧头 type 字段）。</summary>
@@ -24,8 +24,6 @@ public static class MessageTypes
     public const byte StreamState = 0x12;
     public const byte VideoFrame = 0x20;
     public const byte AudioFrame = 0x21;
-    /// <summary>电脑画面投屏帧（电脑 → 手机，负载为单帧 JPEG）。</summary>
-    public const byte ScreenFrame = 0x22;
     public const byte Stats = 0x30;
     public const byte Control = 0x40;
     public const byte Heartbeat = 0x50;
@@ -44,8 +42,6 @@ public static class Channels
     public const byte Microphone = 2;
     public const byte Speaker = 3;
     public const byte Heartbeat = 4;
-    /// <summary>电脑画面投屏通道。</summary>
-    public const byte Screen = 5;
 }
 
 /// <summary>帧头 flags 位定义。</summary>

@@ -15,6 +15,7 @@
 
         <!-- 顶栏 -->
         <LinearLayout
+            android:id="@+id/topBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
@@ -189,13 +190,14 @@
 
                 <include layout="@layout/page_process" />
 
-                <include layout="@layout/page_screen" />
+                <include layout="@layout/page_mijia" />
             </LinearLayout>
         </com.dianxing.phonebridge.ui.PagerView>
     </LinearLayout>
 
     <!-- 右：竖向导航栏 -->
     <LinearLayout
+        android:id="@+id/navRail"
         android:layout_width="84dp"
         android:layout_height="match_parent"
         android:layout_marginLeft="2dp"
@@ -453,9 +455,9 @@
                 android:textSize="9sp" />
         </LinearLayout>
 
-        <!-- 投屏 -->
+        <!-- 米家 -->
         <LinearLayout
-            android:id="@+id/navScreen"
+            android:id="@+id/navMijia"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
@@ -466,18 +468,18 @@
             android:paddingBottom="1dp">
 
             <TextView
-                android:id="@+id/navScreenGlyph"
+                android:id="@+id/navMijiaGlyph"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="▣"
+                android:text="⌂"
                 android:textColor="@color/pb_muted"
                 android:textSize="12sp" />
 
             <TextView
-                android:id="@+id/navScreenLabel"
+                android:id="@+id/navMijiaLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="投屏"
+                android:text="米家"
                 android:textColor="@color/pb_muted"
                 android:textSize="9sp" />
         </LinearLayout>

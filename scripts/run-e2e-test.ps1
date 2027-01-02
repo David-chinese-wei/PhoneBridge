@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     PhoneBridge 自动化端到端联调测试。
 

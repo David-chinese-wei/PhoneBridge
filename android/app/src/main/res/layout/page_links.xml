@@ -1,493 +1,567 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 分流页：只放与“分流”直接相关的内容——三通道启用、每通道链路策略、各链路实时状态。
-     自适应布局：ScrollView(fillViewport) + 左右两列（左：激活中心 + 链路并行状态；右：分流策略）。
-     常见横屏手机（640dp / 835dp 宽）都能一屏显示；更小屏幕或大字体时自动改为可滚动，不裁切。 -->
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/pageLinksScroll"
+<!-- 分流页（重构）：三段式，一屏内看完，不纵向滚动。
+     ① 顶部摘要：当前主链路 / 已启用链路数 / 视频承载链路 / 在线状态
+     ② 中部矩阵：每行一条链路（启用开关 + 三通道勾选芯片），列头是通道选择卡（点一下选中待激活）
+     ③ 底部参数：视频配额滑杆 + 音频优先开关 + 应用分流计划 / 激活与停止通道 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/pageLinks"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true"
-    android:overScrollMode="never"
-    android:scrollbars="none">
+    android:orientation="vertical"
+    android:paddingLeft="10dp"
+    android:paddingRight="10dp"
+    android:paddingBottom="4dp">
 
+    <!-- ① 摘要行 -->
     <LinearLayout
-        android:id="@+id/pageLinks"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="30dp"
+        android:background="@drawable/bg_card"
+        android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingLeft="10dp"
-        android:paddingRight="10dp"
-        android:paddingBottom="6dp">
+        android:paddingLeft="9dp"
+        android:paddingRight="6dp">
 
-        <!-- 左列：三通道激活中心 + 链路并行状态 -->
-        <LinearLayout
-            android:layout_width="0dp"
+        <TextView
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginRight="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:text="主链路"
+            android:textColor="@color/pb_muted"
+            android:textSize="9sp" />
+
+        <TextView
+            android:id="@+id/tvPrimaryLink"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="4dp"
+            android:singleLine="true"
+            android:text="—"
+            android:textColor="@color/pb_lime"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="10dp"
+            android:text="已启用"
+            android:textColor="@color/pb_muted"
+            android:textSize="9sp" />
+
+        <TextView
+            android:id="@+id/tvEnabledLinks"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="4dp"
+            android:singleLine="true"
+            android:text="0/3"
+            android:textColor="@color/pb_text"
+            android:textSize="11sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="10dp"
+            android:text="视频承载"
+            android:textColor="@color/pb_muted"
+            android:textSize="9sp" />
+
+        <TextView
+            android:id="@+id/tvVideoLane"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="4dp"
+            android:singleLine="true"
+            android:text="—"
+            android:textColor="@color/pb_text"
+            android:textSize="11sp" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/tvLinksHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_pill_idle"
+            android:paddingLeft="8dp"
+            android:paddingTop="1dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="1dp"
+            android:singleLine="true"
+            android:text="未连接"
+            android:textColor="@color/pb_muted"
+            android:textSize="9sp" />
+    </LinearLayout>
+
+    <!-- ② 链路 → 通道 矩阵 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="5dp"
+        android:layout_weight="1"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:paddingLeft="8dp"
+        android:paddingTop="5dp"
+        android:paddingRight="8dp"
+        android:paddingBottom="5dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="0.9"
+                android:singleLine="true"
+                android:text="链路 ⇄ 通道"
+                android:textColor="@color/pb_text"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvLaneSummary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1.6"
+                android:gravity="right"
+                android:singleLine="true"
+                android:text="在线 0 · 已启用 0"
+                android:textColor="@color/pb_muted"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <!-- 列头＝通道选择卡（点一下选中待激活；状态实时回显） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="26dp"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.9"
+                android:gravity="center_vertical"
+                android:singleLine="true"
+                android:text="点亮=允许"
+                android:textColor="@color/pb_muted"
+                android:textSize="8.5sp" />
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_card"
-                android:orientation="vertical"
-                android:paddingLeft="9dp"
-                android:paddingTop="7dp"
-                android:paddingRight="9dp"
-                android:paddingBottom="8dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:fontFamily="sans-serif-medium"
-                        android:singleLine="true"
-                        android:text="三通道 · 激活中心"
-                        android:textColor="@color/pb_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvLinksHint"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:singleLine="true"
-                        android:text="在线 0/3 · 音频优先"
-                        android:textColor="@color/pb_muted"
-                        android:textSize="8.5sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:id="@+id/chCardVideo"
-                        android:layout_width="0dp"
-                        android:layout_height="50dp"
-                        android:layout_marginRight="4dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_channel_off"
-                        android:clickable="true"
-                        android:gravity="center_vertical"
-                        android:orientation="vertical"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="4dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="sans-serif-medium"
-                            android:singleLine="true"
-                            android:text="◉ 摄像头"
-                            android:textColor="@color/pb_text"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvChVideoState"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:ellipsize="end"
-                            android:singleLine="true"
-                            android:text="待激活"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="9sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:id="@+id/chCardMic"
-                        android:layout_width="0dp"
-                        android:layout_height="50dp"
-                        android:layout_marginRight="4dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_channel_off"
-                        android:clickable="true"
-                        android:gravity="center_vertical"
-                        android:orientation="vertical"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="4dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="sans-serif-medium"
-                            android:singleLine="true"
-                            android:text="♪ 麦克风"
-                            android:textColor="@color/pb_text"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvChMicState"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:ellipsize="end"
-                            android:singleLine="true"
-                            android:text="待激活"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="9sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:id="@+id/chCardSpeaker"
-                        android:layout_width="0dp"
-                        android:layout_height="50dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_channel_off"
-                        android:clickable="true"
-                        android:gravity="center_vertical"
-                        android:orientation="vertical"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="4dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="sans-serif-medium"
-                            android:singleLine="true"
-                            android:text="♪ 扬声器"
-                            android:textColor="@color/pb_text"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvChSpeakerState"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:ellipsize="end"
-                            android:singleLine="true"
-                            android:text="待激活"
-                            android:textColor="@color/pb_lime"
-                            android:textSize="9sp" />
-                    </LinearLayout>
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/btnActivateChannels"
-                        android:layout_width="0dp"
-                        android:layout_height="30dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_btn_primary"
-                        android:clickable="true"
-                        android:gravity="center"
-                        android:singleLine="true"
-                        android:text="激活已选通道 (3)"
-                        android:textColor="@color/pb_dark_text"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnStopChannels"
-                        android:layout_width="72dp"
-                        android:layout_height="30dp"
-                        android:layout_marginLeft="5dp"
-                        android:background="@drawable/bg_btn_ghost"
-                        android:clickable="true"
-                        android:gravity="center"
-                        android:singleLine="true"
-                        android:text="全部停止"
-                        android:textColor="@color/pb_text"
-                        android:textSize="10sp" />
-                </LinearLayout>
+                android:id="@+id/chCardVideo"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_channel_off"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
 
                 <TextView
-                    android:id="@+id/tvActivationFlow"
-                    android:layout_width="match_parent"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:ellipsize="end"
                     android:singleLine="true"
-                    android:text="① 连接  →  ② 下发分流  →  ③ 启动通道"
+                    android:text="摄像头"
+                    android:textColor="@color/pb_text"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvChVideoState"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:singleLine="true"
+                    android:text="未选"
                     android:textColor="@color/pb_muted"
-                    android:textSize="9sp" />
+                    android:textSize="8sp" />
             </LinearLayout>
 
-            <!-- 链路并行状态：每链路一行（窄列下自动变成纵向列表，宽屏也保持一致） -->
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:background="@drawable/bg_card"
-                android:orientation="vertical"
-                android:paddingLeft="9dp"
-                android:paddingTop="6dp"
-                android:paddingRight="9dp"
-                android:paddingBottom="8dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:fontFamily="sans-serif-medium"
-                        android:singleLine="true"
-                        android:text="链路 · 并行状态"
-                        android:textColor="@color/pb_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvLaneSummary"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:singleLine="true"
-                        android:text="在线 0 · 已启用 2"
-                        android:textColor="@color/pb_muted"
-                        android:textSize="8.5sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/linkLaneContainer"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="5dp"
-                    android:orientation="vertical" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- 右列：分流策略（高度跟随左列，宽屏下自动铺满） -->
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1.06"
-            android:orientation="vertical">
-
-            <LinearLayout
-                android:layout_width="match_parent"
+                android:id="@+id/chCardMic"
+                android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:background="@drawable/bg_card"
-                android:orientation="vertical"
-                android:paddingLeft="9dp"
-                android:paddingTop="6dp"
-                android:paddingRight="9dp"
-                android:paddingBottom="8dp">
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_channel_off"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
 
-                <LinearLayout
-                    android:layout_width="match_parent"
+                <TextView
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:singleLine="true"
+                    android:text="麦克风"
+                    android:textColor="@color/pb_text"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:fontFamily="sans-serif-medium"
-                        android:singleLine="true"
-                        android:text="分流策略"
-                        android:textColor="@color/pb_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/tvChMicState"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:singleLine="true"
+                    android:text="未选"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="8sp" />
+            </LinearLayout>
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:singleLine="true"
-                        android:text="点亮 = 允许该通道走这条链路"
-                        android:textColor="@color/pb_muted"
-                        android:textSize="8sp" />
-                </LinearLayout>
+            <LinearLayout
+                android:id="@+id/chCardSpeaker"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_channel_off"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
 
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="24dp"
-                    android:layout_marginTop="4dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:singleLine="true"
+                    android:text="扬声器"
+                    android:textColor="@color/pb_text"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="44dp"
-                        android:layout_height="wrap_content"
-                        android:singleLine="true"
-                        android:text="摄像头"
-                        android:textColor="@color/pb_text"
-                        android:textSize="10sp"
-                        android:textStyle="bold" />
-
-                    <TextView android:id="@+id/btnRouteVideoWifi"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:layout_marginRight="4dp" android:background="@drawable/bg_option_on"
-                        android:gravity="center" android:singleLine="true" android:text="Wi-Fi" android:textColor="@color/pb_dark_text"
-                        android:textSize="9sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/btnRouteVideoUsb"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:layout_marginRight="4dp" android:background="@drawable/bg_option_on"
-                        android:gravity="center" android:singleLine="true" android:text="USB" android:textColor="@color/pb_dark_text"
-                        android:textSize="9sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/btnRouteVideoBt"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:background="@drawable/bg_option"
-                        android:gravity="center" android:singleLine="true" android:text="蓝牙" android:textColor="@color/pb_muted"
-                        android:textSize="9sp" android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="24dp"
-                    android:layout_marginTop="2dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="44dp"
-                        android:layout_height="wrap_content"
-                        android:singleLine="true"
-                        android:text="麦克风"
-                        android:textColor="@color/pb_text"
-                        android:textSize="10sp"
-                        android:textStyle="bold" />
-
-                    <TextView android:id="@+id/btnRouteMicWifi"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:layout_marginRight="4dp" android:background="@drawable/bg_option_on"
-                        android:gravity="center" android:singleLine="true" android:text="Wi-Fi" android:textColor="@color/pb_dark_text"
-                        android:textSize="9sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/btnRouteMicUsb"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:layout_marginRight="4dp" android:background="@drawable/bg_option_on"
-                        android:gravity="center" android:singleLine="true" android:text="USB" android:textColor="@color/pb_dark_text"
-                        android:textSize="9sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/btnRouteMicBt"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:background="@drawable/bg_option"
-                        android:gravity="center" android:singleLine="true" android:text="蓝牙" android:textColor="@color/pb_muted"
-                        android:textSize="9sp" android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="24dp"
-                    android:layout_marginTop="2dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="44dp"
-                        android:layout_height="wrap_content"
-                        android:singleLine="true"
-                        android:text="扬声器"
-                        android:textColor="@color/pb_text"
-                        android:textSize="10sp"
-                        android:textStyle="bold" />
-
-                    <TextView android:id="@+id/btnRouteSpkWifi"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:layout_marginRight="4dp" android:background="@drawable/bg_option_on"
-                        android:gravity="center" android:singleLine="true" android:text="Wi-Fi" android:textColor="@color/pb_dark_text"
-                        android:textSize="9sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/btnRouteSpkUsb"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:layout_marginRight="4dp" android:background="@drawable/bg_option_on"
-                        android:gravity="center" android:singleLine="true" android:text="USB" android:textColor="@color/pb_dark_text"
-                        android:textSize="9sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/btnRouteSpkBt"
-                        android:layout_width="0dp" android:layout_height="22dp" android:layout_weight="1"
-                        android:background="@drawable/bg_option"
-                        android:gravity="center" android:singleLine="true" android:text="蓝牙" android:textColor="@color/pb_muted"
-                        android:textSize="9sp" android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="26dp"
-                    android:layout_marginTop="2dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="44dp"
-                        android:layout_height="wrap_content"
-                        android:singleLine="true"
-                        android:text="相机额度"
-                        android:textColor="@color/pb_text"
-                        android:textSize="10sp" />
-
-                    <SeekBar
-                        android:id="@+id/seekVideoQuota"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:max="100"
-                        android:progress="85"
-                        android:progressDrawable="@drawable/seekbar_progress" />
-
-                    <TextView
-                        android:id="@+id/tvVideoQuota"
-                        android:layout_width="34dp"
-                        android:layout_height="wrap_content"
-                        android:gravity="right"
-                        android:singleLine="true"
-                        android:text="85%"
-                        android:textColor="@color/pb_lime"
-                        android:textSize="10sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="32dp"
-                    android:layout_marginTop="2dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:lineSpacingExtra="0dp"
-                        android:text="过载时优先保障音频"
-                        android:textColor="@color/pb_text"
-                        android:textSize="10sp" />
-
-                    <Switch
-                        android:id="@+id/swAudioPriority"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginLeft="4dp"
-                        android:layout_marginRight="6dp"
-                        android:checked="true"
-                        android:thumb="@drawable/switch_thumb"
-                        android:track="@drawable/switch_track" />
-
-                    <TextView
-                        android:id="@+id/btnApplyPlan"
-                        android:layout_width="92dp"
-                        android:layout_height="28dp"
-                        android:background="@drawable/bg_btn_primary"
-                        android:clickable="true"
-                        android:gravity="center"
-                        android:singleLine="true"
-                        android:text="应用分流计划"
-                        android:textColor="@color/pb_dark_text"
-                        android:textSize="10sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                <TextView
+                    android:id="@+id/tvChSpeakerState"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:singleLine="true"
+                    android:text="未选"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="8sp" />
             </LinearLayout>
         </LinearLayout>
+
+        <!-- Wi-Fi 行：启用开关 + 三通道芯片 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginTop="3dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnLaneWifi"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_weight="0.9"
+                android:background="@drawable/bg_option_on"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="Wi-Fi"
+                android:textColor="@color/pb_dark_text"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnRouteVideoWifi"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option_on"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_dark_text"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/btnRouteMicWifi"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option_on"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_dark_text"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/btnRouteSpkWifi"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option_on"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_dark_text"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- USB 行 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginTop="3dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnLaneUsb"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_weight="0.9"
+                android:background="@drawable/bg_option"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="USB"
+                android:textColor="@color/pb_muted"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnRouteVideoUsb"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option_on"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_dark_text"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/btnRouteMicUsb"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option_on"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_dark_text"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/btnRouteSpkUsb"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option_on"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_dark_text"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- 蓝牙行 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginTop="3dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnLaneBt"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_weight="0.9"
+                android:background="@drawable/bg_option"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="蓝牙"
+                android:textColor="@color/pb_muted"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnRouteVideoBt"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_muted"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/btnRouteMicBt"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_muted"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/btnRouteSpkBt"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_marginLeft="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_option"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="●"
+                android:textColor="@color/pb_muted"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- 各链路真实并行状态（动态生成，每链路一行） -->
+        <LinearLayout
+            android:id="@+id/linkLaneContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="3dp"
+            android:layout_weight="1"
+            android:orientation="vertical" />
     </LinearLayout>
-</ScrollView>
+
+    <!-- ③ 参数行：视频配额 + 音频优先 + 应用计划 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="30dp"
+        android:layout_marginTop="5dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="视频配额"
+            android:textColor="@color/pb_muted"
+            android:textSize="9sp" />
+
+        <SeekBar
+            android:id="@+id/seekVideoQuota"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="4dp"
+            android:layout_weight="1"
+            android:max="100"
+            android:progress="85"
+            android:progressDrawable="@drawable/seekbar_progress" />
+
+        <TextView
+            android:id="@+id/tvVideoQuota"
+            android:layout_width="30dp"
+            android:layout_height="wrap_content"
+            android:gravity="right"
+            android:singleLine="true"
+            android:text="85%"
+            android:textColor="@color/pb_lime"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="8dp"
+            android:text="音频优先"
+            android:textColor="@color/pb_text"
+            android:textSize="9.5sp" />
+
+        <Switch
+            android:id="@+id/swAudioPriority"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="3dp"
+            android:checked="true"
+            android:thumb="@drawable/switch_thumb"
+            android:track="@drawable/switch_track" />
+
+        <TextView
+            android:id="@+id/btnApplyPlan"
+            android:layout_width="92dp"
+            android:layout_height="26dp"
+            android:layout_marginLeft="6dp"
+            android:background="@drawable/bg_btn_primary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:singleLine="true"
+            android:text="应用分流计划"
+            android:textColor="@color/pb_dark_text"
+            android:textSize="9.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- ④ 激活 / 停止通道 + 真实流程回显 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="30dp"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btnActivateChannels"
+            android:layout_width="118dp"
+            android:layout_height="30dp"
+            android:background="@drawable/bg_btn_primary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:singleLine="true"
+            android:text="激活已选通道 (0)"
+            android:textColor="@color/pb_dark_text"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnStopChannels"
+            android:layout_width="64dp"
+            android:layout_height="30dp"
+            android:layout_marginLeft="5dp"
+            android:background="@drawable/bg_btn_ghost"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:singleLine="true"
+            android:text="全部停止"
+            android:textColor="@color/pb_text"
+            android:textSize="9.5sp" />
+
+        <TextView
+            android:id="@+id/tvActivationFlow"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="8dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="① 连接 → ② 下发分流 → ③ 启动通道"
+            android:textColor="@color/pb_muted"
+            android:textSize="9sp" />
+    </LinearLayout>
+</LinearLayout>

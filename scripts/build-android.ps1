@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     构建 PhoneBridge Android Client（debug / release APK + 单元测试）。
 

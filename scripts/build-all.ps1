@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     一键构建 PhoneBridge 全部交付物：Android APK、Windows 便携版、Windows 安装包。
 

@@ -1,11 +1,11 @@
-<#
+﻿<#
 .SYNOPSIS
     构建 PhoneBridge Windows Client（.NET 8 WPF）：编译、单元测试、发布自包含便携版并打包 zip。
 
 .DESCRIPTION
     - 自动定位 .NET 8 SDK（优先 E:\phonebridge-tools\dotnet\dotnet.exe）
     - 发布自包含 win-x64 到 dist\PhoneBridge-win-x64
-    - 生成 dist\PhoneBridge-1.2.35-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
+    - 生成 dist\PhoneBridge-1.2.37-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
 
 .PARAMETER Proxy
     可选 HTTP 代理（如 http://127.0.0.1:7890），用于 NuGet 还原。
@@ -94,7 +94,8 @@ if (-not $SkipTests) {
     }
 }
 
-if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
+# 就地覆盖发布（避免递归删除大目录触发安全策略；dotnet publish 会覆盖同名文件）
+if (-not (Test-Path $publishDir)) { New-Item -ItemType Directory -Force -Path $publishDir | Out-Null }
 $desktopProj = Join-Path $winDir "PhoneBridge.Desktop\PhoneBridge.Desktop.csproj"
 & $dotnet publish $desktopProj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false --nologo -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "Windows 发布失败（exit $LASTEXITCODE）" }
@@ -174,7 +175,7 @@ if (Test-Path $ffmpegDir) {
     Write-Host "警告：未找到 $ffmpegDir，Windows 端将退回 MJPEG（可运行 scripts/fetch-third-party.ps1 下载）" -ForegroundColor Yellow
 }
 
-$zip = Join-Path $distRoot "PhoneBridge-1.2.35-win-x64-portable.zip"
+$zip = Join-Path $distRoot "PhoneBridge-1.2.37-win-x64-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zip -CompressionLevel Optimal
 

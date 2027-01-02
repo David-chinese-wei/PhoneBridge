@@ -40,7 +40,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.35";
+    public static final String APP_VERSION = "1.2.37";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -71,16 +71,6 @@ public class BridgeEngine {
 
         /** 收到电脑截图回传数据（主线程回调；data 为解码后的图片字节，error 非空表示电脑截屏失败）。 */
         void onPcScreenshot(String id, String mime, byte[] data, String error);
-
-        /**
-         * 收到电脑画面投屏帧并已完成解码（主线程回调）。
-         * 实现方负责 Bitmap 生命周期：要么set 到 ImageView 并在替换时 recycle 旧的，要么立刻 recycle。
-         */
-        default void onPcScreenFrame(android.graphics.Bitmap bmp, int width, int height) {
-            if (bmp != null && !bmp.isRecycled()) {
-                bmp.recycle();
-            }
-        }
     }
 
     private final Context appCtx;
@@ -154,22 +144,19 @@ public class BridgeEngine {
     /** 电脑剪贴板历史快照（按需拉取，clipboard_history 回传后填充）。 */
     private volatile Messages.ClipboardHistory clipboardHistory = new Messages.ClipboardHistory();
 
-    // ---- 电脑画面投屏（PC → 手机） ----
-    /** 电脑 screen_state 的真实回传（running / 分辨率 / fps / error）。 */
-    private volatile Messages.ScreenState pcScreenState = new Messages.ScreenState();
-    /** 用户是否点过「开启」（连接断开后复位，不会自动重开）。 */
-    private volatile boolean pcScreenRequested = false;
-    /** 解码槽：读线程只覆盖最新一帧 JPEG，解码在独立线程进行，绝不阻塞读循环。 */
-    private final Object pcScreenLock = new Object();
-    private byte[] pcScreenPendingJpeg;
-    private Thread pcScreenDecodeThread;
-    /** 主线程尚未消费上一帧时为 true，新解出的帧直接丢弃（保新帧优先，避免 UI 堆积）。 */
-    private volatile boolean pcScreenDeliverPending = false;
-    /** 投屏页是否可见：不可见时不解码、不更新 UI，减少无谓开销。 */
-    private volatile boolean pcScreenPageVisible = false;
-    private volatile long pcScreenDecodedFrames = 0;
-    private volatile long pcScreenDecodedBytes = 0;
-    private volatile long pcScreenDroppedFrames = 0;
+    // ---- 米家智能家居（电脑端访问小米云端，手机端只做遥控） ----
+    /** 米家登录状态（mijia_status 回包；未连接时 valid=false，界面显示「未知」）。 */
+    private volatile Messages.MiJiaStatus mijiaStatus = new Messages.MiJiaStatus();
+    /** 米家登录二维码 PNG 字节（mijia_qr 回包 base64 解码后保存，null 表示当前无二维码）。 */
+    private volatile byte[] mijiaQrPng = null;
+    /** 米家二维码内容（小米登录 loginUrl，用于兜底排查）。 */
+    private volatile String mijiaLoginUrl = "";
+    /** 米家设备列表快照（mijia_devices 回包）。 */
+    private volatile Messages.MiJiaDevices mijiaDevices = new Messages.MiJiaDevices();
+    /** 最近一次扫码轮询状态：pending / ok / expired / error。 */
+    private volatile String mijiaPollStatus = "";
+    /** 最近一次米家失败原因（如实展示，不做猜测）。 */
+    private volatile String mijiaError = "";
 
     private volatile List<Discovery.Peer> peers = new ArrayList<Discovery.Peer>();
 
@@ -632,194 +619,7 @@ public class BridgeEngine {
             });
         }
 
-        @Override
-        public void onScreenFrame(byte[] jpeg, long timestampUs) {
-            // 读线程只入槽（覆盖旧帧），解码在 pc-screen-decode 线程完成
-            offerPcScreenJpeg(jpeg);
-        }
     };
-
-    // ---------------------------------------------------------------------
-    // 电脑画面投屏：解码线程 + 状态
-    // ---------------------------------------------------------------------
-
-    /** 读帧线程调用：只保存最新一帧，旧帧直接丢弃，保证读循环永不被解码阻塞。 */
-    private void offerPcScreenJpeg(byte[] jpeg) {
-        if (jpeg == null || jpeg.length == 0) {
-            return;
-        }
-        ensurePcScreenDecoder();
-        synchronized (pcScreenLock) {
-            if (pcScreenPendingJpeg != null) {
-                pcScreenDroppedFrames++;
-            }
-            pcScreenPendingJpeg = jpeg;
-            pcScreenLock.notifyAll();
-        }
-    }
-
-    private void ensurePcScreenDecoder() {
-        synchronized (pcScreenLock) {
-            if (pcScreenDecodeThread != null || destroyed) {
-                return;
-            }
-            Thread t = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    pcScreenDecodeLoop();
-                }
-            }, "pc-screen-decode");
-            t.setDaemon(true);
-            pcScreenDecodeThread = t;
-            t.start();
-        }
-    }
-
-    /** 单线程解码：每次只取最新一帧，解码后投递主线程显示。 */
-    private void pcScreenDecodeLoop() {
-        while (!destroyed) {
-            byte[] jpeg;
-            synchronized (pcScreenLock) {
-                while (pcScreenPendingJpeg == null && !destroyed) {
-                    try {
-                        pcScreenLock.wait(500);
-                    } catch (InterruptedException e) {
-                        return;
-                    }
-                }
-                if (destroyed) {
-                    return;
-                }
-                jpeg = pcScreenPendingJpeg;
-                pcScreenPendingJpeg = null;
-            }
-            if (jpeg == null) {
-                continue;
-            }
-
-            if (!pcScreenPageVisible) {
-                // 用户不在投屏页：不解码、不占内存，投屏本身照旧继续
-                pcScreenDroppedFrames++;
-                continue;
-            }
-            if (pcScreenDeliverPending) {
-                // 主线程还没处理上一帧：直接丢弃当前帧，避免主线程队列堆积、延迟越滚越大
-                pcScreenDroppedFrames++;
-                continue;
-            }
-
-            android.graphics.Bitmap bmp = null;
-            try {
-                bmp = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-            } catch (Throwable t) {
-                Log.w(TAG, "投屏帧解码失败: " + t.getMessage());
-            }
-            if (bmp == null) {
-                continue;
-            }
-
-            pcScreenDecodedFrames++;
-            pcScreenDecodedBytes += jpeg.length;
-
-            pcScreenDeliverPending = true;
-            final android.graphics.Bitmap frame = bmp;
-            main.post(new Runnable() {
-                @Override
-                public void run() {
-                    pcScreenDeliverPending = false;
-                    Listener l = destroyed ? null : listener;
-                    if (l != null) {
-                        l.onPcScreenFrame(frame, frame.getWidth(), frame.getHeight());
-                    } else if (!frame.isRecycled()) {
-                        frame.recycle();
-                    }
-                }
-            });
-        }
-    }
-
-    private void resetPcScreenState() {
-        pcScreenRequested = false;
-        pcScreenState = new Messages.ScreenState();
-        pcScreenDeliverPending = false;
-        synchronized (pcScreenLock) {
-            pcScreenPendingJpeg = null;
-            pcScreenLock.notifyAll();
-        }
-        pcScreenDecodedFrames = 0;
-        pcScreenDecodedBytes = 0;
-        pcScreenDroppedFrames = 0;
-    }
-
-    /** 手机端「投屏」页：请求电脑开始投屏（quality 30~90 / fps 5,10,15,20 / maxWidth 640~1920）。 */
-    public boolean startPcScreen(int quality, int fps, int maxWidth) {
-        BridgeConnection c = conn;
-        if (c == null || c.getState() != BridgeConnection.STATE_ACTIVE) {
-            Log.w(TAG, "未连接电脑，无法开启投屏");
-            return false;
-        }
-        pcScreenRequested = true;
-        pcScreenDeliverPending = false;
-        pcScreenDecodedFrames = 0;
-        pcScreenDecodedBytes = 0;
-        pcScreenDroppedFrames = 0;
-        synchronized (pcScreenLock) {
-            pcScreenPendingJpeg = null;
-        }
-        ensurePcScreenDecoder();
-        boolean ok = c.sendControl(Messages.controlScreenStart(quality, fps, maxWidth));
-        Log.i(TAG, "请求电脑投屏: quality=" + quality + " / fps=" + fps + " / maxWidth=" + maxWidth
-                + (ok ? "" : "（发送失败）"));
-        notifyChanged();
-        return ok;
-    }
-
-    /** 手机端「投屏」页：请求电脑停止投屏。 */
-    public boolean stopPcScreen() {
-        BridgeConnection c = conn;
-        pcScreenRequested = false;
-        synchronized (pcScreenLock) {
-            pcScreenPendingJpeg = null;
-        }
-        if (c == null) {
-            return false;
-        }
-        boolean ok = c.sendControl(Messages.controlScreenStop());
-        Log.i(TAG, "请求停止电脑投屏" + (ok ? "" : "（发送失败）"));
-        notifyChanged();
-        return ok;
-    }
-
-    /** 当前电脑端回传的投屏状态（含真实失败原因）。 */
-    public Messages.ScreenState getPcScreenState() {
-        return pcScreenState;
-    }
-
-    /** 用户是否已请求投屏（用于页面返回时恢复按钮/状态显示）。 */
-    public boolean isPcScreenRequested() {
-        return pcScreenRequested;
-    }
-
-    /** 投屏页可见性（由界面在切页时设置）：不可见时跳过解码与 UI 投递。 */
-    public void setPcScreenPageVisible(boolean visible) {
-        pcScreenPageVisible = visible;
-        if (visible) {
-            pcScreenDeliverPending = false;
-        }
-    }
-
-    /** 已真实解码的投屏帧数 / 总字节数（UI 计算实测 fps 与每帧 KB）。 */
-    public long getPcScreenDecodedFrames() {
-        return pcScreenDecodedFrames;
-    }
-
-    public long getPcScreenDecodedBytes() {
-        return pcScreenDecodedBytes;
-    }
-
-    public long getPcScreenDroppedFrames() {
-        return pcScreenDroppedFrames;
-    }
 
     private final java.util.Set<String> listenerSchedLinks = new java.util.HashSet<String>();
 
@@ -895,16 +695,6 @@ public class BridgeEngine {
         if (c != null) {
             c.shutdown();
         }
-        resetPcScreenState();
-        Thread decoder;
-        synchronized (pcScreenLock) {
-            decoder = pcScreenDecodeThread;
-            pcScreenDecodeThread = null;
-        }
-        if (decoder != null) {
-            decoder.interrupt();
-        }
-        stopAllChannelsLocal();
         releaseAudioEnhancements();
         Log.i(TAG, "引擎已销毁");
     }
@@ -1064,6 +854,86 @@ public class BridgeEngine {
     /** 请求电脑进程列表（按需，不会常驻轮询）。 */
     public boolean requestProcessList(String sort, int limit) {
         return sendControlInternal(Messages.controlProcessList(sort, limit), "进程列表（" + sort + "）");
+    }
+
+    // ---------------------------------------------------------------------
+    // 米家智能家居（电脑端持有云端凭证，手机端只发控制命令）
+    // ---------------------------------------------------------------------
+
+    /** 米家登录状态（未连接或未查询过时 valid=false）。 */
+    public Messages.MiJiaStatus getMijiaStatus() {
+        return mijiaStatus;
+    }
+
+    /** 当前登录二维码 PNG 字节（无二维码时为 null）。 */
+    public byte[] getMijiaQrPng() {
+        return mijiaQrPng;
+    }
+
+    /** 当前二维码内容（loginUrl）。 */
+    public String getMijiaLoginUrl() {
+        return mijiaLoginUrl;
+    }
+
+    /** 米家设备列表快照（未拉取过时 valid=false、列表为空）。 */
+    public Messages.MiJiaDevices getMijiaDevices() {
+        return mijiaDevices;
+    }
+
+    /** 最近一次扫码轮询状态：pending / ok / expired / error / 空。 */
+    public String getMijiaPollStatus() {
+        return mijiaPollStatus;
+    }
+
+    /** 最近一次米家失败原因（成功时为空）。 */
+    public String getMijiaError() {
+        return mijiaError;
+    }
+
+    /** 查询电脑端米家登录状态。 */
+    public boolean requestMijiaStatus() {
+        return sendControlInternal(Messages.controlMijiaStatus(), "查询米家登录状态");
+    }
+
+    /** 请求电脑端生成米家扫码登录二维码。 */
+    public boolean requestMijiaLogin() {
+        // 先清掉上一张二维码快照与旧轮询状态，避免界面把旧图当成新回包
+        mijiaQrPng = null;
+        mijiaLoginUrl = "";
+        mijiaPollStatus = "";
+        mijiaError = "";
+        return sendControlInternal(Messages.controlMijiaLogin(), "获取米家登录二维码");
+    }
+
+    /** 轮询一次扫码结果（电脑端每次只做一次短轮询）。 */
+    public boolean requestMijiaPoll() {
+        return sendControlInternal(Messages.controlMijiaPoll(), "轮询米家扫码结果");
+    }
+
+    /** 拉取米家设备列表。 */
+    public boolean requestMijiaDevices() {
+        return sendControlInternal(Messages.controlMijiaDevices(), "拉取米家设备列表");
+    }
+
+    /** 读取米家设备属性（默认开关属性 siid=2 / piid=1）。 */
+    public boolean requestMijiaGet(String did, int siid, int piid) {
+        if (did == null || did.length() == 0) {
+            return false;
+        }
+        return sendControlInternal(Messages.controlMijiaGet(did, siid, piid), "读取米家属性 " + did);
+    }
+
+    /** 设置米家设备属性（value 为 Boolean / 数值，原样交给电脑端）。 */
+    public boolean setMijiaProp(String did, int siid, int piid, Object value) {
+        if (did == null || did.length() == 0 || value == null) {
+            return false;
+        }
+        return sendControlInternal(Messages.controlMijiaSet(did, siid, piid, value), "设置米家属性 " + did);
+    }
+
+    /** 退出米家登录（清除电脑端本地凭证）。 */
+    public boolean mijiaLogout() {
+        return sendControlInternal(Messages.controlMijiaLogout(), "退出米家登录");
     }
 
     /** 请求结束电脑上的某个进程。 */
@@ -1583,7 +1453,15 @@ public class BridgeEngine {
         conn = null;
         primaryLinkName = null;
         stopAllChannelsLocal();
-        resetPcScreenState();
+        // 米家：清空二维码与设备列表；登录状态置为「未知（未连接）」，不做任何猜测
+        mijiaQrPng = null;
+        mijiaLoginUrl = "";
+        mijiaDevices = new Messages.MiJiaDevices();
+        mijiaPollStatus = "";
+        Messages.MiJiaStatus mijiaUnknown = new Messages.MiJiaStatus();
+        mijiaUnknown.error = "未知（未连接电脑）";
+        mijiaStatus = mijiaUnknown;
+        mijiaError = "";
         linkStats.clear();
         peerName = "";
         peerId = "";
@@ -1645,9 +1523,6 @@ public class BridgeEngine {
             @Override public void onSpeakerAudio(byte[] pcm, long timestampUs) {
                 connCallback.onSpeakerAudio(pcm, timestampUs);
             }
-            @Override public void onScreenFrame(byte[] jpeg, long timestampUs) {
-                connCallback.onScreenFrame(jpeg, timestampUs);
-            }
             @Override public void onStats(BridgeConnection.StatsSnapshot s) {
                 runOnMain(new Runnable() {
                     @Override public void run() {
@@ -1683,7 +1558,6 @@ public class BridgeEngine {
         primaryLinkName = null;
         state = STATE_IDLE;
         releaseAudioEnhancements();
-        resetPcScreenState();
         notifyChanged();
     }
 
@@ -1890,7 +1764,6 @@ public class BridgeEngine {
         boolean listening = (mode == MODE_LISTEN && conn != null && conn.isListening());
         // 无任何在线链路：停止全部采集/播放，通道复位为 OFF
         stopAllChannelsLocal();
-        resetPcScreenState();
         peerName = "";
         peerId = "";
         connectedAtMs = 0;
@@ -1927,7 +1800,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.35、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.37、蓝牙已开启且已配对");
             }
             if (mode == MODE_USB || "usb".equals(primaryLinkName)) {
                 return prefs.isUsbDirectMode()
@@ -2701,6 +2574,22 @@ public class BridgeEngine {
         }
     }
 
+    /** 把云端回读到的默认开关属性写回设备列表条目（本地绝不猜测开关状态）。 */
+    private void applyMijiaProp(Messages.MiJiaProp prop) {
+        if (prop == null || !prop.ok || !prop.hasValue) {
+            return;
+        }
+        Messages.MiJiaDevices list = mijiaDevices;
+        Messages.MiJiaDevice dev = list == null ? null : list.find(prop.did);
+        if (dev == null) {
+            return;
+        }
+        if (prop.siid == dev.siid && prop.piid == dev.piid) {
+            dev.power = prop.boolValue(dev.power);
+            dev.hasPower = true;
+        }
+    }
+
     private void applyFacing(String facing, boolean fromRemote) {
         if (!fromRemote && facing.equals(prefs.getFacing())) {
             return;
@@ -2725,6 +2614,8 @@ public class BridgeEngine {
                     + " (" + c.optString("data", "").length() + " base64 字符)");
         } else if (Messages.CMD_CLIPBOARD.equals(cmd)) {
             Log.i(TAG, "收到 CONTROL: clipboard (" + c.optString("text", "").length() + " 字符)");
+        } else if (Messages.CMD_MIJIA_QR.equals(cmd)) {
+            Log.i(TAG, "收到 CONTROL: mijia_qr (二维码 " + c.optString("qrPng", "").length() + " base64 字符)");
         } else {
             Log.i(TAG, "收到 CONTROL: " + c.toString());
         }
@@ -2740,6 +2631,95 @@ public class BridgeEngine {
             Messages.ProcessList pl = Messages.ProcessList.fromJson(c);
             processList = pl;
             Log.i(TAG, "收到进程列表: " + pl.items.size() + " 条 / 共 " + pl.total + " 个进程（" + pl.sort + "）");
+            notifyChanged();
+        } else if (Messages.CMD_MIJIA_STATUS.equals(cmd)) {
+            // 电脑端米家登录状态（只读本地凭证，不含 token）
+            Messages.MiJiaStatus st = Messages.MiJiaStatus.fromJson(c);
+            mijiaStatus = st;
+            mijiaError = st.error;
+            Log.i(TAG, "米家登录状态: " + (st.loggedIn ? "已登录" : "未登录")
+                    + (st.expireMs > 0 ? "（凭证至 " + st.expireMs + "）" : "")
+                    + (st.error.length() > 0 ? " — " + st.error : ""));
+            notifyChanged();
+        } else if (Messages.CMD_MIJIA_QR.equals(cmd)) {
+            // 电脑端返回的登录二维码：base64 PNG 解码后暂存，弹窗由界面自行决定
+            Messages.MiJiaQr qr = Messages.MiJiaQr.fromJson(c);
+            mijiaLoginUrl = qr.loginUrl;
+            mijiaError = qr.error;
+            mijiaPollStatus = "";
+            byte[] png = null;
+            if (qr.qrPng.length() > 0) {
+                try {
+                    png = android.util.Base64.decode(qr.qrPng, android.util.Base64.DEFAULT);
+                } catch (IllegalArgumentException e) {
+                    png = null;
+                    mijiaError = "二维码数据解码失败：" + e.getMessage();
+                }
+            }
+            mijiaQrPng = png;
+            if (qr.loggedIn) {
+                mijiaPollStatus = "ok";
+            }
+            Log.i(TAG, "米家登录二维码: " + (png == null ? "未取得（" + qr.error + "）" : (png.length + " 字节")));
+            notifyChanged();
+        } else if (Messages.CMD_MIJIA_POLL.equals(cmd)) {
+            Messages.MiJiaPoll poll = Messages.MiJiaPoll.fromJson(c);
+            mijiaPollStatus = poll.status;
+            mijiaError = poll.error;
+            if ("ok".equals(poll.status)) {
+                mijiaQrPng = null;
+                mijiaLoginUrl = "";
+                Log.i(TAG, "米家扫码登录成功");
+            } else {
+                Log.i(TAG, "米家扫码轮询: " + poll.status + (poll.error.length() > 0 ? " — " + poll.error : ""));
+            }
+            notifyChanged();
+        } else if (Messages.CMD_MIJIA_DEVICES.equals(cmd)) {
+            Messages.MiJiaDevices devices = Messages.MiJiaDevices.fromJson(c);
+            mijiaDevices = devices;
+            mijiaError = devices.error;
+            Log.i(TAG, "米家设备列表: " + devices.items.size() + " 台 / 共 " + devices.total
+                    + (devices.error.length() > 0 ? " — " + devices.error : ""));
+            // 拿到列表后逐个回读默认开关属性（最多 40 台），保证界面显示的是云端真实值
+            int asked = 0;
+            for (Messages.MiJiaDevice d : devices.items) {
+                if (asked++ >= 40) {
+                    break;
+                }
+                requestMijiaGet(d.did, d.siid, d.piid);
+            }
+            notifyChanged();
+        } else if (Messages.CMD_MIJIA_PROP.equals(cmd)) {
+            Messages.MiJiaProp prop = Messages.MiJiaProp.fromJson(c);
+            applyMijiaProp(prop);
+            Log.i(TAG, "米家属性回读: did=" + prop.did + " siid=" + prop.siid + " piid=" + prop.piid
+                    + " ok=" + prop.ok + (prop.hasValue ? " value=" + prop.value : "")
+                    + (prop.error.length() > 0 ? " — " + prop.error : ""));
+            mijiaError = prop.error;
+            notifyChanged();
+        } else if (Messages.CMD_MIJIA_SET.equals(cmd)) {
+            boolean ok = c.optBoolean("ok", false);
+            String did = c.optString("did", "");
+            String err = c.optString("error", "");
+            mijiaError = ok ? "" : (err == null || err.length() == 0 ? "设置米家属性失败" : err);
+            Log.i(TAG, "米家属性设置: did=" + did + " " + (ok ? "成功" : "失败 — " + mijiaError));
+            if (!ok) {
+                errorEvent("mijia_set_failed", "设置米家属性失败: " + mijiaError);
+            }
+            // 设置成功后立刻回读一次真实值，绝不在本地猜测开关状态
+            if (ok && did != null && did.length() > 0) {
+                Messages.MiJiaDevice dev = mijiaDevices.find(did);
+                requestMijiaGet(did, dev == null ? 2 : dev.siid, dev == null ? 1 : dev.piid);
+            }
+            notifyChanged();
+        } else if (Messages.CMD_MIJIA_LOGOUT.equals(cmd)) {
+            mijiaStatus = new Messages.MiJiaStatus();
+            mijiaQrPng = null;
+            mijiaLoginUrl = "";
+            mijiaDevices = new Messages.MiJiaDevices();
+            mijiaPollStatus = "";
+            mijiaError = "";
+            Log.i(TAG, "米家已退出登录（电脑端凭证已清除）");
             notifyChanged();
         } else if (Messages.CMD_PROCESS_KILL.equals(cmd)) {
             int pid = c.optInt("pid", 0);
@@ -2894,18 +2874,6 @@ public class BridgeEngine {
             if (l != null) {
                 l.onPcScreenshot(sd.id, sd.mime, bytes, sd.error);
             }
-        } else if (Messages.CMD_SCREEN_STATE.equals(cmd)) {
-            Messages.ScreenState ss = Messages.ScreenState.fromJson(c);
-            pcScreenState = ss;
-            if (!ss.running) {
-                pcScreenRequested = false;
-                synchronized (pcScreenLock) {
-                    pcScreenPendingJpeg = null;
-                }
-            }
-            Log.i(TAG, "电脑投屏状态: " + (ss.running
-                    ? ("运行中 " + ss.width + "x" + ss.height + "@" + ss.fps)
-                    : ("已停止" + (ss.error.length() > 0 ? " — " + ss.error : ""))));
             notifyChanged();
         } else if (Messages.CMD_SET_SPEAKER_CONFIG.equals(cmd)) {
             // 协议中 set_speaker_config 为手机→电脑方向；若电脑发来则按请求重启播放并回发实际状态
