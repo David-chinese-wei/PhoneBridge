@@ -1947,6 +1947,13 @@ public sealed class BridgeEngine : IDisposable
         try
         {
             (List<MiJiaDeviceEntry> devices, string? error) = await _mijia.ListDevicesAsync().ConfigureAwait(false);
+            int filled = 0;
+            if (error == null)
+            {
+                // 单次批量回读全部开关属性，随列表一并回传手机（避免手机逐台 mijia_get 造成 20+ 次云端往返与界面反复重渲）
+                filled = await _mijia.FillSwitchStatesAsync(devices).ConfigureAwait(false);
+            }
+
             _scheduler.SendControl(new ControlMessage
             {
                 Command = "mijia_devices",
@@ -1956,7 +1963,7 @@ public sealed class BridgeEngine : IDisposable
                 Error = error,
             });
             AppLog.Info(error == null
-                ? $"米家：设备列表已回传手机（{devices.Count} 台）"
+                ? $"米家：设备列表已回传手机（{devices.Count} 台，开关状态 {filled} 台）"
                 : $"米家：设备列表获取失败 — {error}");
         }
         catch (Exception ex)

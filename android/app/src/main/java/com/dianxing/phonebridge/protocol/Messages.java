@@ -1055,6 +1055,9 @@ public final class Messages {
             int piid = o.optInt("piid", 1);
             d.siid = siid <= 0 ? 2 : siid;
             d.piid = piid <= 0 ? 1 : piid;
+            // 电脑端随设备列表批量回读的开关状态（1.2.38 起，云端一次往返带回）
+            d.hasPower = o.optBoolean("hasPower", false);
+            d.power = o.optBoolean("power", false);
             return d;
         }
     }

@@ -435,6 +435,10 @@ public sealed class MiJiaDeviceEntry
     /// <summary>默认开关属性：siid=2 / piid=1。</summary>
     public int Siid { get; set; } = 2;
     public int Piid { get; set; } = 1;
+    /// <summary>开关状态是否已从云端回读（false 表示尚未读到，界面不做猜测）。</summary>
+    public bool HasPower { get; set; }
+    /// <summary>云端回读到的开关值（HasPower=true 时有效）。</summary>
+    public bool Power { get; set; }
 }
 
 /// <summary>ERROR（type=0x60）。</summary>

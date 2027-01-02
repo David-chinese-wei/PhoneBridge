@@ -254,48 +254,36 @@ public partial class MiJiaPage : UserControl
         _busy = true;
         try
         {
+            // 有缓存先秒开（含开关状态），网络再慢页面也不会空白显示 0 台
+            IReadOnlyList<MiJiaDeviceEntry>? cached = _rows.Count == 0 ? _engine.MiJia.CachedDevices : null;
+            if (cached != null && cached.Count > 0)
+            {
+                RenderRows(cached);
+                DevicesHeader.Text = $"设备（{cached.Count} · 缓存）";
+                ErrorText.Text = "正在读取最新设备列表…（当前为缓存数据）";
+            }
+            else
+            {
+                ErrorText.Text = "正在读取米家设备列表…";
+            }
+
             (List<MiJiaDeviceEntry> devices, string? error) = await _engine.MiJia.ListDevicesAsync();
             if (error != null)
             {
-                ErrorText.Text = "读取设备失败：" + error;
-                DevicesHeader.Text = "设备（0）";
-                _rows = new List<MiJiaDeviceRow>();
-                DeviceList.ItemsSource = null;
+                // 已有缓存时保留列表只提示错误，避免闪回「设备（0）」
+                if (_rows.Count == 0)
+                {
+                    DevicesHeader.Text = "设备（0）";
+                    DeviceList.ItemsSource = null;
+                }
+
+                ErrorText.Text = "读取设备失败：" + error + (_rows.Count > 0 ? "（当前显示缓存数据）" : string.Empty);
                 return;
             }
 
-            var rows = new List<MiJiaDeviceRow>();
-            foreach (MiJiaDeviceEntry d in devices.Take(40))
-            {
-                string detail = (d.Online ? "在线" : "离线")
-                    + (string.IsNullOrEmpty(d.Model) ? string.Empty : " · " + d.Model)
-                    + (string.IsNullOrEmpty(d.LocalIp) ? string.Empty : " · " + d.LocalIp)
-                    + " · did=" + d.Did;
-                rows.Add(new MiJiaDeviceRow
-                {
-                    Did = d.Did,
-                    Name = string.IsNullOrEmpty(d.Name) ? d.Did : d.Name,
-                    Detail = detail,
-                    Siid = d.Siid,
-                    Piid = d.Piid,
-                });
-            }
-
-            // 分批并发回读默认开关属性，避免云端请求过多
-            foreach (MiJiaDeviceRow[] batch in rows.Chunk(8))
-            {
-                await Task.WhenAll(batch.Select(async row =>
-                {
-                    MiJiaPropResult prop = await _engine.MiJia.GetPropAsync(row.Did, row.Siid, row.Piid);
-                    if (prop.Ok && prop.Value.HasValue)
-                    {
-                        row.On = ToBool(prop.Value.Value);
-                    }
-                }));
-            }
-
-            _rows = rows;
-            DeviceList.ItemsSource = rows;
+            // 单次批量回读全部开关属性（云端一次往返，不再逐台并发 8 路）
+            await _engine.MiJia.FillSwitchStatesAsync(devices);
+            RenderRows(devices);
             DevicesHeader.Text = $"设备（{devices.Count}）";
             ErrorText.Text = devices.Count > 40 ? "设备较多，仅显示并读取前 40 台的开关状态" : string.Empty;
         }
@@ -309,6 +297,31 @@ public partial class MiJiaPage : UserControl
             _busy = false;
             RefreshStatus();
         }
+    }
+
+    /// <summary>把云端设备条目渲染成列表行（开关状态取自云端回读，未读到显示「状态未知」）。</summary>
+    private void RenderRows(IReadOnlyList<MiJiaDeviceEntry> devices)
+    {
+        var rows = new List<MiJiaDeviceRow>();
+        foreach (MiJiaDeviceEntry d in devices.Take(40))
+        {
+            string detail = (d.Online ? "在线" : "离线")
+                + (string.IsNullOrEmpty(d.Model) ? string.Empty : " · " + d.Model)
+                + (string.IsNullOrEmpty(d.LocalIp) ? string.Empty : " · " + d.LocalIp)
+                + " · did=" + d.Did;
+            rows.Add(new MiJiaDeviceRow
+            {
+                Did = d.Did,
+                Name = string.IsNullOrEmpty(d.Name) ? d.Did : d.Name,
+                Detail = detail,
+                Siid = d.Siid,
+                Piid = d.Piid,
+                On = d.HasPower && d.Power,
+            });
+        }
+
+        _rows = rows;
+        DeviceList.ItemsSource = rows;
     }
 
     private async void DeviceSwitch_Click(object sender, RoutedEventArgs e)

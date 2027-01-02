@@ -2680,14 +2680,8 @@ public class BridgeEngine {
             mijiaError = devices.error;
             Log.i(TAG, "米家设备列表: " + devices.items.size() + " 台 / 共 " + devices.total
                     + (devices.error.length() > 0 ? " — " + devices.error : ""));
-            // 拿到列表后逐个回读默认开关属性（最多 40 台），保证界面显示的是云端真实值
-            int asked = 0;
-            for (Messages.MiJiaDevice d : devices.items) {
-                if (asked++ >= 40) {
-                    break;
-                }
-                requestMijiaGet(d.did, d.siid, d.piid);
-            }
+            // 开关状态已由电脑端随列表单次批量回读并内置在回包里（1.2.38 起），
+            // 不再逐台发 mijia_get —— 旧版 20 台 = 20 次云端往返 + 界面反复全量重渲导致卡顿
             notifyChanged();
         } else if (Messages.CMD_MIJIA_PROP.equals(cmd)) {
             Messages.MiJiaProp prop = Messages.MiJiaProp.fromJson(c);

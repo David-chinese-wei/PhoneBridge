@@ -487,6 +487,28 @@ public sealed class MiJiaService
     // 设备列表
     // ------------------------------------------------------------------
 
+    private List<MiJiaDeviceEntry>? _devicesCache;
+    private long _devicesCacheAtMs;
+    private readonly object _devicesCacheLock = new();
+
+    /// <summary>最近一次成功拉取并回读过开关状态的设备列表（页面秒开用，网络抖动不再白屏 0 台）。</summary>
+    public IReadOnlyList<MiJiaDeviceEntry>? CachedDevices
+    {
+        get
+        {
+            lock (_devicesCacheLock)
+            {
+                return _devicesCache == null ? null : new List<MiJiaDeviceEntry>(_devicesCache);
+            }
+        }
+    }
+
+    /// <summary>缓存写入时间（Unix 毫秒，无缓存为 0）。</summary>
+    public long CachedDevicesAtMs
+    {
+        get { lock (_devicesCacheLock) { return _devicesCacheAtMs; } }
+    }
+
     /// <summary>获取全部设备：主路径 /home/device_list（新版 HMAC 协议一次拉全），为空时回退家庭接口逐个拉取。</summary>
     public async Task<(List<MiJiaDeviceEntry> Devices, string? Error)> ListDevicesAsync()
     {
@@ -581,6 +603,136 @@ public sealed class MiJiaService
             return (devices, "获取设备列表失败：" + ex.Message);
         }
     }
+
+    /// <summary>
+    /// 批量回读设备默认开关属性：单次 /miotspec/prop/get 携带全部 params（云端一次往返，
+    /// 取代旧版逐台串行请求）。结果写入 entry.HasPower / entry.Power，返回成功读取台数；
+    /// 成功后同步更新设备列表缓存（页面与手机端下次秒开）。
+    /// </summary>
+    public async Task<int> FillSwitchStatesAsync(IReadOnlyList<MiJiaDeviceEntry> devices)
+    {
+        if (devices == null || devices.Count == 0)
+        {
+            return 0;
+        }
+
+        var targets = new List<MiJiaDeviceEntry>();
+        foreach (MiJiaDeviceEntry d in devices)
+        {
+            // 离线设备读属性必然失败，直接跳过；上限 40 台与界面一致
+            if (d.Online && !string.IsNullOrEmpty(d.Did) && targets.Count < 40)
+            {
+                targets.Add(d);
+            }
+        }
+
+        if (targets.Count == 0)
+        {
+            return 0;
+        }
+
+        MiJiaAuth auth = RequireAuth(out string? authError);
+        if (authError != null)
+        {
+            return 0;
+        }
+
+        var paramsArray = new JsonArray();
+        foreach (MiJiaDeviceEntry d in targets)
+        {
+            paramsArray.Add(new JsonObject { ["did"] = d.Did, ["siid"] = d.Siid, ["piid"] = d.Piid });
+        }
+
+        try
+        {
+            JsonElement resp = await MiHomeRequestAsync(auth, "/miotspec/prop/get", new JsonObject
+            {
+                ["params"] = paramsArray,
+            }).ConfigureAwait(false);
+
+            if (!TryGetResult(resp, out JsonElement result) || result.ValueKind != JsonValueKind.Array)
+            {
+                return 0;
+            }
+
+            int filled = 0;
+            int index = 0;
+            foreach (JsonElement item in result.EnumerateArray())
+            {
+                // 回包按 params 顺序返回；个别设备回包缺 did 时按下标对齐
+                string did = GetString(item, "did");
+                MiJiaDeviceEntry? entry = null;
+                if (did.Length > 0)
+                {
+                    foreach (MiJiaDeviceEntry t in targets)
+                    {
+                        if (t.Did == did)
+                        {
+                            entry = t;
+                            break;
+                        }
+                    }
+                }
+
+                if (entry == null && index < targets.Count)
+                {
+                    entry = targets[index];
+                }
+
+                index++;
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                int code = GetInt(item, "code", 0);
+                if (code != 0)
+                {
+                    continue; // 设备不支持 siid=2/piid=1，保持 HasPower=false（界面显示「状态未知」）
+                }
+
+                if (item.TryGetProperty("value", out JsonElement v))
+                {
+                    entry.HasPower = true;
+                    entry.Power = ToBool(v);
+                    filled++;
+                }
+            }
+
+            if (filled > 0)
+            {
+                lock (_devicesCacheLock)
+                {
+                    _devicesCache = devices.ToList();
+                    _devicesCacheAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                }
+            }
+
+            return filled;
+        }
+        catch (MiJiaApiException ex)
+        {
+            AppLog.Warn($"米家：批量读取开关属性失败: {ex.Message}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"米家：批量读取开关属性异常: {ex.Message}");
+            return 0;
+        }
+    }
+
+    /// <summary>属性值转布尔（布尔/数值/字符串统一处理，与界面 ToBool 口径一致）。</summary>
+    private static bool ToBool(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number => value.TryGetDouble(out double n) && n != 0,
+        JsonValueKind.String => bool.TryParse(value.GetString(), out bool b)
+            ? b
+            : string.Equals(value.GetString(), "on", StringComparison.OrdinalIgnoreCase),
+        _ => false,
+    };
 
     private static MiJiaDeviceEntry ToDevice(JsonElement d, bool withOnline)
     {
