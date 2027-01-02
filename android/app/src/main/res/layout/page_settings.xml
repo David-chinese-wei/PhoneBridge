@@ -65,6 +65,8 @@
                     <TextView android:id="@+id/opt720" style="@style/PbOpt" android:layout_marginLeft="6dp" android:text="720p" />
 
                     <TextView android:id="@+id/opt1080" style="@style/PbOpt" android:layout_marginLeft="6dp" android:text="1080p" />
+
+                    <TextView android:id="@+id/opt1440" style="@style/PbOpt" android:layout_marginLeft="6dp" android:text="2K" />
                 </LinearLayout>
 
                 <TextView
@@ -86,7 +88,19 @@
                     <TextView android:id="@+id/optFps24" style="@style/PbOpt" android:layout_marginLeft="6dp" android:text="24 fps" />
 
                     <TextView android:id="@+id/optFps30" style="@style/PbOpt" android:layout_marginLeft="6dp" android:text="30 fps" />
+
+                    <TextView android:id="@+id/optFps60" style="@style/PbOpt" android:layout_marginLeft="6dp" android:text="60 fps" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvVideoQualityHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:lineSpacingExtra="1dp"
+                    android:text="最高 2K（2560×1440）· 60fps；2K 60fps 为不稳定档位"
+                    android:textColor="@color/pb_muted"
+                    android:textSize="9sp" />
 
                 <TextView
                     android:layout_width="wrap_content"

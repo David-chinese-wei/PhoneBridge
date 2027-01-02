@@ -64,6 +64,7 @@
                                     <ComboBox x:Name="FpsCombo" Style="{StaticResource DarkComboBox}" Margin="0,5,0,0" />
                                 </StackPanel>
                             </Grid>
+                            <TextBlock x:Name="VideoQualityHint" Text="最高支持 2K（2560×1440）· 60fps；2K 60fps 为不稳定档位" Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap" />
                             <Button x:Name="ApplyVideoButton" Content="应用视频设置" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0" Click="ApplyVideoButton_Click" />
                             <TextBlock x:Name="VideoStatusText" Text="" Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap" />
                             <TextBlock Text="应用后若已连接会向手机发送 set_video_config{width,height,fps}；手机重启相机并回发实际 STREAM_STATE（含 rotation/mirror）。" Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap" />
@@ -187,7 +188,7 @@
                     <Border Style="{StaticResource Card}" Margin="0,14,0,0">
                         <StackPanel>
                             <TextBlock Text="关于" Style="{StaticResource CardTitle}" />
-                            <TextBlock x:Name="AboutVersionText" Text="PhoneBridge 1.2.31 · 点星科技" Foreground="{StaticResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,12,0,0" />
+                            <TextBlock x:Name="AboutVersionText" Text="PhoneBridge 1.2.32 · 点星科技" Foreground="{StaticResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,12,0,0" />
                             <TextBlock Text="协议：PhoneBridge Core Protocol v1 · TCP 47811 / UDP 47810（发现） · 二维码配对" Style="{StaticResource SecondaryText}" Margin="0,6,0,0" TextWrapping="Wrap" />
 
                             <!-- 电脑端更新（与手机端 APK 的「关于 → 检查更新」一致，走 GitHub Releases） -->

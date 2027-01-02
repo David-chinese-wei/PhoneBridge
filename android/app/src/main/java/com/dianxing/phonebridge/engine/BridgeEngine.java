@@ -40,7 +40,7 @@ import java.util.List;
  */
 public class BridgeEngine {
     private static final String TAG = "Engine";
-    public static final String APP_VERSION = "1.2.31";
+    public static final String APP_VERSION = "1.2.32";
 
     public static final int MODE_WIFI = 0;
     public static final int MODE_USB = 1;
@@ -1668,7 +1668,7 @@ public class BridgeEngine {
             if (mode == MODE_BT || "bt".equals(primaryLinkName)) {
                 String err = getLastBluetoothError();
                 return "蓝牙连接失败：" + (err != null && err.length() > 0
-                        ? err : "请确认电脑端已启动 1.2.31、蓝牙已开启且已配对");
+                        ? err : "请确认电脑端已启动 1.2.32、蓝牙已开启且已配对");
             }
             if (mode == MODE_USB || "usb".equals(primaryLinkName)) {
                 return prefs.isUsbDirectMode()
@@ -2484,9 +2484,10 @@ public class BridgeEngine {
             int w = c.optInt("width", -1);
             int h = c.optInt("height", -1);
             int fps = c.optInt("fps", -1);
-            boolean fpsOk = (fps >= 5 && fps <= 120);
-            if (w < 160 || w > 3840 || h < 120 || h > 2160 || !fpsOk) {
-                badCommand("set_video_config 参数非法: " + w + "x" + h + "@" + fps);
+            // 画质上限：最高 2K（2560×1440）、最高 60fps（更高配置由相机/编码器自动回退，不在此处接受虚高请求）
+            boolean fpsOk = (fps >= 5 && fps <= 60);
+            if (w < 160 || w > 2560 || h < 120 || h > 1440 || !fpsOk) {
+                badCommand("set_video_config 参数非法（上限 2560x1440@60）: " + w + "x" + h + "@" + fps);
                 return;
             }
             prefs.setVideoConfig(w, h, fps);

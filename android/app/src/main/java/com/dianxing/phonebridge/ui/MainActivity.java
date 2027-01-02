@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
     private static final String K_MACROS = "hotkey_macros_v1";
 
     // 设置
-    private TextView opt480, opt720, opt1080, optFps15, optFps24, optFps30;
+    private TextView opt480, opt720, opt1080, opt1440, optFps15, optFps24, optFps30, optFps60, tvVideoQualityHint;
     private TextView optEngAuto, optEngCam1, optEngCam2;
     private TextView optRate16, optRate44, optRate48;
     private TextView tvSpeakerVolumeVal;
@@ -428,9 +428,12 @@ public class MainActivity extends Activity {
         opt480 = (TextView) findViewById(R.id.opt480);
         opt720 = (TextView) findViewById(R.id.opt720);
         opt1080 = (TextView) findViewById(R.id.opt1080);
+        opt1440 = (TextView) findViewById(R.id.opt1440);
         optFps15 = (TextView) findViewById(R.id.optFps15);
         optFps24 = (TextView) findViewById(R.id.optFps24);
         optFps30 = (TextView) findViewById(R.id.optFps30);
+        optFps60 = (TextView) findViewById(R.id.optFps60);
+        tvVideoQualityHint = (TextView) findViewById(R.id.tvVideoQualityHint);
         optEngAuto = (TextView) findViewById(R.id.optEngAuto);
         optEngCam1 = (TextView) findViewById(R.id.optEngCam1);
         optEngCam2 = (TextView) findViewById(R.id.optEngCam2);
@@ -1053,6 +1056,12 @@ public class MainActivity extends Activity {
                 applyVideoConfig(1920, 1080, prefs.getVideoFps());
             }
         });
+        opt1440.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyVideoConfig(2560, 1440, prefs.getVideoFps());
+            }
+        });
         optFps15.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1069,6 +1078,12 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 applyVideoConfig(prefs.getVideoWidth(), prefs.getVideoHeight(), 30);
+            }
+        });
+        optFps60.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyVideoConfig(prefs.getVideoWidth(), prefs.getVideoHeight(), 60);
             }
         });
         optEngAuto.setOnClickListener(new View.OnClickListener() {
@@ -1627,7 +1642,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.31、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.32、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -1777,13 +1792,16 @@ public class MainActivity extends Activity {
 
     private void refreshSettings() {
         int w = prefs.getVideoWidth();
+        int fps = prefs.getVideoFps();
         styleOption(opt480, w <= 640);
         styleOption(opt720, w > 640 && w <= 1280);
-        styleOption(opt1080, w > 1280);
-        int fps = prefs.getVideoFps();
+        styleOption(opt1080, w > 1280 && w <= 1920);
+        styleOption(opt1440, w > 1920);
         styleOption(optFps15, fps == 15);
         styleOption(optFps24, fps == 24);
         styleOption(optFps30, fps == 30 || fps == 25);
+        styleOption(optFps60, fps >= 50);
+        refreshVideoQualityHint(w, fps);
         int eng = prefs.getEnginePref();
         styleOption(optEngAuto, eng == 0);
         styleOption(optEngCam1, eng == 1);
@@ -1804,6 +1822,41 @@ public class MainActivity extends Activity {
         syncGuard = true;
         swAutoReconnect.setChecked(prefs.isAutoReconnect());
         syncGuard = false;
+    }
+
+    /**
+     * 画质档位提示：2K（2560×1440）与 60fps 为高负载档，
+     * 2K 60fps 明确标注不稳定，并说明相机不支持时会自动回退到最近可用分辨率/帧率（不伪造配置）。
+     */
+    private void refreshVideoQualityHint(int w, int fps) {
+        if (tvVideoQualityHint == null) {
+            return;
+        }
+        boolean is2k = w > 1920;
+        boolean highFps = fps >= 50;
+        String text;
+        if (is2k && highFps) {
+            text = "当前 2K（2560×1440）· " + fps + "fps：不稳定档位，多数机型会发热、掉帧或直接回退；"
+                    + "建议 1080p 60fps 或 2K 30fps。实际生效值以预览页芯片显示为准。";
+        } else if (is2k) {
+            text = "当前 2K（2560×1440）· " + fps + "fps：实验档位，需相机支持 2560×1440；"
+                    + "不支持时自动回退到最近可用分辨率。2K 60fps 不稳定，建议保持 30fps。";
+        } else if (highFps) {
+            text = "当前 " + w + "p · " + fps + "fps：需要相机支持 60fps 预览，"
+                    + "否则自动回退到最近帧率。最高支持 2K · 60fps，其中 2K 60fps 不稳定。";
+        } else {
+            text = "最高支持 2K（2560×1440）· 60fps；2K 60fps 为不稳定档位，推荐 1080p 30/60fps。";
+        }
+        tvVideoQualityHint.setText(text);
+        int color;
+        if (is2k && highFps) {
+            color = 0xFFFFB347;
+        } else if (is2k || highFps) {
+            color = 0xFFFFD98A;
+        } else {
+            color = getResources().getColor(R.color.pb_muted);
+        }
+        tvVideoQualityHint.setTextColor(color);
     }
 
     private void refreshModuleTiles(boolean connected, boolean msFresh, Messages.MediaState ms, boolean speakerOn) {
@@ -1938,7 +1991,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.31";
+            return "1.2.32";
         }
     }
 

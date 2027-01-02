@@ -18,7 +18,7 @@ public partial class SettingsPage : UserControl
 {
     private const string AutoDeviceLabel = "自动匹配 CABLE Input";
 
-    private static readonly (int W, int H)[] ResolutionValues = { (640, 480), (1280, 720), (1920, 1080) };
+    private static readonly (int W, int H)[] ResolutionValues = { (640, 480), (1280, 720), (1920, 1080), (2560, 1440) };
     private static readonly int[] FpsValues = { 15, 24, 30, 60 };
     private static readonly int[] MicRates = { 16000, 44100, 48000 };
     private static readonly int[] SpeakerRates = { 48000, 44100 };
@@ -34,8 +34,10 @@ public partial class SettingsPage : UserControl
         InitializeComponent();
         AboutVersionText.Text = "PhoneBridge " + PhoneBridge.Core.Protocol.ProtocolConstants.AppVersion + " · 点星科技";
         _engine = engine;
-        ResolutionCombo.ItemsSource = new[] { "640 × 480", "1280 × 720", "1920 × 1080" };
+        ResolutionCombo.ItemsSource = new[] { "640 × 480", "1280 × 720", "1920 × 1080", "2560 × 1440（2K）" };
         FpsCombo.ItemsSource = new[] { "15 fps", "24 fps", "30 fps", "60 fps" };
+        ResolutionCombo.SelectionChanged += (_, _) => UpdateVideoQualityHint();
+        FpsCombo.SelectionChanged += (_, _) => UpdateVideoQualityHint();
         MicRateCombo.ItemsSource = new[] { "16 kHz", "44.1 kHz", "48 kHz" };
         SpeakerRateCombo.ItemsSource = new[] { "48 kHz", "44.1 kHz" };
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
@@ -86,6 +88,7 @@ public partial class SettingsPage : UserControl
             DataDirText.Text = $"数据目录：{AppPaths.DataDirectory} · 日志：{AppPaths.LogsDirectory}";
             RefreshVmicDeviceCombo(s.VirtualMicDevice);
             RefreshVirtualStatus();
+            UpdateVideoQualityHint();
         }
         catch (Exception ex)
         {
@@ -95,6 +98,45 @@ public partial class SettingsPage : UserControl
         {
             _loading = false;
         }
+    }
+
+    /// <summary>画质档位提示：2K（2560×1440）与 60fps 为高负载档，2K 60fps 明确标注不稳定，不支持时由手机端自动回退。</summary>
+    private void UpdateVideoQualityHint()
+    {
+        if (VideoQualityHint == null)
+        {
+            return;
+        }
+        int resIndex = Math.Clamp(ResolutionCombo.SelectedIndex < 0 ? 1 : ResolutionCombo.SelectedIndex, 0, ResolutionValues.Length - 1);
+        int fpsIndex = Math.Clamp(FpsCombo.SelectedIndex < 0 ? 2 : FpsCombo.SelectedIndex, 0, FpsValues.Length - 1);
+        (int W, int H) res = ResolutionValues[resIndex];
+        int fps = FpsValues[fpsIndex];
+        bool is2k = res.W > 1920;
+        bool highFps = fps >= 50;
+        string text;
+        if (is2k && highFps)
+        {
+            text = "当前 2K（2560×1440）· 60fps：不稳定档位，多数手机会发热、掉帧或被相机自动回退；"
+                + "建议 1080p 60fps 或 2K 30fps。实际生效值以手机预览页芯片与 STREAM_STATE 回发为准。";
+        }
+        else if (is2k)
+        {
+            text = $"当前 2K（2560×1440）· {fps}fps：实验档位，需要手机相机支持 2560×1440；"
+                + "不支持时自动回退到最近可用分辨率。2K 60fps 不稳定，建议保持 30fps。";
+        }
+        else if (highFps)
+        {
+            text = $"当前 {res.W}×{res.H} · {fps}fps：需要手机相机支持 60fps 预览，否则自动回退到最近帧率。"
+                + "最高支持 2K · 60fps，其中 2K 60fps 不稳定。";
+        }
+        else
+        {
+            text = "最高支持 2K（2560×1440）· 60fps；2K 60fps 为不稳定档位，推荐 1080p 30/60fps。";
+        }
+        VideoQualityHint.Text = text;
+        VideoQualityHint.Foreground = new SolidColorBrush(is2k && highFps ? Color.FromRgb(0xFF, 0xB3, 0x47)
+            : is2k || highFps ? Color.FromRgb(0xFF, 0xD9, 0x8A)
+            : Color.FromRgb(0x9A, 0xA8, 0xA0));
     }
 
     private void RefreshVmicDeviceCombo(string configuredDevice)

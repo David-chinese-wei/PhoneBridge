@@ -47,6 +47,8 @@ public class Camera1Streamer {
     private int previewWidth;
     private int previewHeight;
     private volatile long frameIntervalNs = 33333333L;
+    /** 相机实际可输出的帧率（由 preview-fps-range 上限定），编码器与 STREAM_STATE 如实使用。 */
+    private int actualFps;
     private long nextFrameNs;
     private final long wallClockOffsetUs = System.currentTimeMillis() * 1000L - System.nanoTime() / 1000L;
     /** 3 个回调缓冲轮换，采集不因编码阻塞；JPEG 压缩在独立编码线程执行。 */
@@ -212,6 +214,29 @@ public class Camera1Streamer {
                 fail("camera_failed", "无可用预览尺寸");
                 return;
             }
+            // 能力日志：Camera1 预览尺寸受 HAL 限制（部分机型最高仅 1080p），记录真实最大尺寸便于排查 2K 回退
+            int maxPrevW = 0;
+            int maxPrevH = 0;
+            long maxPrevArea = 0;
+            List<Camera.Size> supportedSizes = p.getSupportedPreviewSizes();
+            if (supportedSizes != null) {
+                for (int i = 0; i < supportedSizes.size(); i++) {
+                    Camera.Size s = supportedSizes.get(i);
+                    long area = (long) s.width * s.height;
+                    if (area > maxPrevArea) {
+                        maxPrevArea = area;
+                        maxPrevW = s.width;
+                        maxPrevH = s.height;
+                    }
+                }
+            }
+            log("Camera1 预览尺寸: 候选=" + (supportedSizes == null ? 0 : supportedSizes.size())
+                    + " 最大=" + maxPrevW + "x" + maxPrevH + " 请求=" + req.width + "x" + req.height
+                    + " 命中=" + chosen.width + "x" + chosen.height);
+            if (chosen.width != req.width || chosen.height != req.height) {
+                log("Camera1 请求分辨率 " + req.width + "x" + req.height + " 不支持，已自动回退到最近可用尺寸 "
+                        + chosen.width + "x" + chosen.height);
+            }
             previewWidth = chosen.width;
             previewHeight = chosen.height;
             p.setPreviewSize(previewWidth, previewHeight);
@@ -233,13 +258,26 @@ public class Camera1Streamer {
                                     || (rg[1] == pick[1] && rg[0] > pick[0]))) pick = rg;
                         }
                     }
+                    if (pick == null) {
+                        // 本机最高帧率不足目标值：回退到上限最高的区间（不虚报请求帧率）
+                        for (int[] rg : ranges) {
+                            if (rg == null || rg.length < 2) continue;
+                            if (pick == null || rg[1] > pick[1] || (rg[1] == pick[1] && rg[0] > pick[0])) pick = rg;
+                        }
+                    }
                 }
                 if (pick != null) {
                     p.setPreviewFpsRange(pick[0], pick[1]);
-                    log("相机 preview fps range=" + pick[0] + "-" + pick[1]);
+                    actualFps = Math.max(1, pick[1] / 1000);
+                    frameIntervalNs = 1000000000L / actualFps;
+                    log("相机 preview fps range=" + pick[0] + "-" + pick[1]
+                            + (actualFps != req.fps ? "（请求 " + req.fps + "fps 不支持，已回退到 " + actualFps + "fps）" : ""));
                 }
             } catch (Throwable ignore) {
                 // 个别机型不支持设置预览帧率范围，保持默认
+            }
+            if (actualFps <= 0) {
+                actualFps = Math.max(1, req.fps);
             }
             try {
                 List<String> focusModes = p.getSupportedFocusModes();
@@ -283,7 +321,7 @@ public class Camera1Streamer {
                 rot = 0;
             }
             startH264IfRequested(req, previewWidth, previewHeight);
-            Messages.VideoConfig actual = new Messages.VideoConfig(previewWidth, previewHeight, req.fps, rot, front);
+            Messages.VideoConfig actual = new Messages.VideoConfig(previewWidth, previewHeight, actualFps, rot, front);
             actual.format = (h264 != null && h264.isRunning()) ? "h264" : "mjpeg";
             lastActual = actual.copy();
             log("已开启 cameraId=" + cameraId + " " + actual);
@@ -477,7 +515,7 @@ public class Camera1Streamer {
         if (old != null) old.stop();
         if ("mjpeg".equalsIgnoreCase(req.format)) return;
         final H264Encoder enc = new H264Encoder();
-        boolean ok = enc.start(w, h, req.fps, 0, new H264Encoder.Listener() {
+        boolean ok = enc.start(w, h, actualFps > 0 ? actualFps : req.fps, 0, new H264Encoder.Listener() {
             @Override
             public void onEncoded(byte[] annexB, long timestampUs, boolean keyframe) {
                 CameraCallback c = cb;

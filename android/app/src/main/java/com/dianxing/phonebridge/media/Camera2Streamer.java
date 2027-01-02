@@ -70,6 +70,9 @@ public class Camera2Streamer {
     private boolean mirror;
     private boolean hasFlash;
     private long frameIntervalNs = 33333333L;
+    /** 相机实际可输出的帧率（由 AE_TARGET_FPS_RANGE 选中区间上限定），用于编码器与 STREAM_STATE 如实回传。 */
+    private int actualFps;
+    private Range<Integer> selectedFpsRange;
     private long nextFrameNs;
     private byte[] nv21;
     private ByteArrayOutputStream baos;
@@ -244,12 +247,52 @@ public class Camera2Streamer {
                 // Surface 零拷贝模式优先取 MediaCodec 原生支持的编码尺寸（scrcpy CameraCapture 做法）
                 sizes = map.getOutputSizes(android.media.MediaCodec.class);
             }
+            Size[] codecSizes = sizes;
             if (sizes == null) sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
             if (sizes == null) sizes = map.getOutputSizes(ImageReader.class);
+            if (sizes == null || sizes.length == 0) {
+                fail("camera_failed", "无可用输出尺寸");
+                return;
+            }
             Size chosen = chooseSize(sizes, req.width, req.height);
             if (chosen == null) {
                 fail("camera_failed", "无可用输出尺寸");
                 return;
+            }
+            // 能力日志：记录本机相机真实支持尺寸与最大分辨率，便于高分辨率档位（2K/60fps）排查与回退依据
+            int maxW = 0;
+            int maxH = 0;
+            long maxArea = 0;
+            for (int i = 0; i < sizes.length; i++) {
+                long area = (long) sizes[i].getWidth() * sizes[i].getHeight();
+                if (area > maxArea) {
+                    maxArea = area;
+                    maxW = sizes[i].getWidth();
+                    maxH = sizes[i].getHeight();
+                }
+            }
+            log("相机输出尺寸: 候选=" + sizes.length + (codecSizes != null ? " (MediaCodec=" + codecSizes.length + ")" : "")
+                    + " 最大=" + maxW + "x" + maxH + " 请求=" + req.width + "x" + req.height
+                    + " 命中=" + chosen.getWidth() + "x" + chosen.getHeight());
+            if (chosen.getWidth() != req.width || chosen.getHeight() != req.height) {
+                log("请求分辨率 " + req.width + "x" + req.height + " 不在相机支持列表，已自动回退到最近可用尺寸 "
+                        + chosen.getWidth() + "x" + chosen.getHeight());
+            }
+            // 能力日志：记录本机 AE 目标帧率区间（上限决定能否跑到 60fps），供高帧率排查与自动回退参考
+            try {
+                Range<Integer>[] fpsRanges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+                StringBuilder sb = new StringBuilder();
+                int maxUpper = 0;
+                if (fpsRanges != null) {
+                    for (int i = 0; i < fpsRanges.length; i++) {
+                        if (i > 0) sb.append(',');
+                        sb.append(fpsRanges[i].getLower()).append('-').append(fpsRanges[i].getUpper());
+                        if (fpsRanges[i].getUpper() > maxUpper) maxUpper = fpsRanges[i].getUpper();
+                    }
+                }
+                log("相机帧率区间: 最大上限=" + (maxUpper / 1000) + "fps 列表=" + sb);
+            } catch (Throwable ignore) {
+                // 能力读取失败不影响采集
             }
             width = chosen.getWidth();
             height = chosen.getHeight();
@@ -331,6 +374,17 @@ public class Camera2Streamer {
         }
         try {
             boolean wantSurfaceH264 = !surfaceAttemptFailed && !"mjpeg".equalsIgnoreCase(req.format);
+            // 先确定本机真实可用的帧率区间（如 2K/60fps 不支持时回退到 30fps），再据此启动编码器，
+            // 确保编码器帧率、节流间隔与 STREAM_STATE 回传的都是相机实际输出帧率，不虚报 60fps。
+            selectedFpsRange = pickFpsRange(characteristics, req.fps);
+            actualFps = selectedFpsRange != null
+                    ? Math.max(1, selectedFpsRange.getUpper() / 1000)
+                    : Math.max(1, req.fps);
+            frameIntervalNs = 1000000000L / actualFps;
+            if (actualFps != req.fps) {
+                log("请求 " + req.fps + "fps 本机相机不支持，已自动回退到 " + actualFps + "fps"
+                        + (selectedFpsRange != null ? "（区间 " + selectedFpsRange.getLower() + "-" + selectedFpsRange.getUpper() + "）" : ""));
+            }
             final boolean useSurfaceSession;
             List<Surface> targets = new ArrayList<Surface>();
             if (withPreview && previewSurface != null) {
@@ -343,7 +397,7 @@ public class Camera2Streamer {
                     try { old.stop(); } catch (Throwable ignore) { }
                 }
                 final H264Encoder enc = new H264Encoder();
-                boolean ok = enc.startWithSurface(width, height, req.fps, 0, new H264Encoder.Listener() {
+                boolean ok = enc.startWithSurface(width, height, actualFps > 0 ? actualFps : req.fps, 0, new H264Encoder.Listener() {
                     @Override
                     public void onEncoded(byte[] annexB, long timestampUs, boolean keyframe) {
                         CameraCallback c = cb;
@@ -470,19 +524,7 @@ public class Camera2Streamer {
             try {
                 Range<Integer>[] ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
                 if (ranges != null && ranges.length > 0) {
-                    Range<Integer> best = null;
-                    int bestScore = Integer.MAX_VALUE;
-                    int want = Math.max(1, req.fps);
-                    for (int i = 0; i < ranges.length; i++) {
-                        int upper = ranges[i].getUpper();
-                        int lower = ranges[i].getLower();
-                        int score = Math.abs(upper - want) * 10 + (upper - lower);
-                        if (upper == want && lower <= want) score -= 5;
-                        if (score < bestScore) {
-                            bestScore = score;
-                            best = ranges[i];
-                        }
-                    }
+                    Range<Integer> best = selectedFpsRange != null ? selectedFpsRange : pickFpsRange(characteristics, req.fps);
                     if (best != null) {
                         b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best);
                     }
@@ -493,7 +535,8 @@ public class Camera2Streamer {
             reqBuilder = b;
             s.setRepeatingRequest(b.build(), null, handler);
             nextFrameNs = 0;
-            Messages.VideoConfig actual = new Messages.VideoConfig(width, height, req.fps, rotation, mirror);
+            int reportFps = actualFps > 0 ? actualFps : req.fps;
+            Messages.VideoConfig actual = new Messages.VideoConfig(width, height, reportFps, rotation, mirror);
             if (surfaceH264) {
                 actual.format = "h264";
             } else {
@@ -509,6 +552,44 @@ public class Camera2Streamer {
             }
         } catch (Throwable t) {
             fail("camera_failed", String.valueOf(t.getMessage()));
+        }
+    }
+
+    /** 选择最接近目标帧率的 AE 目标帧率区间：精确命中优先，其次上限最接近且区间最窄。 */
+    private static Range<Integer> pickFpsRange(CameraCharacteristics ch, int wantFps) {
+        try {
+            Range<Integer>[] ranges = ch == null ? null : ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (ranges == null || ranges.length == 0) {
+                return null;
+            }
+            int want = Math.max(1, wantFps);
+            Range<Integer> best = null;
+            int bestUpper = Integer.MAX_VALUE;
+            int bestSpan = Integer.MAX_VALUE;
+            Range<Integer> fallback = null;
+            int fallbackUpper = -1;
+            for (int i = 0; i < ranges.length; i++) {
+                Range<Integer> r = ranges[i];
+                if (r == null) continue;
+                int upper = r.getUpper();
+                int lower = r.getLower();
+                if (upper >= want) {
+                    // 优先选能覆盖目标帧率且上限最贴近的区间，其次选范围最窄的（固定帧率区间优先）
+                    int span = upper - lower;
+                    if (upper < bestUpper || (upper == bestUpper && span < bestSpan)) {
+                        bestUpper = upper;
+                        bestSpan = span;
+                        best = r;
+                    }
+                } else if (upper > fallbackUpper || (upper == fallbackUpper && (fallback == null || lower > fallback.getLower()))) {
+                    // 本机最高帧率不足目标值：回退到上限最高的区间
+                    fallbackUpper = upper;
+                    fallback = r;
+                }
+            }
+            return best != null ? best : fallback;
+        } catch (Throwable ignore) {
+            return null;
         }
     }
 
@@ -732,7 +813,7 @@ public class Camera2Streamer {
         if (old != null) old.stop();
         if ("mjpeg".equalsIgnoreCase(req.format)) return;
         final H264Encoder enc = new H264Encoder();
-        boolean ok = enc.start(w, h, req.fps, 0, new H264Encoder.Listener() {
+        boolean ok = enc.start(w, h, actualFps > 0 ? actualFps : req.fps, 0, new H264Encoder.Listener() {
             @Override
             public void onEncoded(byte[] annexB, long timestampUs, boolean keyframe) {
                 CameraCallback c = cb;

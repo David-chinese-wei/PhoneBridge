@@ -99,7 +99,10 @@ public class H264Encoder {
     public static int chooseBitrate(int width, int height, int fps) {
         long pxPerSec = (long) width * height * Math.max(10, fps);
         long bps = pxPerSec * 40L / 100L;
-        return (int) Math.max(2_000_000L, Math.min(Integer.MAX_VALUE, bps));
+        // 高分辨率档位（≥2K）初始码率给一个务实上限（50Mbps），避免首个关键帧过大拖垮 Wi-Fi/USB 链路；
+        // 运行期 ABR 仍按实测吞吐继续上调/退让，不是固定码率上限。
+        long ceiling = ((long) width * height >= 2560L * 1440L) ? 50_000_000L : Integer.MAX_VALUE;
+        return (int) Math.max(2_000_000L, Math.min(ceiling, bps));
     }
 
     /** 运行中动态调整 H.264 目标码率（API 19+，老设备不支持时安全忽略）。不设人为上限。 */
@@ -231,11 +234,23 @@ public class H264Encoder {
         } catch (Throwable ignore) { }
         if (withExtra) {
             try {
-                fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+                // 1080p 及以下强制 Baseline（兼容老机/低延迟）；超过 1080p 显式请求 High + 按宏块率计算的 Level
+                // （2560×1440@60 需要 Level 5.1，Baseline 4.0 会被部分编码器拒绝）；配置失败由调用方自动回退最简参数。
+                if ((long) w * h <= 1920L * 1080L) {
+                    fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+                } else {
+                    fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+                    long mbPerSec = ((long) ((w + 15) / 16) * ((h + 15) / 16)) * Math.max(1, fps);
+                    int level = mbPerSec > 589824L
+                            ? MediaCodecInfo.CodecProfileLevel.AVCLevel51
+                            : MediaCodecInfo.CodecProfileLevel.AVCLevel5;
+                    fmt.setInteger(MediaFormat.KEY_LEVEL, level);
+                }
             } catch (Throwable ignore) { }
             try {
                 fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, 1); // BITRATE_MODE_VBR
                 fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);     // realtime
+                fmt.setInteger("operating-rate", Math.max(1, fps)); // 提示编码器按目标帧率高性能运行
             } catch (Throwable ignore) { }
         }
         return fmt;

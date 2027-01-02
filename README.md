@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、极端网络抖动仍可能造成音频欠载、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.31`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.32`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -45,6 +45,15 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.32（2027-01-02）
+
+- **相机画质上限提升到 2K · 60fps**：手机端设置页分辨率新增 `2K`（2560×1440）档、帧率新增 `60 fps` 档；电脑端设置页分辨率下拉同步新增 `2560 × 1440（2K）`。
+- **明确标注 2K 60fps 不稳定**：两端设置页都新增画质提示行，`2K + 60fps` 组合以警示色（琥珀）提示「不稳定档位，多数机型会发热、掉帧或自动回退，建议 1080p 60fps 或 2K 30fps」；单独 2K / 单独 60fps 为浅黄提示，常规档位为灰色说明。
+- **真实回退，不伪造配置**：相机与编码器不支持请求的 2560×1440 或 60fps 时，`Camera1Streamer/Camera2Streamer.chooseSize` 与 `preview-fps-range` / `pickFpsRange` 选择逻辑会自动回退到最近可用的分辨率/帧率；本机最高帧率不足请求值时回退到上限最高的帧率区间，实际生效的帧率同步用于编码器、节流间隔与 `STREAM_STATE` 回发（预览页芯片显示的是真实值，不再虚报 60fps）。
+- **相机能力日志**：启动相机时在日志页输出支持尺寸数量、最大分辨率、命中尺寸、AE 目标帧率区间列表与最大上限，便于排查机型限制（如 2K 有尺寸但 60fps 区间缺失）。
+- **2K / 60fps 编码适配**：`set_video_config` 校验上限收紧为 2560×1440@60；2K 及以上初始码率封顶 50Mbps（运行期 ABR 仍动态调整）；超过 1080p 时显式请求 High Profile 并按宏块率选择 Level（2560×1440@60 → Level 5.1，@30 → Level 5.0），不再强制 Baseline，配置失败自动回退最简参数；同时设置 `operating-rate` 提示编码器高性能运行。
+- **高帧率会话细节**：Surface 零拷贝编码优先 `getOutputSizes(MediaCodec.class)`（scrcpy 同做法），使用 `TEMPLATE_RECORD` 创建请求；预览+编码双 target 配置失败时依次回退「仅编码 Surface」→「ImageReader 字节 H.264」→「MJPEG」，不破坏手机系统与其他应用。
 
 ### 1.2.31（2027-01-01）
 
@@ -351,8 +360,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：只需安装 `PhoneBridge-1.2.31.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.31.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
+- **Android**：只需安装 `PhoneBridge-1.2.32.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.32.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
 - **Linux**：源码保留在仓库，当前 Release 只提供 Windows 与 Android 的安装文件，不额外分发 Linux 包。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）
