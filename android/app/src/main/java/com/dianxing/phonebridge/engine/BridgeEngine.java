@@ -139,6 +139,8 @@ public class BridgeEngine {
     private volatile Messages.MediaState mediaState = new Messages.MediaState();
     /** 电脑运行状态（pc_stats），供仪表盘 PC 监控显示。 */
     private volatile Messages.PcStats pcStats = new Messages.PcStats();
+    /** 电脑进程列表快照（按需请求，process_list 回传后填充）。 */
+    private volatile Messages.ProcessList processList = new Messages.ProcessList();
 
     private volatile List<Discovery.Peer> peers = new ArrayList<Discovery.Peer>();
 
@@ -826,6 +828,21 @@ public class BridgeEngine {
 
     public Messages.PcStats getPcStats() {
         return pcStats;
+    }
+
+    /** 电脑进程列表快照（未请求过时 valid=false、列表为空）。 */
+    public Messages.ProcessList getProcessList() {
+        return processList;
+    }
+
+    /** 请求电脑进程列表（按需，不会常驻轮询）。 */
+    public boolean requestProcessList(String sort, int limit) {
+        return sendControlInternal(Messages.controlProcessList(sort, limit), "进程列表（" + sort + "）");
+    }
+
+    /** 请求结束电脑上的某个进程。 */
+    public boolean requestProcessKill(int pid) {
+        return sendControlInternal(Messages.controlProcessKill(pid), "结束进程 PID " + pid);
     }
 
     /** 反控电脑：拖动媒体播放进度（毫秒）。 */
@@ -2475,6 +2492,21 @@ public class BridgeEngine {
         } else if (Messages.CMD_LINK_PLAN.equals(cmd)) {
             linkScheduler.applyPlan(c);
             Log.i(TAG, "多链路分流计划已同步");
+            notifyChanged();
+        } else if (Messages.CMD_PROCESS_LIST.equals(cmd)) {
+            // 电脑回传的进程列表：只保留最新快照，界面按需读取
+            Messages.ProcessList pl = Messages.ProcessList.fromJson(c);
+            processList = pl;
+            Log.i(TAG, "收到进程列表: " + pl.items.size() + " 条 / 共 " + pl.total + " 个进程（" + pl.sort + "）");
+            notifyChanged();
+        } else if (Messages.CMD_PROCESS_KILL.equals(cmd)) {
+            int pid = c.optInt("pid", 0);
+            boolean ok = c.optBoolean("ok", false);
+            String err = c.optString("error", "");
+            String nm = c.optString("target", "");
+            Log.i(TAG, "结束进程结果: PID " + pid + " " + (ok ? "成功" : "失败") + (err.length() > 0 ? " — " + err : ""));
+            errorEvent(ok ? "process_kill_ok" : "process_kill_failed",
+                    ok ? ("已结束进程 " + (nm.length() > 0 ? nm : ("PID " + pid))) : ("结束进程失败: " + err));
             notifyChanged();
         } else if (Messages.CMD_SET_VIDEO_CONFIG.equals(cmd)) {
             if (!c.has("width") || !c.has("height") || !c.has("fps")) {

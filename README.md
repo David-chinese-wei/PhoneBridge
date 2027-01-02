@@ -9,7 +9,7 @@
 > - 核心链路（摄像头 / 麦克风 / 扬声器）已能跑通；多链路分流、蓝牙 RFCOMM、双向音量、延迟优化等仍在调试中，行为可能变化。
 > - 已知问题：高负载下延迟偏高、极端网络抖动仍可能造成音频欠载、音量同步偶发不一致、部分界面仍在调整。
 > - 不提供任何明示或默示担保（包括适销性、特定用途适用性）。使用风险自负；远程控制、关机等操作请谨慎。
-> - 安装包见本仓库 **Releases**（`v1.2.33`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
+> - 安装包见本仓库 **Releases**（`v1.2.34`：Windows Setup.exe + Android APK，驱动已内置），源码在 `main` 分支。
 
 PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 10/11 或 Linux 电脑通过 **Wi-Fi 局域网** 或 **USB 数据线** 互联，把手机变成电脑的：
 
@@ -45,6 +45,14 @@ PhoneBridge 让 Android 手机（最低 **Android 6.0 / API 23**）与 Windows 1
 ## 更新日志
 
 > 所有正式发布的版本均在此按时间倒序记录；GitHub Releases 对应版本的正文同步提供 App 内「关于 → 检查更新 / 完整日志」可读的更新说明。
+
+### 1.2.34（2027-01-02）
+
+- **新增「进程查看器」（手机端 + 电脑端）**：电脑端用 `ProcessSampler` 采样本机真实进程（CPU 用两次采样间 `TotalProcessorTime` 增量 ÷ 耗时 ÷ 逻辑核心数，内存取 `WorkingSet64`，应用名取可执行文件 `ProductName`/`FileDescription`，并带主窗口标题与启动时间）。
+- **手机端新增第 8 页「进程」**：右侧导航「进程」进入；支持按 CPU / 内存 / 名称排序、手动刷新、停留页面时每约 1.8 秒按需刷新一次（离开页面立即停止采样，不常驻占用）；点击行看进程详情，长按（或详情页按钮）结束进程并二次确认。
+- **电脑端新增「进程」页**：DataGrid 展示同一份采样数据（应用 / 进程 / CPU / 内存 / PID / 保护状态 / 窗口标题），2 秒自动刷新可关，双击看详情、选中后一键结束。
+- **结束进程有保护名单**：`System`、`csrss`、`winlogon`、`lsass`、`svchost`、`dwm`、`explorer` 等关键系统进程与 PhoneBridge 自身一律拒绝结束，并如实提示原因；采样与结束全部为真实系统行为，失败时回传真实错误。
+- **协议扩展（PBCP v1 向后兼容）**：新增 `process_list`（请求带 `sort`/`limit`，响应带 `processes`/`total`）与 `process_kill`（请求 `pid`，响应 `ok`/`target`/`error`），旧版本互相忽略未知命令。
 
 ### 1.2.33（2027-01-02）
 
@@ -370,8 +378,8 @@ PhoneBridge/
 
 ### 1. 安装
 
-- **Android**：只需安装 `PhoneBridge-1.2.33.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
-- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.33.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
+- **Android**：只需安装 `PhoneBridge-1.2.34.apk`（支持 Android 6.0 及以上）。也可在 App 顶栏「关于」中一键检查并下载更新。
+- **Windows 10 / Windows 11**：只需运行 `PhoneBridge-Setup-1.2.34.exe`。安装器已内置 ADB、H.264 解码库、.NET 运行时、虚拟触控板驱动与安装器、DirectShow softcam、Windows 11 虚拟摄像头媒体源，以及官方 VB-CABLE 基础版驱动包；安装过程会自动安装/注册这些组件，无需再手动下载驱动。VB-CABLE 安装后如未立即生效，重启一次电脑即可。
 - **Linux**：源码保留在仓库，当前 Release 只提供 Windows 与 Android 的安装文件，不额外分发 Linux 包。
 
 ### 2. 让电脑把手机“当外设”（可选，按需）

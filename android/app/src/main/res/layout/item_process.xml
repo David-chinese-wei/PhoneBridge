@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 进程列表单行：应用名 / 进程名 · CPU% · 内存 · PID -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_card2"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="8dp"
+    android:paddingTop="5dp"
+    android:paddingRight="8dp"
+    android:paddingBottom="5dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/itemProcTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="应用"
+            android:textColor="@color/pb_text"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/itemProcSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="name"
+            android:textColor="@color/pb_muted"
+            android:textSize="9sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/itemProcCpu"
+        android:layout_width="56dp"
+        android:layout_height="wrap_content"
+        android:gravity="right"
+        android:text="0%"
+        android:textColor="@color/pb_lime"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/itemProcMem"
+        android:layout_width="66dp"
+        android:layout_height="wrap_content"
+        android:gravity="right"
+        android:text="0 MB"
+        android:textColor="@color/pb_muted"
+        android:textSize="10sp" />
+
+    <TextView
+        android:id="@+id/itemProcPid"
+        android:layout_width="50dp"
+        android:layout_height="wrap_content"
+        android:gravity="right"
+        android:text="0"
+        android:textColor="#6F7D71"
+        android:textSize="9sp" />
+</LinearLayout>

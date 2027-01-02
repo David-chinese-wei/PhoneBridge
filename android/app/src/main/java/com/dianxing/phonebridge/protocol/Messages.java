@@ -51,6 +51,10 @@ public final class Messages {
     public static final String CMD_SCREENSHOT_DATA = "screenshot_data";
     /** 双向：剪贴板文本同步（text 字段）。 */
     public static final String CMD_CLIPBOARD = "clipboard";
+    /** 双向：进程列表（手机按需请求 sort/limit，电脑回传 processes 数组）。 */
+    public static final String CMD_PROCESS_LIST = "process_list";
+    /** 双向：结束进程（手机发 pid，电脑回 ok/error/target）。 */
+    public static final String CMD_PROCESS_KILL = "process_kill";
 
     // ---------------------------------------------------------------------
     // 通用辅助
@@ -858,6 +862,70 @@ public final class Messages {
         }
     }
 
+    /** 进程列表中的单条进程（全部来自电脑真实采样）。 */
+    public static class ProcessInfo {
+        public int pid = 0;
+        public String name = "";
+        public String app = "";
+        public double cpu = 0;
+        public double memMb = 0;
+        public long startedAt = 0;
+        public String window = "";
+        public boolean prot = false;
+
+        public static ProcessInfo fromJson(JSONObject o) {
+            ProcessInfo p = new ProcessInfo();
+            if (o == null) {
+                return p;
+            }
+            p.pid = Math.max(0, o.optInt("pid", 0));
+            String nm = o.optString("name", "");
+            String ap = o.optString("app", "");
+            String wd = o.optString("window", "");
+            p.name = nm == null ? "" : nm;
+            p.app = ap == null || ap.length() == 0 ? p.name : ap;
+            p.window = wd == null ? "" : wd;
+            double cpu = o.optDouble("cpu", 0);
+            double mem = o.optDouble("memMb", 0);
+            p.cpu = Double.isNaN(cpu) ? 0 : Math.max(0, Math.min(100, cpu));
+            p.memMb = Double.isNaN(mem) ? 0 : Math.max(0, mem);
+            p.startedAt = Math.max(0, o.optLong("startedAt", 0));
+            p.prot = o.optBoolean("protected", false);
+            return p;
+        }
+    }
+
+    /** 电脑 → 手机：进程列表快照。 */
+    public static class ProcessList {
+        public final java.util.List<ProcessInfo> items = new java.util.ArrayList<ProcessInfo>();
+        public int total = 0;
+        public String sort = "cpu";
+        public long updatedAtMs = 0;
+        public boolean valid = false;
+
+        public static ProcessList fromJson(JSONObject c) {
+            ProcessList l = new ProcessList();
+            if (c == null) {
+                return l;
+            }
+            JSONArray arr = c.optJSONArray("processes");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o != null) {
+                        l.items.add(ProcessInfo.fromJson(o));
+                    }
+                }
+            }
+            l.total = Math.max(0, c.optInt("total", l.items.size()));
+            String s = c.optString("sort", "cpu");
+            l.sort = s == null || s.length() == 0 ? "cpu" : s;
+            l.updatedAtMs = System.currentTimeMillis();
+            l.valid = true;
+            return l;
+        }
+    }
+
     public static JSONObject controlSetCamera(String facing) {
         JSONObject o = new JSONObject();
         put(o, "command", CMD_SET_CAMERA);
@@ -897,6 +965,23 @@ public final class Messages {
     public static JSONObject controlRequestKeyframe() {
         JSONObject o = new JSONObject();
         put(o, "command", CMD_REQUEST_KEYFRAME);
+        return o;
+    }
+
+    /** 手机请求电脑进程列表：sort ∈ cpu/mem/name/pid，limit 为条数上限。 */
+    public static JSONObject controlProcessList(String sort, int limit) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_PROCESS_LIST);
+        put(o, "sort", sort == null || sort.length() == 0 ? "cpu" : sort);
+        put(o, "limit", limit);
+        return o;
+    }
+
+    /** 手机请求结束电脑上的某个进程。 */
+    public static JSONObject controlProcessKill(int pid) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_PROCESS_KILL);
+        put(o, "pid", pid);
         return o;
     }
 

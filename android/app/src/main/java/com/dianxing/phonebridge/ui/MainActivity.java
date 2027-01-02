@@ -79,7 +79,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 101;
     private static final int REQ_QR = 102;
     private static final int MAX_LOG_LINES = 200;
-    private static final int PAGE_COUNT = 7;
+    private static final int PAGE_COUNT = 8;
     private static final String[] MODE_TEXTS = { "Wi-Fi", "USB", "监听", "蓝牙" };
 
     private Prefs prefs;
@@ -97,6 +97,18 @@ public class MainActivity extends Activity {
     private final TextView[] navGlyphs = new TextView[PAGE_COUNT];
     private final TextView[] navLabels = new TextView[PAGE_COUNT];
     private int currentPage = 0;
+
+    // 进程页（按需请求电脑真实进程列表）
+    private LinearLayout procList;
+    private TextView tvProcSummary;
+    private TextView optProcSortCpu;
+    private TextView optProcSortMem;
+    private TextView optProcSortName;
+    private TextView btnProcRefresh;
+    private String procSort = "cpu";
+    private int procTick = 0;
+    private long procLastRequestMs = 0;
+    private int procRenderedSignature = 0;
 
     // 总览
     private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcGpu, tvPcGpuHint, tvPcUptime, tvPcMode;
@@ -254,6 +266,13 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             refreshUi();
+            // 进程页：停留期间每 3 个 tick（约 1.8s）按需刷新一次，离开页面立刻停止，避免无谓采样
+            if (currentPage == 7) {
+                procTick++;
+                if (procTick % 3 == 0) {
+                    refreshProcessList(true);
+                }
+            }
             handler.postDelayed(this, 600);
         }
     };
@@ -308,14 +327,49 @@ public class MainActivity extends Activity {
         navViews[4] = findViewById(R.id.navSettings);
         navViews[5] = findViewById(R.id.navLogs);
         navViews[6] = findViewById(R.id.navLinks);
+        navViews[7] = findViewById(R.id.navProc);
         int[] glyphIds = { R.id.navHomeGlyph, R.id.navMonitorGlyph, R.id.navCameraGlyph,
-                R.id.navAppsGlyph, R.id.navSettingsGlyph, R.id.navLogsGlyph, R.id.navLinksGlyph };
+                R.id.navAppsGlyph, R.id.navSettingsGlyph, R.id.navLogsGlyph, R.id.navLinksGlyph,
+                R.id.navProcGlyph };
         int[] labelIds = { R.id.navHomeLabel, R.id.navMonitorLabel, R.id.navCameraLabel,
-                R.id.navAppsLabel, R.id.navSettingsLabel, R.id.navLogsLabel, R.id.navLinksLabel };
+                R.id.navAppsLabel, R.id.navSettingsLabel, R.id.navLogsLabel, R.id.navLinksLabel,
+                R.id.navProcLabel };
         for (int i = 0; i < PAGE_COUNT; i++) {
             navGlyphs[i] = (TextView) findViewById(glyphIds[i]);
             navLabels[i] = (TextView) findViewById(labelIds[i]);
         }
+
+        // 进程页
+        procList = (LinearLayout) findViewById(R.id.procList);
+        tvProcSummary = (TextView) findViewById(R.id.tvProcSummary);
+        optProcSortCpu = (TextView) findViewById(R.id.optProcSortCpu);
+        optProcSortMem = (TextView) findViewById(R.id.optProcSortMem);
+        optProcSortName = (TextView) findViewById(R.id.optProcSortName);
+        btnProcRefresh = (TextView) findViewById(R.id.btnProcRefresh);
+        styleOption(optProcSortCpu, true);
+        styleOption(optProcSortMem, false);
+        styleOption(optProcSortName, false);
+        View.OnClickListener sortClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                procSort = v == optProcSortMem ? "mem" : (v == optProcSortName ? "name" : "cpu");
+                styleOption(optProcSortCpu, v == optProcSortCpu);
+                styleOption(optProcSortMem, v == optProcSortMem);
+                styleOption(optProcSortName, v == optProcSortName);
+                procLastRequestMs = 0;
+                refreshProcessList(true);
+            }
+        };
+        optProcSortCpu.setOnClickListener(sortClick);
+        optProcSortMem.setOnClickListener(sortClick);
+        optProcSortName.setOnClickListener(sortClick);
+        btnProcRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                procLastRequestMs = 0;
+                refreshProcessList(true);
+            }
+        });
 
         // 总览
         tvPcLiveBadge = (TextView) findViewById(R.id.tvPcLiveBadge);
@@ -1448,7 +1502,187 @@ public class MainActivity extends Activity {
             logDirty = true;
             flushLogs();
         }
+        if (index == 7) {
+            procLastRequestMs = 0;
+            refreshProcessList(true);
+        }
         refreshUi();
+    }
+
+    // ---------------------------------------------------------------------
+    // 进程页（电脑真实进程：按需请求 / 排序 / 结束进程）
+    // ---------------------------------------------------------------------
+
+    /** 请求并渲染进程列表；request=true 时向电脑发起一次按需采样请求。 */
+    private void refreshProcessList(boolean request) {
+        BridgeEngine e = engine;
+        boolean connected = e != null && e.isConnected();
+        long now = System.currentTimeMillis();
+        if (request && connected && now - procLastRequestMs > 900) {
+            procLastRequestMs = now;
+            e.requestProcessList(procSort, 60);
+        }
+        if (tvProcSummary == null) {
+            return;
+        }
+        if (!connected) {
+            tvProcSummary.setText("未连接电脑 · 连接后才可读取进程");
+            renderProcessList(null, "连接电脑后按需加载进程列表。");
+            return;
+        }
+        Messages.ProcessList pl = e == null ? null : e.getProcessList();
+        if (pl == null || !pl.valid) {
+            tvProcSummary.setText("正在读取电脑进程…");
+            renderProcessList(null, "正在读取电脑进程…");
+            return;
+        }
+        tvProcSummary.setText(pl.items.size() + " / " + pl.total + " 个进程 · "
+                + clockFmt.format(new java.util.Date(pl.updatedAtMs)));
+        renderProcessList(pl, null);
+    }
+
+    /** 渲染进程列表：signature 不变时跳过重建，避免每 1.8s 无谓刷新导致闪烁。 */
+    private void renderProcessList(Messages.ProcessList pl, String placeholder) {
+        if (procList == null) {
+            return;
+        }
+        if (pl == null) {
+            int sig = placeholder == null ? 0 : placeholder.hashCode();
+            if (sig == procRenderedSignature) {
+                return;
+            }
+            procRenderedSignature = sig;
+            procList.removeAllViews();
+            TextView tv = new TextView(this);
+            tv.setText(placeholder == null ? "" : placeholder);
+            tv.setTextColor(getResources().getColor(R.color.pb_muted));
+            tv.setTextSize(11);
+            float d = getResources().getDisplayMetrics().density;
+            tv.setPadding((int) (8 * d), (int) (10 * d), (int) (8 * d), (int) (10 * d));
+            procList.addView(tv);
+            return;
+        }
+        StringBuilder sig = new StringBuilder(pl.items.size() * 16);
+        for (Messages.ProcessInfo p : pl.items) {
+            sig.append(p.pid).append(':').append(p.cpu).append(':').append(p.memMb).append(';');
+        }
+        int signature = sig.toString().hashCode();
+        if (signature == procRenderedSignature) {
+            return;
+        }
+        procRenderedSignature = signature;
+        procList.removeAllViews();
+        float d = getResources().getDisplayMetrics().density;
+        if (pl.items.isEmpty()) {
+            TextView tv = new TextView(this);
+            tv.setText("电脑未返回任何进程");
+            tv.setTextColor(getResources().getColor(R.color.pb_muted));
+            tv.setTextSize(11);
+            tv.setPadding((int) (8 * d), (int) (10 * d), (int) (8 * d), (int) (10 * d));
+            procList.addView(tv);
+            return;
+        }
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (final Messages.ProcessInfo p : pl.items) {
+            View row = inflater.inflate(R.layout.item_process, procList, false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = (int) (3 * d);
+            row.setLayoutParams(lp);
+            TextView title = (TextView) row.findViewById(R.id.itemProcTitle);
+            TextView sub = (TextView) row.findViewById(R.id.itemProcSub);
+            TextView cpu = (TextView) row.findViewById(R.id.itemProcCpu);
+            TextView mem = (TextView) row.findViewById(R.id.itemProcMem);
+            TextView pid = (TextView) row.findViewById(R.id.itemProcPid);
+            String app = p.app == null || p.app.length() == 0 ? p.name : p.app;
+            title.setText(app + (p.prot ? " · 受保护" : ""));
+            String subtitle = p.name + " · " + p.pid;
+            if (p.window != null && p.window.length() > 0) {
+                subtitle = p.window + " · " + p.name;
+            }
+            sub.setText(subtitle);
+            cpu.setText(String.format(Locale.US, "%.1f%%", p.cpu));
+            cpu.setTextColor(getResources().getColor(p.cpu >= 25 ? R.color.pb_warn : R.color.pb_lime));
+            mem.setText(p.memMb >= 1024
+                    ? String.format(Locale.US, "%.2f GB", p.memMb / 1024.0)
+                    : String.format(Locale.US, "%.0f MB", p.memMb));
+            pid.setText(String.valueOf(p.pid));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showProcessDetail(p);
+                }
+            });
+            row.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    confirmKillProcess(p);
+                    return true;
+                }
+            });
+            procList.addView(row);
+        }
+    }
+
+    private void showProcessDetail(final Messages.ProcessInfo p) {
+        String started = p.startedAt > 0
+                ? new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(new java.util.Date(p.startedAt * 1000L))
+                : "未知";
+        StringBuilder sb = new StringBuilder();
+        sb.append("应用：").append(p.app == null || p.app.length() == 0 ? p.name : p.app).append('\n');
+        sb.append("进程：").append(p.name).append('\n');
+        sb.append("PID：").append(p.pid).append('\n');
+        sb.append("CPU：").append(String.format(Locale.US, "%.1f%%", p.cpu)).append('\n');
+        sb.append("内存：").append(p.memMb >= 1024
+                ? String.format(Locale.US, "%.2f GB", p.memMb / 1024.0)
+                : String.format(Locale.US, "%.0f MB", p.memMb)).append('\n');
+        sb.append("启动：").append(started).append('\n');
+        if (p.window != null && p.window.length() > 0) {
+            sb.append("窗口：").append(p.window).append('\n');
+        }
+        sb.append("状态：").append(p.prot ? "受保护（不可结束）" : "可结束");
+        new AlertDialog.Builder(this)
+                .setTitle("进程详情")
+                .setMessage(sb.toString())
+                .setPositiveButton("结束进程", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        confirmKillProcess(p);
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void confirmKillProcess(final Messages.ProcessInfo p) {
+        if (p.prot) {
+            toast("该进程受保护，已拒绝结束");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("结束进程")
+                .setMessage("确定要结束「" + (p.app == null || p.app.length() == 0 ? p.name : p.app)
+                        + "」（PID " + p.pid + "）吗？\n未保存的数据可能丢失。")
+                .setPositiveButton("结束", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        BridgeEngine e = engine;
+                        if (e == null || !e.isConnected()) {
+                            toast("未连接电脑");
+                            return;
+                        }
+                        e.requestProcessKill(p.pid);
+                        procLastRequestMs = 0;
+                        handler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                refreshProcessList(true);
+                            }
+                        }, 600);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     // ---------------------------------------------------------------------

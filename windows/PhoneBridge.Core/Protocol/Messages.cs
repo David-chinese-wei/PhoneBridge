@@ -333,6 +333,16 @@ public sealed class ControlMessage
     public string? Action { get; set; }
     /// <summary>pc_action（action=launch）时目标应用：browser/vscode/blender/terminal/explorer/settings。</summary>
     public string? Target { get; set; }
+    /// <summary>process_list 请求：排序方式 cpu / mem / name / pid。</summary>
+    public string? Sort { get; set; }
+    /// <summary>process_list 请求/响应：条数上限与系统进程总数。</summary>
+    public int? Limit { get; set; }
+    public int? Total { get; set; }
+    /// <summary>process_list 响应：进程条目（真实系统数据）。</summary>
+    public List<ProcessEntry>? Processes { get; set; }
+    /// <summary>process_kill 请求/响应：目标 PID 与执行结果。</summary>
+    public int? Pid { get; set; }
+    public bool? Ok { get; set; }
     /// <summary>clipboard 命令：同步的纯文本内容。</summary>
     public string? Text { get; set; }
     /// <summary>screenshot_data 命令：本次截图请求 id。</summary>
@@ -346,6 +356,24 @@ public sealed class ControlMessage
     /// <summary>扩展字段（如 link_plan 的 routes / link_mbps / audio_priority）。</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+/// <summary>process_list 响应中的单条进程信息（全部来自本机真实采样）。</summary>
+public sealed class ProcessEntry
+{
+    public int Pid { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string App { get; set; } = string.Empty;
+    /// <summary>CPU 占用百分比（两次采样增量 / 总时间 / 逻辑核心数）。</summary>
+    public double Cpu { get; set; }
+    /// <summary>工作集内存（MB）。</summary>
+    public double MemMb { get; set; }
+    /// <summary>启动时间（Unix 秒，取不到为 0）。</summary>
+    public long StartedAt { get; set; }
+    /// <summary>主窗口标题（无窗口为空）。</summary>
+    public string? Window { get; set; }
+    /// <summary>是否受保护（关键系统进程 / PhoneBridge 自身，不允许结束）。</summary>
+    public bool Protected { get; set; }
 }
 
 /// <summary>ERROR（type=0x60）。</summary>

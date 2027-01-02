@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private readonly BridgeEngine _engine;
     private readonly OverviewPage _overviewPage;
     private readonly DevicesPage _devicesPage;
+    private readonly ProcessesPage _processesPage;
     private readonly SettingsPage _settingsPage;
     private readonly LogsPage _logsPage;
     private readonly UserControl[] _pages;
@@ -27,9 +28,10 @@ public partial class MainWindow : Window
 
         _overviewPage = new OverviewPage(engine);
         _devicesPage = new DevicesPage(engine);
+        _processesPage = new ProcessesPage(engine);
         _settingsPage = new SettingsPage(engine);
         _logsPage = new LogsPage();
-        _pages = new UserControl[] { _overviewPage, _devicesPage, _settingsPage, _logsPage };
+        _pages = new UserControl[] { _overviewPage, _devicesPage, _processesPage, _settingsPage, _logsPage };
 
         SourceInitialized += OnSourceInitialized;
         Closing += OnWindowClosing;
@@ -62,8 +64,9 @@ public partial class MainWindow : Window
         }
 
         int index = ReferenceEquals(sender, NavDevices) ? 1
-            : ReferenceEquals(sender, NavSettings) ? 2
-            : ReferenceEquals(sender, NavLogs) ? 3
+            : ReferenceEquals(sender, NavProcess) ? 2
+            : ReferenceEquals(sender, NavSettings) ? 3
+            : ReferenceEquals(sender, NavLogs) ? 4
             : 0;
         ShowPage(index);
     }
@@ -81,6 +84,9 @@ public partial class MainWindow : Window
                     break;
                 case DevicesPage devices:
                     devices.OnNavigatedTo();
+                    break;
+                case ProcessesPage processes:
+                    processes.OnNavigatedTo();
                     break;
                 case SettingsPage settings:
                     settings.OnNavigatedTo();

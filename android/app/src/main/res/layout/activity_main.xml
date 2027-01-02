@@ -186,6 +186,8 @@
                 <include layout="@layout/page_logs" />
 
                 <include layout="@layout/page_links" />
+
+                <include layout="@layout/page_process" />
             </LinearLayout>
         </com.dianxing.phonebridge.ui.PagerView>
     </LinearLayout>
@@ -416,6 +418,35 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="分流"
+                android:textColor="@color/pb_muted"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <!-- 进程 -->
+        <LinearLayout
+            android:id="@+id/navProc"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="1dp"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp">
+
+            <TextView
+                android:id="@+id/navProcGlyph"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="☰"
+                android:textColor="@color/pb_muted"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/navProcLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="进程"
                 android:textColor="@color/pb_muted"
                 android:textSize="9sp" />
         </LinearLayout>

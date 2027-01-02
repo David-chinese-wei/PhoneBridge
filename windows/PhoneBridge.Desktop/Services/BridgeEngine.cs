@@ -42,6 +42,12 @@ public sealed class BridgeEngine : IDisposable
         new BoundedChannelOptions(200) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
     private long _lastMicTsUs;
 
+    /// <summary>桌面「进程」页与手机端共用同一采样器：按需采样一次（sort = cpu/mem/name/pid）。</summary>
+    public ProcessSampleResult SampleProcesses(string? sort, int limit) => _processSampler.Sample(sort, limit);
+
+    /// <summary>桌面「进程」页结束进程（与手机端同一套保护规则）。</summary>
+    public (bool Ok, string? Error, string Name) KillProcess(int pid) => _processSampler.Kill(pid);
+
     private readonly record struct MicPlaybackItem(byte[] Pcm, int SampleRate);
 
     private PhoneBridgeServer? _server;
@@ -63,6 +69,8 @@ public sealed class BridgeEngine : IDisposable
     private Timer? _volumeTimer;
     private Timer? _clipboardTimer;
     private string? _lastClipboardText;
+    /// <summary>进程查看器采样器（手机端「进程」页按需请求时才采样，不常驻轮询）。</summary>
+    private readonly ProcessSampler _processSampler = new();
     private int _clipboardPolling;
     private double _lastSyncedVolume = -1;
     private long _lastVolumeErrLogTick;
@@ -893,6 +901,49 @@ public sealed class BridgeEngine : IDisposable
                 // 手机请求电脑截屏：抓取主屏 → JPEG base64 回传 screenshot_data，由手机保存到相册
                 HandleScreenshotRequest();
                 break;
+            case "process_list":
+                {
+                    // 手机端「进程」页按需请求：真实采样后回传（同一 command 名，带 processes 数组）
+                    ProcessSampleResult res = _processSampler.Sample(control.Sort, control.Limit ?? 80);
+                    _scheduler.SendControl(new ControlMessage
+                    {
+                        Command = "process_list",
+                        Sort = res.Sort,
+                        Total = res.Total,
+                        Processes = res.Items.Select(x => new ProcessEntry
+                        {
+                            Pid = x.Pid,
+                            Name = x.Name,
+                            App = x.App,
+                            Cpu = x.Cpu,
+                            MemMb = x.MemMb,
+                            StartedAt = x.StartedAt,
+                            Window = x.Window,
+                            Protected = x.Protected,
+                        }).ToList(),
+                    });
+                    AppLog.Info($"进程列表已回传: {res.Items.Count} 条 / 共 {res.Total} 个进程（排序 {res.Sort}）");
+                    break;
+                }
+
+            case "process_kill":
+                {
+                    int pid = control.Pid ?? 0;
+                    (bool Ok, string? Error, string Name) r = _processSampler.Kill(pid);
+                    _scheduler.SendControl(new ControlMessage
+                    {
+                        Command = "process_kill",
+                        Pid = pid,
+                        Ok = r.Ok,
+                        Target = r.Name,
+                        Error = r.Error,
+                    });
+                    AppLog.Info(r.Ok
+                        ? $"手机反控: 结束进程 {r.Name} (PID {pid}) 成功"
+                        : $"手机反控: 结束进程 PID {pid} 失败 — {r.Error}");
+                    break;
+                }
+
             case "clipboard":
                 if (!string.IsNullOrEmpty(control.Text))
                 {
