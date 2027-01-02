@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -58,7 +59,7 @@ public sealed class MiJiaService
     /// <summary>小米登录二维码约 2 分钟有效，提前 20 秒判过期以便自动换新。</summary>
     private const int QrLifetimeSeconds = 100;
     private static readonly string DefaultUa = "Android;6.2.7;Android12;zh_CN;Xiaomi";
-    private static readonly string DefaultMiHomeUa = "MIHOME/6.2.7 (com.xiaomi.mihome;build:6.2.7;Android:12;)";
+    private static readonly string HmacUserAgent = "APP/com.xiaomi.mihome APPV/6.0.103 iosPassportSDK/3.9.0 iOS/14.4 miHSTS";
 
     private static readonly HttpClient Http = CreateClient();
 
@@ -77,9 +78,6 @@ public sealed class MiJiaService
     }
 
     internal static string UserAgent => Environment.GetEnvironmentVariable("UA") is { Length: > 0 } ua ? ua : DefaultUa;
-
-    internal static string MiHomeUserAgent =>
-        Environment.GetEnvironmentVariable("MIHOME_UA") is { Length: > 0 } ua ? ua : DefaultMiHomeUa;
 
     private static HttpClient CreateClient()
     {
@@ -489,7 +487,7 @@ public sealed class MiJiaService
     // 设备列表
     // ------------------------------------------------------------------
 
-    /// <summary>获取全部家庭的设备（家庭接口为空时回退明文 /home/device_list）。</summary>
+    /// <summary>获取全部设备：主路径 /home/device_list（新版 HMAC 协议一次拉全），为空时回退家庭接口逐个拉取。</summary>
     public async Task<(List<MiJiaDeviceEntry> Devices, string? Error)> ListDevicesAsync()
     {
         MiJiaAuth auth = RequireAuth(out string? authError);
@@ -501,67 +499,71 @@ public sealed class MiJiaService
         var devices = new List<MiJiaDeviceEntry>();
         try
         {
-            JsonElement home = await MiHomeRequestAsync(auth, "/v2/homeroom/gethome", new JsonObject
+            // 主路径：/home/device_list 返回账号下全部可见设备
+            JsonElement fb = await MiHomeRequestAsync(auth, "/home/device_list", new JsonObject
             {
-                ["fg"] = true,
-                ["fetch_share"] = true,
-                ["fetch_share_dev"] = true,
-                ["limit"] = 300,
-                ["app_ver"] = 7,
+                ["getVirtualModel"] = true,
+                ["getHuamiDevices"] = 1,
+                ["get_split_device"] = false,
+                ["support_smart_home"] = true,
             }).ConfigureAwait(false);
 
-            if (TryGetResult(home, out JsonElement homeResult) && homeResult.ValueKind == JsonValueKind.Object
-                && homeResult.TryGetProperty("homelist", out JsonElement homelist) && homelist.ValueKind == JsonValueKind.Array)
+            if (TryGetResult(fb, out JsonElement fbResult) && fbResult.ValueKind == JsonValueKind.Object
+                && fbResult.TryGetProperty("list", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
             {
-                foreach (JsonElement h in homelist.EnumerateArray())
+                foreach (JsonElement d in list.EnumerateArray())
                 {
-                    string hid = GetStringOrNumber(h, "id");
-                    string owner = GetStringOrNumber(h, "owner");
-                    if (string.IsNullOrEmpty(owner))
-                    {
-                        owner = auth.UserId;
-                    }
-
-                    JsonElement list = await MiHomeRequestAsync(auth, "/v2/home/home_device_list", new JsonObject
-                    {
-                        ["home_owner"] = owner,
-                        ["home_id"] = hid,
-                        ["limit"] = 200,
-                        ["get_split_device"] = true,
-                        ["support_smart_home"] = true,
-                    }).ConfigureAwait(false);
-
-                    if (!TryGetResult(list, out JsonElement listResult) || listResult.ValueKind != JsonValueKind.Object)
-                    {
-                        continue;
-                    }
-
-                    if (!listResult.TryGetProperty("device_info", out JsonElement infos) || infos.ValueKind != JsonValueKind.Array)
-                    {
-                        continue;
-                    }
-
-                    foreach (JsonElement d in infos.EnumerateArray())
-                    {
-                        devices.Add(ToDevice(d, true));
-                    }
+                    devices.Add(ToDevice(d, false));
                 }
             }
 
             if (devices.Count == 0)
             {
-                JsonElement fb = await MiHomeRequestAsync(auth, "/home/device_list", new JsonObject
+                // 回退：家庭接口逐个拉取（部分共享设备只出现在家庭结构里）
+                JsonElement home = await MiHomeRequestAsync(auth, "/v2/homeroom/gethome", new JsonObject
                 {
-                    ["getVirtualModel"] = false,
-                    ["getHuamiDevices"] = 0,
+                    ["fg"] = true,
+                    ["fetch_share"] = true,
+                    ["fetch_share_dev"] = true,
+                    ["limit"] = 300,
+                    ["app_ver"] = 7,
                 }).ConfigureAwait(false);
 
-                if (TryGetResult(fb, out JsonElement fbResult) && fbResult.ValueKind == JsonValueKind.Object
-                    && fbResult.TryGetProperty("list", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
+                if (TryGetResult(home, out JsonElement homeResult) && homeResult.ValueKind == JsonValueKind.Object
+                    && homeResult.TryGetProperty("homelist", out JsonElement homelist) && homelist.ValueKind == JsonValueKind.Array)
                 {
-                    foreach (JsonElement d in list.EnumerateArray())
+                    foreach (JsonElement h in homelist.EnumerateArray())
                     {
-                        devices.Add(ToDevice(d, false));
+                        string hid = GetStringOrNumber(h, "id");
+                        string owner = GetStringOrNumber(h, "owner");
+                        if (string.IsNullOrEmpty(owner))
+                        {
+                            owner = auth.UserId;
+                        }
+
+                        JsonElement listR = await MiHomeRequestAsync(auth, "/v2/home/home_device_list", new JsonObject
+                        {
+                            ["home_owner"] = owner,
+                            ["home_id"] = hid,
+                            ["limit"] = 200,
+                            ["get_split_device"] = true,
+                            ["support_smart_home"] = true,
+                        }).ConfigureAwait(false);
+
+                        if (!TryGetResult(listR, out JsonElement listResult) || listResult.ValueKind != JsonValueKind.Object)
+                        {
+                            continue;
+                        }
+
+                        if (!listResult.TryGetProperty("device_info", out JsonElement infos) || infos.ValueKind != JsonValueKind.Array)
+                        {
+                            continue;
+                        }
+
+                        foreach (JsonElement d in infos.EnumerateArray())
+                        {
+                            devices.Add(ToDevice(d, true));
+                        }
                     }
                 }
             }
@@ -583,14 +585,26 @@ public sealed class MiJiaService
     private static MiJiaDeviceEntry ToDevice(JsonElement d, bool withOnline)
     {
         bool online = true;
-        if (withOnline && d.TryGetProperty("online", out JsonElement on))
+        if (withOnline)
         {
-            online = on.ValueKind switch
+            // home_device_list 用 online；/home/device_list 用 isOnline
+            bool found = d.TryGetProperty("isOnline", out JsonElement on1);
+            JsonElement on = on1;
+            if (!found)
             {
-                JsonValueKind.False => false,
-                JsonValueKind.True => true,
-                _ => true,
-            };
+                found = d.TryGetProperty("online", out JsonElement on2);
+                on = on2;
+            }
+
+            if (found)
+            {
+                online = on.ValueKind switch
+                {
+                    JsonValueKind.False => false,
+                    JsonValueKind.True => true,
+                    _ => true,
+                };
+            }
         }
 
         return new MiJiaDeviceEntry
@@ -628,14 +642,17 @@ public sealed class MiJiaService
             {
                 new JsonObject { ["did"] = did, ["siid"] = siid, ["piid"] = piid },
             };
-            JsonElement resp = await MiotRequestAsync(auth, "/miotspec/prop/get", paramsArray).ConfigureAwait(false);
-
-            if (GetInt(resp, "code", -1) != 0)
+            JsonElement resp = await MiHomeRequestAsync(auth, "/miotspec/prop/get", new JsonObject
             {
-                return new MiJiaPropResult { Ok = false, Error = ApiErrorText(resp) };
+                ["params"] = paramsArray,
+            }).ConfigureAwait(false);
+
+            if (!TryGetResult(resp, out JsonElement result))
+            {
+                return new MiJiaPropResult { Ok = false, Error = "设备未返回属性结果" };
             }
 
-            if (resp.TryGetProperty("result", out JsonElement result) && result.ValueKind == JsonValueKind.Array
+            if (result.ValueKind == JsonValueKind.Array
                 && result.GetArrayLength() > 0)
             {
                 JsonElement first = result[0];
@@ -700,14 +717,17 @@ public sealed class MiJiaService
             {
                 new JsonObject { ["did"] = did, ["siid"] = siid, ["piid"] = piid, ["value"] = node },
             };
-            JsonElement resp = await MiotRequestAsync(auth, "/miotspec/prop/set", paramsArray).ConfigureAwait(false);
-
-            if (GetInt(resp, "code", -1) != 0)
+            JsonElement resp = await MiHomeRequestAsync(auth, "/miotspec/prop/set", new JsonObject
             {
-                return new MiJiaPropResult { Ok = false, Error = ApiErrorText(resp) };
+                ["params"] = paramsArray,
+            }).ConfigureAwait(false);
+
+            if (!TryGetResult(resp, out JsonElement result))
+            {
+                return new MiJiaPropResult { Ok = false, Error = "设备未返回设置结果" };
             }
 
-            if (resp.TryGetProperty("result", out JsonElement result) && result.ValueKind == JsonValueKind.Array
+            if (result.ValueKind == JsonValueKind.Array
                 && result.GetArrayLength() > 0)
             {
                 int itemCode = GetInt(result[0], "code", 0);
@@ -767,25 +787,39 @@ public sealed class MiJiaService
 
     private static string BuildNonce()
     {
-        var buf = new byte[12];
-        RandomNumberGenerator.Fill(buf.AsSpan(0, 8));
-        uint minutes = (uint)(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 60000);
-        buf[8] = (byte)(minutes >> 24);
-        buf[9] = (byte)(minutes >> 16);
-        buf[10] = (byte)(minutes >> 8);
-        buf[11] = (byte)minutes;
+        // 与已验证实现（micloud gen_nonce）一致：8 字节随机 + 分钟级时间戳（大端可变长）
+        var b = new byte[8];
+        RandomNumberGenerator.Fill(b);
+        b[0] &= 0x7f; // 保持非负语义
+        long minutes = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 60000;
+        int len = 1;
+        for (long m = minutes; (m >>= 8) > 0; len++)
+        {
+        }
+
+        var buf = new byte[8 + len];
+        Buffer.BlockCopy(b, 0, buf, 0, 8);
+        for (int i = 0; i < len; i++)
+        {
+            buf[8 + i] = (byte)(minutes >> (8 * (len - 1 - i)));
+        }
+
         return Convert.ToBase64String(buf);
     }
 
-    private static string SignedNonce(string ssecurity, string nonce)
+    private static byte[] ConcatB64(string ssecurity, string nonce) =>
+        ConcatBytes(Convert.FromBase64String(ssecurity), Convert.FromBase64String(nonce));
+
+    private static byte[] ConcatBytes(byte[] a, byte[] b)
     {
-        byte[] secret = Convert.FromBase64String(ssecurity);
-        byte[] nonceBytes = Convert.FromBase64String(nonce);
-        var concat = new byte[secret.Length + nonceBytes.Length];
-        Buffer.BlockCopy(secret, 0, concat, 0, secret.Length);
-        Buffer.BlockCopy(nonceBytes, 0, concat, secret.Length, nonceBytes.Length);
-        return Convert.ToBase64String(SHA256.HashData(concat));
+        var r = new byte[a.Length + b.Length];
+        Buffer.BlockCopy(a, 0, r, 0, a.Length);
+        Buffer.BlockCopy(b, 0, r, a.Length, b.Length);
+        return r;
     }
+
+    private static string SignedNonce(string ssecurity, string nonce) =>
+        Convert.ToBase64String(SHA256.HashData(ConcatB64(ssecurity, nonce)));
 
     /// <summary>RC4-drop1024（先空转 1024 字节再输出），与米家云端一致。</summary>
     internal static byte[] Rc4Drop1024(byte[] key, byte[] data)
@@ -824,90 +858,21 @@ public sealed class MiJiaService
         return output;
     }
 
-    /// <summary>家庭接口：RC4 逐字段加密 + SHA1 签名，返回解密后的 JSON。</summary>
+    /// <summary>
+    /// 家庭接口请求：新版 HMAC-SHA256 协议（明文 data + signature）。
+    /// 经实测，api.io.mi.com 对扫码登录会话只接受该协议；旧版 RC4 协议（rc4_hash__ + 密文 data）一律返回 invalid signature。
+    /// signString = "{uri}&{signed_nonce}&{nonce}&data={明文}"，signature = HMAC-SHA256(key=b64decode(signed_nonce))。
+    /// </summary>
     private async Task<JsonElement> MiHomeRequestAsync(MiJiaAuth auth, string uri, JsonObject payload)
     {
         string data = payload.ToJsonString();
-        string pathOnly = uri.StartsWith('/') ? uri[1..] : uri;
+        string pathOnly = uri.StartsWith('/') ? uri : "/" + uri; // 签名路径必须带前导斜杠
         string nonce = BuildNonce();
-        string signed = SignedNonce(auth.Ssecurity, nonce);
+        string signed = Convert.ToBase64String(SHA256.HashData(ConcatB64(auth.Ssecurity, nonce)));
         byte[] key = Convert.FromBase64String(signed);
 
-        string dataEnc = Convert.ToBase64String(Rc4Drop1024(key, Encoding.UTF8.GetBytes(data)));
-        string hashSrc = $"POST&{pathOnly}&data={data}&{signed}";
-        string rc4Hash = Convert.ToBase64String(SHA1.HashData(Encoding.UTF8.GetBytes(hashSrc)));
-
-        var fields = new List<KeyValuePair<string, string>>
-        {
-            new("data", dataEnc),
-            new("rc4_hash__", rc4Hash),
-        };
-        var encFields = new List<string>();
-        foreach (KeyValuePair<string, string> f in fields)
-        {
-            string enc = Convert.ToBase64String(Rc4Drop1024(key, Encoding.UTF8.GetBytes(f.Value)));
-            encFields.Add($"{f.Key}={enc}");
-        }
-
-        string sigSrc = $"POST&{pathOnly}&{string.Join("&", encFields)}&{signed}";
-        string signature = Convert.ToBase64String(SHA1.HashData(Encoding.UTF8.GetBytes(sigSrc)));
-
-        var form = new List<KeyValuePair<string, string>>(fields)
-        {
-            new("signature", signature),
-            new("ssecurity", auth.Ssecurity),
-            new("_nonce", nonce),
-        };
-
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.io.mi.com/app" + uri);
-        req.Headers.TryAddWithoutValidation("User-Agent", MiHomeUserAgent);
-        req.Headers.TryAddWithoutValidation("MIHOT-ENCRYPT-ALGORITHM", "ENCRYPT-RC4");
-        req.Headers.TryAddWithoutValidation("MIHOME-ENCRYPT-ALGORITHM", "ENCRYPT-RC4");
-        req.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
-        req.Headers.TryAddWithoutValidation("Cookie", BuildTokenCookie(auth));
-        req.Content = new StringContent(BuildForm(form), Encoding.UTF8, "application/x-www-form-urlencoded");
-
-        string raw;
-        try
-        {
-            using HttpResponseMessage resp = await Http.SendAsync(req).ConfigureAwait(false);
-            raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            throw new MiJiaApiException("无法连接米家云端：" + ex.Message);
-        }
-
-        // 回包用同一 key RC4 解密；解密/解析失败时回退当明文 JSON
-        try
-        {
-            byte[] decrypted = Rc4Drop1024(key, Convert.FromBase64String(raw.Trim()));
-            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(decrypted));
-            return doc.RootElement.Clone();
-        }
-        catch (Exception)
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(raw);
-                return doc.RootElement.Clone();
-            }
-            catch (Exception)
-            {
-                throw new MiJiaApiException("米家云端回包无法解析（网络被拦截或需要重新登录）");
-            }
-        }
-    }
-
-    /// <summary>控制接口：明文 HMAC-SHA256 签名。</summary>
-    private async Task<JsonElement> MiotRequestAsync(MiJiaAuth auth, string uri, JsonArray paramsArray)
-    {
-        string nonce = BuildNonce();
-        string signed = SignedNonce(auth.Ssecurity, nonce);
-        string data = new JsonObject { ["params"] = paramsArray }.ToJsonString();
-        string msg = $"{uri}&{signed}&{nonce}&data={data}";
-
-        using var hmac = new HMACSHA256(Convert.FromBase64String(signed));
+        string msg = $"{pathOnly}&{signed}&{nonce}&data={data}";
+        using var hmac = new HMACSHA256(key);
         string signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(msg)));
 
         var form = new List<KeyValuePair<string, string>>
@@ -918,8 +883,10 @@ public sealed class MiJiaService
         };
 
         using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.io.mi.com/app" + uri);
-        req.Headers.TryAddWithoutValidation("User-Agent", MiHomeUserAgent);
-        req.Headers.TryAddWithoutValidation("Cookie", BuildTokenCookie(auth));
+        req.Headers.TryAddWithoutValidation("User-Agent", HmacUserAgent);
+        req.Headers.TryAddWithoutValidation("x-xiaomi-protocal-flag-cli", "PROTOCAL-HTTP2");
+        req.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
+        req.Headers.TryAddWithoutValidation("Cookie", BuildHmacCookie(auth));
         req.Content = new StringContent(BuildForm(form), Encoding.UTF8, "application/x-www-form-urlencoded");
 
         string raw;
@@ -933,6 +900,7 @@ public sealed class MiJiaService
             throw new MiJiaApiException("无法连接米家云端：" + ex.Message);
         }
 
+        // 新协议回明文 JSON；旧协议回包用同一 key RC4 解密，解密失败时回退明文
         try
         {
             using var doc = JsonDocument.Parse(raw);
@@ -940,12 +908,22 @@ public sealed class MiJiaService
         }
         catch (Exception)
         {
-            throw new MiJiaApiException("米家云端回包无法解析（网络被拦截或需要重新登录）");
+            try
+            {
+                byte[] decrypted = Rc4Drop1024(key, Convert.FromBase64String(raw.Trim()));
+                using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(decrypted));
+                return doc.RootElement.Clone();
+            }
+            catch (Exception)
+            {
+                throw new MiJiaApiException("米家云端回包无法解析（网络被拦截或需要重新登录）");
+            }
         }
     }
 
-    private static string BuildTokenCookie(MiJiaAuth auth) =>
-        $"PassportDeviceId={auth.DeviceId};userId={auth.UserId};serviceToken={auth.ServiceToken}";
+    /// <summary>新版 HMAC 协议的 cookie（与扫码登录反代实现一致）。</summary>
+    private static string BuildHmacCookie(MiJiaAuth auth) =>
+        $"serviceToken={auth.ServiceToken}; userId={auth.UserId}; PassportDeviceId={auth.DeviceId}";
 
     private static string BuildForm(List<KeyValuePair<string, string>> fields)
     {
@@ -1157,7 +1135,48 @@ public sealed class MiJiaService
             throw new MiJiaApiException(ApiErrorText(reply));
         }
 
-        return reply.TryGetProperty("result", out result);
+        if (!reply.TryGetProperty("result", out JsonElement r))
+        {
+            return false;
+        }
+
+        // 部分接口（尤其 RC4 加密链路）的 result 是二次 JSON 编码的字符串，需要再解一层
+        if (r.ValueKind == JsonValueKind.String)
+        {
+            string s = r.GetString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(s) || (s[0] != '{' && s[0] != '['))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(s);
+                result = doc.RootElement.Clone();
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        result = r;
+        return true;
+    }
+
+    /// <summary>截取 JSON 原文前 400 字符，用于诊断日志。</summary>
+    private static string ClipJson(JsonElement el)
+    {
+        try
+        {
+            string s = el.GetRawText();
+            return s.Length <= 400 ? s : s[..400] + "…";
+        }
+        catch
+        {
+            return "<无法序列化>";
+        }
     }
 
     private static string ApiErrorText(JsonElement reply)
