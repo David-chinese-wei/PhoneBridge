@@ -5,7 +5,7 @@
 .DESCRIPTION
     - 自动定位 .NET 8 SDK（优先 E:\phonebridge-tools\dotnet\dotnet.exe）
     - 发布自包含 win-x64 到 dist\PhoneBridge-win-x64
-    - 生成 dist\PhoneBridge-1.2.32-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
+    - 生成 dist\PhoneBridge-1.2.33-win-x64-portable.zip（含触控板驱动与一键安装/卸载脚本）
 
 .PARAMETER Proxy
     可选 HTTP 代理（如 http://127.0.0.1:7890），用于 NuGet 还原。
@@ -162,7 +162,19 @@ if (Test-Path $vbCableZip) {
     Write-Host "警告：未找到 $vbCableZip，安装包将不包含 VB-CABLE 驱动" -ForegroundColor Yellow
 }
 
-$zip = Join-Path $distRoot "PhoneBridge-1.2.32-win-x64-portable.zip"
+# H.264 解码原生依赖（pbh264.dll + FFmpeg 运行库）：缺失时 Windows 端会自动退回 MJPEG，2K 高码率下代价很大
+$ffmpegDir = Join-Path $root "third-party\ffmpeg-win-x64"
+if (Test-Path $ffmpegDir) {
+    $dlls = @(Get-ChildItem $ffmpegDir -Filter "*.dll" -ErrorAction SilentlyContinue)
+    foreach ($dll in $dlls) { Copy-Item $dll.FullName $publishDir -Force }
+    if ($dlls.Count -eq 0) {
+        Write-Host "警告：$ffmpegDir 下没有 H.264 解码 DLL，Windows 端将退回 MJPEG（可运行 scripts/fetch-third-party.ps1 下载）" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "警告：未找到 $ffmpegDir，Windows 端将退回 MJPEG（可运行 scripts/fetch-third-party.ps1 下载）" -ForegroundColor Yellow
+}
+
+$zip = Join-Path $distRoot "PhoneBridge-1.2.33-win-x64-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zip -CompressionLevel Optimal
 

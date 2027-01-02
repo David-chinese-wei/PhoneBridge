@@ -77,15 +77,19 @@ public class Prefs {
     }
 
     public int getVideoWidth() {
-        return sp.getInt(K_VIDEO_W, 1280);
+        int v = sp.getInt(K_VIDEO_W, 1280);
+        return (v < 160 || v > 2560) ? 1280 : v;
     }
 
     public int getVideoHeight() {
-        return sp.getInt(K_VIDEO_H, 720);
+        int v = sp.getInt(K_VIDEO_H, 720);
+        return (v < 120 || v > 1440) ? 720 : v;
     }
 
     public int getVideoFps() {
-        return sp.getInt(K_VIDEO_FPS, 30);
+        // 兜底：历史版本可能把相机回退后的异常值（如 1fps）写进偏好，读取时纠正为 30fps
+        int v = sp.getInt(K_VIDEO_FPS, 30);
+        return (v < 5 || v > 60) ? 30 : v;
     }
 
     public void setVideoConfig(int w, int h, int fps) {

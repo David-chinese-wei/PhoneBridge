@@ -8,6 +8,7 @@ import android.graphics.YuvImage;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
@@ -96,6 +97,13 @@ public class Camera2Streamer {
     private volatile boolean h264SurfaceActive;
     /** Surface 会话/编码失败后降级到 ImageReader 会话（字节 H.264 → MJPEG），避免反复重试。 */
     private volatile boolean surfaceAttemptFailed;
+    /** 普通会话 HAL 帧率上限不足请求值时（如 K60 至尊版 2K 仅 30fps），尝试 CameraConstrainedHighSpeedCaptureSession 高帧率会话。 */
+    private boolean highSpeedMode;
+    private Range<Integer> highSpeedRange;
+    private boolean highSpeedFailed;
+    private StreamConfigurationMap streamMap;
+    /** 普通会话可达到的最高帧率（AE 目标帧率区间最大上限），用于判断是否需要高速会话。 */
+    private int normalMaxFps = 30;
 
     /** 启动采集（异步，结果通过回调返回）。 */
     public void start(Context ctx, String cameraId, Messages.VideoConfig request, SurfaceHolder holder, CameraCallback callback) {
@@ -290,7 +298,25 @@ public class Camera2Streamer {
                         if (fpsRanges[i].getUpper() > maxUpper) maxUpper = fpsRanges[i].getUpper();
                     }
                 }
-                log("相机帧率区间: 最大上限=" + (maxUpper / 1000) + "fps 列表=" + sb);
+                normalMaxFps = maxUpper > 0 ? maxUpper : Math.max(1, req.fps);
+                streamMap = map;
+                log("相机帧率区间: 最大上限=" + normalMaxFps + "fps 列表=" + sb);
+                // 高速会话能力：部分机型普通会话封顶 30fps，只能通过 constrained high speed 跑到 60fps
+                Size[] hsSizes = map.getHighSpeedVideoSizes();
+                if (hsSizes != null && hsSizes.length > 0) {
+                    StringBuilder hs = new StringBuilder();
+                    for (int i = 0; i < hsSizes.length; i++) {
+                        if (i > 0) hs.append(',');
+                        hs.append(hsSizes[i].getWidth()).append('x').append(hsSizes[i].getHeight());
+                        Range<Integer>[] rs = map.getHighSpeedVideoFpsRangesFor(hsSizes[i]);
+                        if (rs != null && rs.length > 0) {
+                            hs.append('(').append(rs[0].getLower()).append('-').append(rs[rs.length - 1].getUpper()).append("fps)");
+                        }
+                    }
+                    log("相机高速会话尺寸: " + hs);
+                } else {
+                    log("相机高速会话: 不支持");
+                }
             } catch (Throwable ignore) {
                 // 能力读取失败不影响采集
             }
@@ -374,18 +400,38 @@ public class Camera2Streamer {
         }
         try {
             boolean wantSurfaceH264 = !surfaceAttemptFailed && !"mjpeg".equalsIgnoreCase(req.format);
+            // 普通会话帧率上限不足请求值时，先看能否用高速会话（如 1080p60 / 720p120）达到目标帧率
+            Range<Integer> hsRange = (wantSurfaceH264 && !highSpeedFailed && req.fps > normalMaxFps)
+                    ? pickHighSpeedRange(width, height, req.fps)
+                    : null;
             // 先确定本机真实可用的帧率区间（如 2K/60fps 不支持时回退到 30fps），再据此启动编码器，
             // 确保编码器帧率、节流间隔与 STREAM_STATE 回传的都是相机实际输出帧率，不虚报 60fps。
-            selectedFpsRange = pickFpsRange(characteristics, req.fps);
+            selectedFpsRange = hsRange != null ? hsRange : pickFpsRange(characteristics, req.fps);
+            // camera2 的 AE 目标帧率区间单位是 fps（Camera1 才是 milli-fps），这里不能除以 1000
             actualFps = selectedFpsRange != null
-                    ? Math.max(1, selectedFpsRange.getUpper() / 1000)
+                    ? Math.max(1, selectedFpsRange.getUpper())
                     : Math.max(1, req.fps);
+            if (hsRange != null) {
+                // 高速会话按请求帧率驱动，区间上限（如 240fps）不代表实际输出
+                actualFps = Math.min(Math.max(1, req.fps), hsRange.getUpper());
+                log("使用高速会话采集: " + width + "x" + height + "@" + actualFps + "fps（区间 "
+                        + hsRange.getLower() + "-" + hsRange.getUpper() + "）");
+            }
             frameIntervalNs = 1000000000L / actualFps;
-            if (actualFps != req.fps) {
+            if (hsRange == null && actualFps != req.fps) {
                 log("请求 " + req.fps + "fps 本机相机不支持，已自动回退到 " + actualFps + "fps"
                         + (selectedFpsRange != null ? "（区间 " + selectedFpsRange.getLower() + "-" + selectedFpsRange.getUpper() + "）" : ""));
             }
             final boolean useSurfaceSession;
+            // 高速会话要求所有输出 Surface 尺寸都在 HAL 声明的高速尺寸列表内，
+            // 手机本地预览的 SurfaceView 默认按控件尺寸出图（如 965x543）会被拒绝，这里固定成采集尺寸再由控件缩放显示。
+            try {
+                if (previewHolder != null) {
+                    previewHolder.setFixedSize(hsRange != null ? width : 0, hsRange != null ? height : 0);
+                }
+            } catch (Throwable ignore) {
+                // 个别机型不支持 setFixedSize，失败时高速会话会自动回退普通会话
+            }
             List<Surface> targets = new ArrayList<Surface>();
             if (withPreview && previewSurface != null) {
                 targets.add(previewSurface);
@@ -437,7 +483,40 @@ public class Camera2Streamer {
                 useSurfaceSession = false;
                 targets.add(reader.getSurface());
             }
-            log("创建相机会话 mode=" + (useSurfaceSession ? "H264-Surface零拷贝" : "ImageReader") + " withPreview=" + withPreview);
+            final boolean useHighSpeed = useSurfaceSession && hsRange != null;
+            log("创建相机会话 mode=" + (useSurfaceSession ? "H264-Surface零拷贝" : "ImageReader")
+                    + (useHighSpeed ? "(高速会话)" : "") + " withPreview=" + withPreview);
+            if (useHighSpeed) {
+                highSpeedMode = true;
+                highSpeedRange = hsRange;
+                d.createConstrainedHighSpeedCaptureSession(targets, new CameraCaptureSession.StateCallback() {
+                    @Override
+                    public void onConfigured(CameraCaptureSession s) {
+                        if (stopped) {
+                            try { s.close(); } catch (Throwable ignore) { }
+                            return;
+                        }
+                        session = s;
+                        previewIncluded = withPreview;
+                        startPreview(s);
+                    }
+
+                    @Override
+                    public void onConfigureFailed(CameraCaptureSession s) {
+                        log("高速会话配置失败，回退普通会话（帧率自动降到本机上限）");
+                        highSpeedFailed = true;
+                        highSpeedMode = false;
+                        try { s.close(); } catch (Throwable ignore) { }
+                        H264Encoder h = h264;
+                        h264 = null;
+                        if (h != null) try { h.stop(); } catch (Throwable ignore) { }
+                        h264SurfaceActive = false;
+                        createSession(withPreview);
+                    }
+                }, handler);
+                return;
+            }
+            highSpeedMode = false;
             d.createCaptureSession(targets, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
@@ -495,6 +574,43 @@ public class Camera2Streamer {
         createSession(previewIncluded);
     }
 
+    /** 选择能覆盖目标帧率的高速会话帧率区间；尺寸必须精确匹配 HAL 声明的高速尺寸。 */
+    private Range<Integer> pickHighSpeedRange(int w, int h, int wantFps) {
+        try {
+            StreamConfigurationMap map = streamMap;
+            if (map == null) {
+                return null;
+            }
+            Size[] sizes = map.getHighSpeedVideoSizes();
+            if (sizes == null || sizes.length == 0) {
+                return null;
+            }
+            boolean matched = false;
+            for (int i = 0; i < sizes.length; i++) {
+                if (sizes[i].getWidth() == w && sizes[i].getHeight() == h) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                return null;
+            }
+            Range<Integer>[] ranges = map.getHighSpeedVideoFpsRangesFor(new Size(w, h));
+            if (ranges == null) {
+                return null;
+            }
+            Range<Integer> best = null;
+            for (int i = 0; i < ranges.length; i++) {
+                Range<Integer> r = ranges[i];
+                if (r == null || r.getUpper() < wantFps) continue;
+                if (best == null || r.getUpper() < best.getUpper()) best = r;
+            }
+            return best;
+        } catch (Throwable ignore) {
+            return null;
+        }
+    }
+
     private void startPreview(CameraCaptureSession s) {
         try {
             CameraDevice d = device;
@@ -503,6 +619,41 @@ public class Camera2Streamer {
                 return;
             }
             final boolean surfaceH264 = h264SurfaceActive && h264 != null && h264.isRunning() && h264.getInputSurface() != null;
+            if (highSpeedMode && surfaceH264 && s instanceof CameraConstrainedHighSpeedCaptureSession) {
+                // 高速会话：只能用 createHighSpeedRequestList 的请求列表做重复爆发，普通 setRepeatingRequest 会被拒绝
+                CaptureRequest.Builder hb;
+                try {
+                    hb = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                } catch (Throwable t) {
+                    hb = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                }
+                hb.addTarget(h264.getInputSurface());
+                if (previewIncluded && previewSurface != null) {
+                    hb.addTarget(previewSurface);
+                }
+                hb.set(CaptureRequest.CONTROL_MODE, CameraCharacteristics.CONTROL_MODE_AUTO);
+                hb.set(CaptureRequest.CONTROL_AE_MODE, CameraCharacteristics.CONTROL_AE_MODE_ON);
+                hb.set(CaptureRequest.FLASH_MODE, CameraCharacteristics.FLASH_MODE_OFF);
+                if (highSpeedRange != null) {
+                    hb.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeedRange);
+                }
+                reqBuilder = hb;
+                List<CaptureRequest> burst = ((CameraConstrainedHighSpeedCaptureSession) s)
+                        .createHighSpeedRequestList(hb.build());
+                s.setRepeatingBurst(burst, null, handler);
+                nextFrameNs = 0;
+                Messages.VideoConfig hsActual = new Messages.VideoConfig(width, height,
+                        actualFps > 0 ? actualFps : req.fps, rotation, mirror);
+                hsActual.format = "h264";
+                lastActual = hsActual.copy();
+                started = true;
+                log("已开启 cameraId=" + cameraId + " " + hsActual + " preview=" + previewIncluded + " 高速会话=true");
+                CameraCallback hc = cb;
+                if (!stopped && hc != null) {
+                    hc.onStarted(hsActual, ENGINE);
+                }
+                return;
+            }
             CaptureRequest.Builder b;
             if (surfaceH264) {
                 try {

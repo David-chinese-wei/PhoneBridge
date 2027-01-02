@@ -2605,7 +2605,8 @@ public sealed class BridgeEngine : IDisposable
                 AppLog.Warn("H.264 解码组件不可用，自动请求手机回退 MJPEG");
                 foreach (Session s in GetActiveSessions())
                 {
-                    VideoConfig cfg = (s.GetChannelState(StreamChannel.Video).Video ?? Settings.ToVideoConfig()).Clone();
+                    // 用“用户请求的配置”而不是手机回报的实际配置回退，避免把相机的异常实际值（如回退后的 1fps）回声成新请求
+                    VideoConfig cfg = Settings.ToVideoConfig();
                     cfg.Format = "mjpeg";
                     s.SetLocalChannelState(StreamChannel.Video, true, cfg);
                 }
