@@ -247,6 +247,24 @@ public class Prefs {
         sp.edit().putInt(K_PLAYER_STYLE, style == 1 ? 1 : 0).apply();
     }
 
+    /** 界面模块显隐（key：cpu / gpu / tools / proc / links），默认全部显示。 */
+    public boolean isModuleVisible(String key) {
+        return sp.getBoolean("ui_mod_" + key, true);
+    }
+
+    public void setModuleVisible(String key, boolean on) {
+        sp.edit().putBoolean("ui_mod_" + key, on).apply();
+    }
+
+    /** 总览左列顺序：true = CPU 卡在上，false = GPU 卡在上。 */
+    public boolean isCpuCardFirst() {
+        return sp.getBoolean("ui_home_cpu_first", true);
+    }
+
+    public void setCpuCardFirst(boolean on) {
+        sp.edit().putBoolean("ui_home_cpu_first", on).apply();
+    }
+
     /** 通用字符串读写（自定义快捷槽位等扩展数据用）。 */
     public String getString(String key, String def) {
         return sp.getString(key, def);

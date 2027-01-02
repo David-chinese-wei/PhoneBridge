@@ -3,6 +3,7 @@ package com.dianxing.phonebridge.ui;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -11,7 +12,9 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -31,10 +34,13 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -79,7 +85,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 101;
     private static final int REQ_QR = 102;
     private static final int MAX_LOG_LINES = 200;
-    private static final int PAGE_COUNT = 8;
+    private static final int PAGE_COUNT = 9;
     private static final String[] MODE_TEXTS = { "Wi-Fi", "USB", "监听", "蓝牙" };
 
     private Prefs prefs;
@@ -109,6 +115,26 @@ public class MainActivity extends Activity {
     private int procTick = 0;
     private long procLastRequestMs = 0;
     private int procRenderedSignature = 0;
+
+    // 投屏页（电脑画面 → 手机，参数为真实下发档位）
+    private ImageView scrImage;
+    private TextView scrStatus, scrHint, scrBtnStart, scrBtnStop, scrBtnFullscreen;
+    private TextView scrQualitySmooth, scrQualityStd, scrQualityHigh;
+    private TextView scrFps10, scrFps15, scrFps20;
+    private TextView scrRes960, scrRes1280, scrRes1920;
+    private int scrQuality = 65;
+    private int scrFps = 15;
+    private int scrMaxWidth = 1280;
+    private Bitmap scrBitmap;
+    private long scrStatFramesLast = -1;
+    private long scrStatBytesLast = -1;
+    private long scrStatTickMs = 0;
+    private double scrStatFps = 0;
+    private double scrStatKb = 0;
+    private Dialog scrFullDialog;
+    private ImageView scrFullImage;
+    private Bitmap scrFullRotated;
+    private boolean scrFullRotate = false;
 
     // 总览
     private TextView tvPcLiveBadge, tvPcCpu, tvPcCpuHint, tvPcMem, tvPcGpu, tvPcGpuHint, tvPcUptime, tvPcMode;
@@ -174,6 +200,16 @@ public class MainActivity extends Activity {
     private EditText etSettingsPin;
     private Switch swAutoReconnect;
     private TextView tvAboutInfo;
+
+    // 设置 · 界面模块（显隐 + 总览左列顺序）
+    private Switch swModCpu, swModGpu, swModTools, swModProc, swModLinks;
+    private TextView optCpuFirst, optGpuFirst;
+
+    // 设置 · 剪贴板历史（拉取电脑最近 20 条，点选回填）
+    private TextView tvClipCount, btnClipHistory;
+    private boolean clipHistoryPending = false;
+    /** 本次拉取请求的时刻（currentTimeMillis），用于过滤其它遥测触发的回调。 */
+    private long clipHistoryRequestAtMs = 0;
 
     // 顶栏「关于」+ 在线更新
     private View btnAboutTop;
@@ -273,6 +309,10 @@ public class MainActivity extends Activity {
                     refreshProcessList(true);
                 }
             }
+            // 投屏页：停留期间刷新实测 fps / 每帧 KB / 真实状态
+            if (currentPage == 8) {
+                refreshScreenStatus();
+            }
             handler.postDelayed(this, 600);
         }
     };
@@ -328,12 +368,13 @@ public class MainActivity extends Activity {
         navViews[5] = findViewById(R.id.navLogs);
         navViews[6] = findViewById(R.id.navLinks);
         navViews[7] = findViewById(R.id.navProc);
+        navViews[8] = findViewById(R.id.navScreen);
         int[] glyphIds = { R.id.navHomeGlyph, R.id.navMonitorGlyph, R.id.navCameraGlyph,
                 R.id.navAppsGlyph, R.id.navSettingsGlyph, R.id.navLogsGlyph, R.id.navLinksGlyph,
-                R.id.navProcGlyph };
+                R.id.navProcGlyph, R.id.navScreenGlyph };
         int[] labelIds = { R.id.navHomeLabel, R.id.navMonitorLabel, R.id.navCameraLabel,
                 R.id.navAppsLabel, R.id.navSettingsLabel, R.id.navLogsLabel, R.id.navLinksLabel,
-                R.id.navProcLabel };
+                R.id.navProcLabel, R.id.navScreenLabel };
         for (int i = 0; i < PAGE_COUNT; i++) {
             navGlyphs[i] = (TextView) findViewById(glyphIds[i]);
             navLabels[i] = (TextView) findViewById(labelIds[i]);
@@ -370,6 +411,75 @@ public class MainActivity extends Activity {
                 refreshProcessList(true);
             }
         });
+
+        // 投屏页
+        scrImage = (ImageView) findViewById(R.id.scrImage);
+        scrHint = (TextView) findViewById(R.id.scrHint);
+        scrStatus = (TextView) findViewById(R.id.scrStatus);
+        scrBtnStart = (TextView) findViewById(R.id.scrBtnStart);
+        scrBtnStop = (TextView) findViewById(R.id.scrBtnStop);
+        scrBtnFullscreen = (TextView) findViewById(R.id.scrBtnFullscreen);
+        scrQualitySmooth = (TextView) findViewById(R.id.scrQualitySmooth);
+        scrQualityStd = (TextView) findViewById(R.id.scrQualityStd);
+        scrQualityHigh = (TextView) findViewById(R.id.scrQualityHigh);
+        scrFps10 = (TextView) findViewById(R.id.scrFps10);
+        scrFps15 = (TextView) findViewById(R.id.scrFps15);
+        scrFps20 = (TextView) findViewById(R.id.scrFps20);
+        scrRes960 = (TextView) findViewById(R.id.scrRes960);
+        scrRes1280 = (TextView) findViewById(R.id.scrRes1280);
+        scrRes1920 = (TextView) findViewById(R.id.scrRes1920);
+        styleScreenOptions();
+        scrBtnStart.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startScreenStream();
+            }
+        });
+        scrBtnStop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopScreenStream();
+            }
+        });
+        scrBtnFullscreen.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showScreenFullscreen();
+            }
+        });
+        View.OnClickListener qualityClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                scrQuality = v == scrQualitySmooth ? 45 : (v == scrQualityHigh ? 80 : 65);
+                styleScreenOptions();
+                restartScreenIfStreaming();
+            }
+        };
+        scrQualitySmooth.setOnClickListener(qualityClick);
+        scrQualityStd.setOnClickListener(qualityClick);
+        scrQualityHigh.setOnClickListener(qualityClick);
+        View.OnClickListener fpsClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                scrFps = v == scrFps10 ? 10 : (v == scrFps20 ? 20 : 15);
+                styleScreenOptions();
+                restartScreenIfStreaming();
+            }
+        };
+        scrFps10.setOnClickListener(fpsClick);
+        scrFps15.setOnClickListener(fpsClick);
+        scrFps20.setOnClickListener(fpsClick);
+        View.OnClickListener resClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                scrMaxWidth = v == scrRes960 ? 960 : (v == scrRes1920 ? 1920 : 1280);
+                styleScreenOptions();
+                restartScreenIfStreaming();
+            }
+        };
+        scrRes960.setOnClickListener(resClick);
+        scrRes1280.setOnClickListener(resClick);
+        scrRes1920.setOnClickListener(resClick);
 
         // 总览
         tvPcLiveBadge = (TextView) findViewById(R.id.tvPcLiveBadge);
@@ -498,6 +608,15 @@ public class MainActivity extends Activity {
         sbSpeakerVolume = (SeekBar) findViewById(R.id.sbSpeakerVolume);
         etSettingsPin = (EditText) findViewById(R.id.etSettingsPin);
         swAutoReconnect = (Switch) findViewById(R.id.swAutoReconnect);
+        swModCpu = (Switch) findViewById(R.id.swModCpu);
+        swModGpu = (Switch) findViewById(R.id.swModGpu);
+        swModTools = (Switch) findViewById(R.id.swModTools);
+        swModProc = (Switch) findViewById(R.id.swModProc);
+        swModLinks = (Switch) findViewById(R.id.swModLinks);
+        optCpuFirst = (TextView) findViewById(R.id.optCpuFirst);
+        optGpuFirst = (TextView) findViewById(R.id.optGpuFirst);
+        tvClipCount = (TextView) findViewById(R.id.tvClipCount);
+        btnClipHistory = (TextView) findViewById(R.id.btnClipHistory);
         tvAboutInfo = (TextView) findViewById(R.id.tvAboutInfo);
         tvAboutInfo.setText("PhoneBridge Android Client " + currentVersionName()
                 + "\n开发团队：点星科技 · 开发者：small-star-wei\nCore Protocol v1 · 最低 Android 6.0 (API 23)");
@@ -1204,6 +1323,48 @@ public class MainActivity extends Activity {
                 }
             }
         });
+        // 界面模块：显隐开关 + 总览左列顺序（写入偏好后立即应用）
+        android.widget.CompoundButton.OnCheckedChangeListener modListener =
+                new android.widget.CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                        if (syncGuard) {
+                            return;
+                        }
+                        Object tag = buttonView.getTag();
+                        if (tag == null) {
+                            return;
+                        }
+                        prefs.setModuleVisible(String.valueOf(tag), isChecked);
+                        applyModulePrefs();
+                    }
+                };
+        swModCpu.setTag("cpu");
+        swModGpu.setTag("gpu");
+        swModTools.setTag("tools");
+        swModProc.setTag("proc");
+        swModLinks.setTag("links");
+        swModCpu.setOnCheckedChangeListener(modListener);
+        swModGpu.setOnCheckedChangeListener(modListener);
+        swModTools.setOnCheckedChangeListener(modListener);
+        swModProc.setOnCheckedChangeListener(modListener);
+        swModLinks.setOnCheckedChangeListener(modListener);
+        View.OnClickListener orderClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.setCpuCardFirst(v.getId() == R.id.optCpuFirst);
+                applyModulePrefs();
+            }
+        };
+        optCpuFirst.setOnClickListener(orderClick);
+        optGpuFirst.setOnClickListener(orderClick);
+        btnClipHistory.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestClipboardHistory();
+            }
+        });
+        applyModulePrefs();
         findViewById(R.id.btnPermissions).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1360,8 +1521,39 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (engine != null) {
+            engine.setPcScreenPageVisible(currentPage == 8);
+        }
+        if (currentPage == 8) {
+            refreshScreenStatus();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        // 界面不可见时不接收/不解码投屏帧（投屏流本身不停，回前台立刻继续）
+        if (engine != null) {
+            engine.setPcScreenPageVisible(false);
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         handler.removeCallbacks(ticker);
+        if (engine != null) {
+            // 退出界面：停止向本界面投递投屏帧（投屏流本身由用户「停止」或断线结束）
+            engine.setPcScreenPageVisible(false);
+        }
+        if (scrFullDialog != null && scrFullDialog.isShowing()) {
+            try { scrFullDialog.dismiss(); } catch (Throwable ignore) { }
+        }
+        if (scrBitmap != null && !scrBitmap.isRecycled()) {
+            scrBitmap.recycle();
+        }
+        scrBitmap = null;
         super.onDestroy();
     }
 
@@ -1372,6 +1564,7 @@ public class MainActivity extends Activity {
             engine = b.getEngine();
             if (engine != null) {
                 engine.setListener(engineListener);
+                engine.setPcScreenPageVisible(currentPage == 8);
                 if (engine.getState() == BridgeEngine.STATE_IDLE && engine.getMode() != prefs.getMode()) {
                     engine.setMode(prefs.getMode());
                 }
@@ -1417,6 +1610,8 @@ public class MainActivity extends Activity {
                         try { pinDialog.dismiss(); } catch (Throwable ignore) { }
                     }
                     refreshUi();
+                    // 剪贴板历史回传到达时弹出点选列表
+                    showClipboardHistoryDialogIfNeeded();
                 }
             });
         }
@@ -1457,6 +1652,30 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { handlePcScreenshot(data, error); }
             });
+        }
+
+        @Override
+        public void onPcScreenFrame(final Bitmap bmp, int width, int height) {
+            // 引擎已切到主线程回调
+            if (bmp == null || bmp.isRecycled()) {
+                return;
+            }
+            if (currentPage != 8) {
+                // 不在投屏页：不更新 UI，直接回收，省掉无谓绘制（投屏本身不停）
+                bmp.recycle();
+                return;
+            }
+            Bitmap old = scrBitmap;
+            scrBitmap = bmp;
+            if (scrImage != null) {
+                scrImage.setImageBitmap(bmp);
+            }
+            if (scrFullDialog != null && scrFullDialog.isShowing()) {
+                applyFullscreenBitmap(bmp);
+            }
+            if (old != null && old != bmp && !old.isRecycled()) {
+                old.recycle();
+            }
         }
     };
 
@@ -1505,6 +1724,13 @@ public class MainActivity extends Activity {
         if (index == 7) {
             procLastRequestMs = 0;
             refreshProcessList(true);
+        }
+        if (index == 8) {
+            refreshScreenStatus();
+        }
+        if (engine != null) {
+            // 投屏页可见性：不可见时引擎跳过解码，减少开销；投屏本身不停止
+            engine.setPcScreenPageVisible(index == 8);
         }
         refreshUi();
     }
@@ -1602,7 +1828,8 @@ public class MainActivity extends Activity {
             }
             sub.setText(subtitle);
             cpu.setText(String.format(Locale.US, "%.1f%%", p.cpu));
-            cpu.setTextColor(getResources().getColor(p.cpu >= 25 ? R.color.pb_warn : R.color.pb_lime));
+            cpu.setTextColor(getResources().getColor(
+                    p.cpu >= 60 ? R.color.pb_err : (p.cpu >= 25 ? R.color.pb_warn : R.color.pb_lime)));
             mem.setText(p.memMb >= 1024
                     ? String.format(Locale.US, "%.2f GB", p.memMb / 1024.0)
                     : String.format(Locale.US, "%.0f MB", p.memMb));
@@ -1876,7 +2103,7 @@ public class MainActivity extends Activity {
                         + (cipher != null && cipher.length() > 0 ? "（" + cipher + "）" : "") + "。";
             } else if (err != null && err.length() > 0) {
                 txt = "当前蓝牙设备：" + macText + "\n连接失败：" + err
-                        + "\n请确认双端为 1.2.34、电脑蓝牙已开启，且手机与电脑已系统配对。";
+                        + "\n请确认双端为 1.2.35、电脑蓝牙已开启，且手机与电脑已系统配对。";
             } else {
                 txt = "当前蓝牙设备：" + macText
                         + "\n先在手机系统蓝牙中配对电脑，再点「选择已配对的电脑蓝牙」；"
@@ -2022,6 +2249,174 @@ public class MainActivity extends Activity {
                 meterFresh ? mstate.micLevel : 0);
         updateAudioMeter(pbSpkLevel, tvSpkDb, connected && e != null && e.isSpeakerOn() && meterFresh,
                 meterFresh ? mstate.level : 0);
+    }
+
+    /** 应用「界面模块」设置：卡片/导航显隐 + 总览左列顺序（偏好持久化，重进 App 保持）。 */
+    private void applyModulePrefs() {
+        if (prefs == null) {
+            return;
+        }
+        syncGuard = true;
+        if (swModCpu != null) {
+            swModCpu.setChecked(prefs.isModuleVisible("cpu"));
+        }
+        if (swModGpu != null) {
+            swModGpu.setChecked(prefs.isModuleVisible("gpu"));
+        }
+        if (swModTools != null) {
+            swModTools.setChecked(prefs.isModuleVisible("tools"));
+        }
+        if (swModProc != null) {
+            swModProc.setChecked(prefs.isModuleVisible("proc"));
+        }
+        if (swModLinks != null) {
+            swModLinks.setChecked(prefs.isModuleVisible("links"));
+        }
+        syncGuard = false;
+
+        setVisibleIfFound(R.id.cardCpu, prefs.isModuleVisible("cpu"));
+        setVisibleIfFound(R.id.cardGpu, prefs.isModuleVisible("gpu"));
+        setVisibleIfFound(R.id.boxTools, prefs.isModuleVisible("tools"));
+        setVisibleIfFound(R.id.navProc, prefs.isModuleVisible("proc"));
+        setVisibleIfFound(R.id.navLinks, prefs.isModuleVisible("links"));
+
+        // 总览左列顺序：CPU / GPU 谁在上，小工具卡固定在末尾
+        LinearLayout left = (LinearLayout) findViewById(R.id.homeLeftCol);
+        View cardCpu = findViewById(R.id.cardCpu);
+        View cardGpu = findViewById(R.id.cardGpu);
+        View boxTools = findViewById(R.id.boxTools);
+        if (left != null && cardCpu != null && cardGpu != null && boxTools != null) {
+            boolean cpuFirst = prefs.isCpuCardFirst();
+            View first = cpuFirst ? cardCpu : cardGpu;
+            View second = cpuFirst ? cardGpu : cardCpu;
+            left.removeAllViews();
+            setTopMarginDp(first, 0);
+            setTopMarginDp(second, 4);
+            left.addView(first);
+            left.addView(second);
+            left.addView(boxTools);
+        }
+
+        if (optCpuFirst != null) {
+            styleOption(optCpuFirst, prefs.isCpuCardFirst());
+        }
+        if (optGpuFirst != null) {
+            styleOption(optGpuFirst, !prefs.isCpuCardFirst());
+        }
+        updateClipHistoryBadge();
+    }
+
+    private void setVisibleIfFound(int id, boolean visible) {
+        View v = findViewById(id);
+        if (v != null) {
+            v.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void setTopMarginDp(View v, int value) {
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp instanceof ViewGroup.MarginLayoutParams) {
+            ((ViewGroup.MarginLayoutParams) lp).topMargin =
+                    (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+            v.setLayoutParams(lp);
+        }
+    }
+
+    /** 剪贴板历史条数（真实拉取结果，未拉取过为 0）。 */
+    private void updateClipHistoryBadge() {
+        if (tvClipCount == null) {
+            return;
+        }
+        int n = 0;
+        if (engine != null) {
+            Messages.ClipboardHistory h = engine.getClipboardHistory();
+            n = h == null ? 0 : h.items.size();
+        }
+        tvClipCount.setText(n + " 条");
+    }
+
+    /** 向电脑拉取最近 20 条剪贴板历史，回传后弹窗点选。 */
+    private void requestClipboardHistory() {
+        if (engine == null || !engine.isConnected()) {
+            toast("请先连接电脑");
+            return;
+        }
+        clipHistoryPending = true;
+        clipHistoryRequestAtMs = System.currentTimeMillis();
+        if (!engine.requestClipboardHistory()) {
+            clipHistoryPending = false;
+            toast("请求发送失败，请检查连接");
+            return;
+        }
+        toast("正在拉取电脑剪贴板历史…");
+    }
+
+    /** 拉取结果到达时弹出历史列表（点选条目 → 写入手机剪贴板并同步电脑）。 */
+    private void showClipboardHistoryDialogIfNeeded() {
+        if (!clipHistoryPending || engine == null) {
+            return;
+        }
+        Messages.ClipboardHistory h = engine.getClipboardHistory();
+        if (h == null || h.updatedAtMs < clipHistoryRequestAtMs) {
+            // 本条 onEngineChanged 来自其它遥测（pc_stats 每秒刷新），历史响应还没到
+            return;
+        }
+        if (h.items.size() == 0) {
+            clipHistoryPending = false;
+            toast("电脑剪贴板历史为空");
+            return;
+        }
+        clipHistoryPending = false;
+        final List<Messages.ClipboardHistory.Entry> items =
+                new ArrayList<Messages.ClipboardHistory.Entry>(h.items);
+        String[] labels = new String[items.size()];
+        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
+        for (int i = 0; i < items.size(); i++) {
+            Messages.ClipboardHistory.Entry e = items.get(i);
+            String when = e.ts > 0 ? fmt.format(new Date(e.ts)) : "";
+            String src = "phone".equals(e.source) ? "手机" : "电脑";
+            String one = e.text.replace('\n', ' ').replace('\r', ' ');
+            if (one.length() > 42) {
+                one = one.substring(0, 42) + "…";
+            }
+            labels[i] = (when.length() > 0 ? when + " · " : "") + src + " · " + one;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("剪贴板历史（" + items.size() + " 条）")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        Messages.ClipboardHistory.Entry e = items.get(which);
+                        writePhoneClipboard(e.text);
+                        if (engine != null) {
+                            engine.sendClipboard(e.text);
+                        }
+                        toast("已回填到手机剪贴板并同步电脑");
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 写入手机系统剪贴板（带防回环，不受「剪贴板同步」开关限制）。 */
+    private void writePhoneClipboard(String text) {
+        if (text == null || text.length() == 0) {
+            return;
+        }
+        lastSyncedClipboard = text;
+        clipboardApplyGuard = true;
+        try {
+            if (clipboardManager == null) {
+                clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            }
+            if (clipboardManager != null) {
+                clipboardManager.setPrimaryClip(ClipData.newPlainText("PhoneBridge", text));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "写入手机剪贴板失败: " + t.getMessage());
+        } finally {
+            clipboardApplyGuard = false;
+        }
     }
 
     private void refreshSettings() {
@@ -2225,7 +2620,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.2.34";
+            return "1.2.35";
         }
     }
 
@@ -2988,6 +3383,243 @@ public class MainActivity extends Activity {
                 toast("无法打开系统连接界面：" + ex2.getMessage());
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // 投屏页（电脑画面 → 手机）：真实下发参数 + 真实统计 + 全屏观看
+    // ---------------------------------------------------------------------
+
+    /** 三组档位的选中样式（画质 / 帧率 / 分辨率）。 */
+    private void styleScreenOptions() {
+        if (scrQualitySmooth == null) {
+            return;
+        }
+        styleOption(scrQualitySmooth, scrQuality == 45);
+        styleOption(scrQualityStd, scrQuality == 65);
+        styleOption(scrQualityHigh, scrQuality == 80);
+        styleOption(scrFps10, scrFps == 10);
+        styleOption(scrFps15, scrFps == 15);
+        styleOption(scrFps20, scrFps == 20);
+        styleOption(scrRes960, scrMaxWidth == 960);
+        styleOption(scrRes1280, scrMaxWidth == 1280);
+        styleOption(scrRes1920, scrMaxWidth == 1920);
+    }
+
+    private void startScreenStream() {
+        BridgeEngine e = engine;
+        if (e == null || !e.isConnected()) {
+            toast("请先连接电脑再开启投屏");
+            return;
+        }
+        scrStatFramesLast = -1;
+        scrStatBytesLast = -1;
+        scrStatTickMs = 0;
+        scrStatFps = 0;
+        scrStatKb = 0;
+        if (scrHint != null) {
+            scrHint.setText("正在请求电脑画面…");
+            scrHint.setVisibility(View.VISIBLE);
+        }
+        boolean ok = e.startPcScreen(scrQuality, scrFps, scrMaxWidth);
+        refreshScreenStatus();
+        if (!ok) {
+            toast("投屏请求发送失败，请检查连接");
+        }
+    }
+
+    private void stopScreenStream() {
+        BridgeEngine e = engine;
+        if (e != null) {
+            e.stopPcScreen();
+        }
+        scrStatFps = 0;
+        scrStatKb = 0;
+        refreshScreenStatus();
+    }
+
+    /** 档位切换：只有当前正在投屏时才按新参数重启，避免无意义请求。 */
+    private void restartScreenIfStreaming() {
+        BridgeEngine e = engine;
+        if (e == null || !e.isPcScreenRequested()) {
+            refreshScreenStatus();
+            return;
+        }
+        scrStatFramesLast = -1;
+        scrStatBytesLast = -1;
+        scrStatTickMs = 0;
+        e.startPcScreen(scrQuality, scrFps, scrMaxWidth);
+        refreshScreenStatus();
+    }
+
+    /** 底部状态行：实测 fps / 每帧 KB / 分辨率 / 连接与投屏状态，全部来自真实收发统计。 */
+    private void refreshScreenStatus() {
+        if (scrStatus == null) {
+            return;
+        }
+        BridgeEngine e = engine;
+        boolean connected = e != null && e.isConnected();
+        Messages.ScreenState st = e == null ? null : e.getPcScreenState();
+        long frames = e == null ? 0 : e.getPcScreenDecodedFrames();
+        long bytes = e == null ? 0 : e.getPcScreenDecodedBytes();
+        long now = SystemClock.elapsedRealtime();
+        if (scrStatFramesLast < 0 || scrStatTickMs == 0) {
+            scrStatFramesLast = frames;
+            scrStatBytesLast = bytes;
+            scrStatTickMs = now;
+        } else if (now - scrStatTickMs >= 1000) {
+            long dt = now - scrStatTickMs;
+            long df = frames - scrStatFramesLast;
+            long db = bytes - scrStatBytesLast;
+            scrStatFps = df * 1000.0 / dt;
+            scrStatKb = df > 0 ? (db / 1024.0) / df : 0;
+            scrStatFramesLast = frames;
+            scrStatBytesLast = bytes;
+            scrStatTickMs = now;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        if (!connected) {
+            sb.append("未连接电脑");
+        } else if (e != null && e.isPcScreenRequested()) {
+            sb.append("投屏中");
+        } else {
+            sb.append("已停止");
+        }
+        sb.append(" · 实测 ").append(String.format(Locale.US, "%.1f fps", scrStatFps));
+        sb.append(" · ").append(scrStatKb > 0 ? String.format(Locale.US, "%.0f KB/帧", scrStatKb) : "-- KB/帧");
+        String res = (st != null && st.running && st.width > 0)
+                ? (st.width + "x" + st.height + "@" + st.fps)
+                : ("请求 " + scrMaxWidth + " 宽");
+        sb.append(" · ").append(res);
+        if (st != null && st.error != null && st.error.length() > 0) {
+            sb.append(" · ").append(st.error);
+        }
+        if (e != null && e.getPcScreenDroppedFrames() > 0) {
+            sb.append(" · 丢帧 ").append(e.getPcScreenDroppedFrames());
+        }
+        scrStatus.setText(sb.toString());
+
+        boolean hasFrame = scrBitmap != null && !scrBitmap.isRecycled();
+        if (scrHint != null) {
+            if (hasFrame || (e != null && e.isPcScreenRequested())) {
+                scrHint.setVisibility(View.GONE);
+            } else {
+                scrHint.setVisibility(View.VISIBLE);
+                scrHint.setText(connected ? "点击「开启」后显示电脑画面" : "未连接电脑 · 连接后可开启投屏");
+            }
+        }
+    }
+
+    /** 全屏观看：弹一个 FLAG_FULLSCREEN 深色 Dialog，与页面共用同一帧序列。 */
+    private void showScreenFullscreen() {
+        if (scrFullDialog != null && scrFullDialog.isShowing()) {
+            return;
+        }
+        final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#0A0E0B"));
+
+        final ImageView view = new ImageView(this);
+        view.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        root.addView(view);
+
+        TextView btnRotate = makeOverlayButton("旋转 90°");
+        FrameLayout.LayoutParams rotLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        rotLp.gravity = Gravity.TOP | Gravity.RIGHT;
+        rotLp.rightMargin = (int) (10 * getResources().getDisplayMetrics().density);
+        rotLp.topMargin = (int) (8 * getResources().getDisplayMetrics().density);
+        root.addView(btnRotate, rotLp);
+
+        TextView btnClose = makeOverlayButton("关闭");
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        closeLp.gravity = Gravity.TOP | Gravity.LEFT;
+        closeLp.leftMargin = (int) (10 * getResources().getDisplayMetrics().density);
+        closeLp.topMargin = (int) (8 * getResources().getDisplayMetrics().density);
+        root.addView(btnClose, closeLp);
+
+        btnClose.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+        btnRotate.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                scrFullRotate = !scrFullRotate;
+                applyFullscreenBitmap(scrBitmap);
+            }
+        });
+
+        dialog.setContentView(root);
+        dialog.getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                // 关闭时解绑，避免弹窗继续持有位图
+                view.setImageDrawable(null);
+                if (scrFullRotated != null && !scrFullRotated.isRecycled()) {
+                    scrFullRotated.recycle();
+                }
+                scrFullRotated = null;
+                scrFullImage = null;
+                scrFullDialog = null;
+            }
+        });
+
+        scrFullDialog = dialog;
+        scrFullImage = view;
+        applyFullscreenBitmap(scrBitmap);
+        dialog.show();
+    }
+
+    /** 把一帧写进全屏弹窗；旋转模式会生成旋转副本并回收上一张副本。 */
+    private void applyFullscreenBitmap(Bitmap frame) {
+        if (scrFullImage == null || frame == null || frame.isRecycled()) {
+            return;
+        }
+        Bitmap oldRotated = scrFullRotated;
+        scrFullRotated = null;
+        if (scrFullRotate) {
+            Bitmap rotated = null;
+            try {
+                Matrix m = new Matrix();
+                m.postRotate(90);
+                rotated = Bitmap.createBitmap(frame, 0, 0, frame.getWidth(), frame.getHeight(), m, true);
+            } catch (Throwable t) {
+                rotated = null;
+            }
+            if (rotated != null && !rotated.isRecycled()) {
+                scrFullRotated = rotated;
+                scrFullImage.setImageBitmap(rotated);
+            } else {
+                scrFullImage.setImageBitmap(frame);
+            }
+        } else {
+            scrFullImage.setImageBitmap(frame);
+        }
+        if (oldRotated != null && !oldRotated.isRecycled()) {
+            oldRotated.recycle();
+        }
+    }
+
+    private TextView makeOverlayButton(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12f);
+        tv.setTextColor(getResources().getColor(R.color.pb_text));
+        tv.setBackgroundResource(R.drawable.bg_pill_ghost);
+        tv.setGravity(Gravity.CENTER);
+        float d = getResources().getDisplayMetrics().density;
+        tv.setPadding((int) (12 * d), (int) (6 * d), (int) (12 * d), (int) (6 * d));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        return tv;
     }
 
     private void styleOption(TextView v, boolean on) {

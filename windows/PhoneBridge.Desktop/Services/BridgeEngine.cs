@@ -69,8 +69,14 @@ public sealed class BridgeEngine : IDisposable
     private Timer? _volumeTimer;
     private Timer? _clipboardTimer;
     private string? _lastClipboardText;
+    /// <summary>剪贴板历史环形缓冲（手机可拉取最近 20 条并点选回填）。</summary>
+    private readonly ClipboardHistory _clipHistory = new();
     /// <summary>进程查看器采样器（手机端「进程」页按需请求时才采样，不常驻轮询）。</summary>
     private readonly ProcessSampler _processSampler = new();
+    /// <summary>电脑画面投屏采集器（手机端「投屏」页 screen_start/screen_stop 控制）。</summary>
+    private readonly ScreenStreamer _screenStreamer = new();
+    private readonly object _screenLock = new();
+    private string _screenStatus = "未投屏";
     private int _clipboardPolling;
     private double _lastSyncedVolume = -1;
     private long _lastVolumeErrLogTick;
@@ -259,6 +265,20 @@ public sealed class BridgeEngine : IDisposable
     public bool VideoOn => IsConnected && _session!.GetChannelState(StreamChannel.Video).IsOn;
     public bool MicrophoneOn => IsConnected && _session!.GetChannelState(StreamChannel.Microphone).IsOn;
     public bool SpeakerOn => IsConnected && _session!.GetChannelState(StreamChannel.Speaker).IsOn;
+
+    /// <summary>电脑画面是否正在投屏到手机。</summary>
+    public bool ScreenStreaming => _screenStreamer.IsRunning;
+    /// <summary>投屏状态文字（真实状态：帧数 / 实测 fps / 每帧字节 / 错误原因）。</summary>
+    public string ScreenStatus
+    {
+        get
+        {
+            lock (_screenLock)
+            {
+                return _screenStatus;
+            }
+        }
+    }
 
     public ChannelState? GetChannelState(StreamChannel channel) => IsConnected ? _session!.GetChannelState(channel) : null;
 
@@ -788,6 +808,7 @@ public sealed class BridgeEngine : IDisposable
         session.MicrophoneFrameReceived += OnMicrophoneFrameReceived;
         session.ChannelChanged += OnChannelChanged;
         session.ControlReceived += OnSessionControlReceived;
+        session.ScreenStreamRequested += OnSessionScreenStreamRequested;
         session.TouchpadFrameReceived += OnSessionTouchpadFrame;
         session.KeyboardFrameReceived += OnSessionKeyboardFrame;
         session.ErrorReceived += (_, err) => AppLog.Warn($"手机端 ERROR: {err.Code} {err.Message}");
@@ -949,9 +970,25 @@ public sealed class BridgeEngine : IDisposable
                 {
                     _lastClipboardText = control.Text; // 防回环：自己写入的内容不再回传给手机
                     bool ok = ClipboardSync.TrySetText(control.Text);
+                    _clipHistory.Add(control.Text, "phone");
                     AppLog.Info($"手机反控: 剪贴板 → 电脑（{control.Text.Length} 字符，{(ok ? "成功" : "失败")}）");
                 }
 
+                break;
+            case "clipboard_history":
+                // 手机拉取历史：返回环形缓冲快照（最新在前），纯文本，不含图片
+                _scheduler.SendControl(new ControlMessage
+                {
+                    Command = "clipboard_history",
+                    Items = _clipHistory.Snapshot().Select(x => new ClipboardEntry
+                    {
+                        Text = x.Text,
+                        Ts = x.Ts,
+                        Source = x.Source,
+                    }).ToList(),
+                    Total = _clipHistory.Count,
+                });
+                AppLog.Info($"剪贴板历史已回传: {_clipHistory.Count} 条");
                 break;
             case "volume_key":
                 if (!string.IsNullOrEmpty(control.Key))
@@ -979,6 +1016,125 @@ public sealed class BridgeEngine : IDisposable
                 AppLog.Info($"收到控制命令: {control.Command}（PC 端已忽略）");
                 break;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 电脑画面投屏（PC → 手机）：screen_start / screen_stop → ScreenFrame 帧
+    // ------------------------------------------------------------------
+
+    /// <summary>手机端「投屏」页的启停请求。会话层只分发，抓屏与编码全部由 ScreenStreamer 完成。</summary>
+    private void OnSessionScreenStreamRequested(Session session, ControlMessage control)
+    {
+        try
+        {
+            if (string.Equals(control.Command, "screen_stop", StringComparison.Ordinal))
+            {
+                AppLog.Info("手机端请求停止电脑投屏（screen_stop）");
+                StopScreenStreaming("手机端停止");
+                SendScreenState(null);
+                RaiseStateChanged();
+                return;
+            }
+
+            Session? current = _session;
+            if (current == null || current.IsClosed)
+            {
+                AppLog.Warn("screen_start 失败：当前没有活动会话");
+                SendScreenState("当前没有活动会话");
+                return;
+            }
+
+            int quality = Math.Clamp(control.Quality ?? 70, 30, 90);
+            int fps = control.Fps ?? 15;
+            if (fps != 5 && fps != 10 && fps != 15 && fps != 20) fps = 15;
+            int maxWidth = control.MaxWidth ?? 1280;
+            if (maxWidth != 640 && maxWidth != 960 && maxWidth != 1280 && maxWidth != 1920) maxWidth = 1280;
+
+            // 已在投屏时按新参数重启（手机端切档位会直接发新的 screen_start）
+            StopScreenStreaming("按新参数重启");
+
+            if (!_screenStreamer.Start(quality, fps, maxWidth, OnScreenJpeg, OnScreenStreamFailed))
+            {
+                string err = string.IsNullOrEmpty(_screenStreamer.LastError) ? "投屏启动失败" : _screenStreamer.LastError;
+                SetScreenStatus("投屏已停止：" + err);
+                SendScreenState(err);
+                RaiseStateChanged();
+                return;
+            }
+
+            SetScreenStatus($"投屏中 {_screenStreamer.OutputWidth}x{_screenStreamer.OutputHeight} @{fps}fps q{quality}");
+            AppLog.Info($"手机请求投屏: 最大宽度 {maxWidth} / fps={fps} / quality={quality}（screen_start）");
+            SendScreenState(null);
+            RaiseStateChanged();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"处理投屏请求异常: {ex.Message}");
+            StopScreenStreaming("处理异常");
+            SendScreenState(ex.Message);
+        }
+    }
+
+    /// <summary>投屏帧回调（在 ScreenStreamer 采集线程上）：把单帧 JPEG 交给当前会话发出。</summary>
+    private void OnScreenJpeg(byte[] jpeg)
+    {
+        Session? current = _session;
+        if (current == null || current.IsClosed)
+        {
+            StopScreenStreaming("会话已断开");
+            return;
+        }
+
+        if (!current.SendScreenFrame(jpeg))
+        {
+            // 发送失败（会话关闭/负载超限）立刻停流，不让采集线程空转
+            StopScreenStreaming("帧发送失败");
+            SetScreenStatus("投屏已停止：帧发送失败");
+            SendScreenState("投屏帧发送失败");
+        }
+    }
+
+    /// <summary>抓屏/编码失败回调：如实上报错误并携带 running=false 通知手机。</summary>
+    private void OnScreenStreamFailed(string error)
+    {
+        SetScreenStatus("投屏已停止：" + error);
+        AppLog.Warn($"电脑投屏异常停止: {error}");
+        SendScreenState(error);
+    }
+
+    private void StopScreenStreaming(string reason)
+    {
+        bool wasRunning = _screenStreamer.IsRunning;
+        _screenStreamer.Stop();
+        if (wasRunning)
+        {
+            AppLog.Info($"电脑投屏已停止（{reason}）：共发出 {_screenStreamer.FramesSent} 帧 / {_screenStreamer.BytesSent} 字节");
+        }
+
+        SetScreenStatus("未投屏");
+    }
+
+    private void SetScreenStatus(string status)
+    {
+        lock (_screenLock)
+        {
+            _screenStatus = status ?? string.Empty;
+        }
+    }
+
+    /// <summary>向手机回传投屏状态（screen_state）：running=true 时带真实输出分辨率与目标帧率。</summary>
+    private void SendScreenState(string? error)
+    {
+        bool running = _screenStreamer.IsRunning;
+        _ = _scheduler.SendControl(new ControlMessage
+        {
+            Command = "screen_state",
+            Running = running,
+            Width = running ? _screenStreamer.OutputWidth : null,
+            Height = running ? _screenStreamer.OutputHeight : null,
+            Fps = running ? _screenStreamer.TargetFps : null,
+            Error = string.IsNullOrEmpty(error) ? null : error,
+        });
     }
 
     private static double? TryReadDouble(Dictionary<string, JsonElement>? extra, string key)
@@ -1010,12 +1166,18 @@ public sealed class BridgeEngine : IDisposable
         session.MicrophoneFrameReceived -= OnMicrophoneFrameReceived;
         session.ChannelChanged -= OnChannelChanged;
         session.ControlReceived -= OnSessionControlReceived;
+        session.ScreenStreamRequested -= OnSessionScreenStreamRequested;
         session.TouchpadFrameReceived -= OnSessionTouchpadFrame;
         session.KeyboardFrameReceived -= OnSessionKeyboardFrame;
         _touchpad.ReleaseAll();
         _keyboard.ReleaseAll();
         session.Closed -= OnSessionClosed;
         ChannelState[] previousStates = session.GetAllChannelStates();
+        // 主会话断开时立刻停掉投屏，避免采集线程继续抓屏
+        if (ReferenceEquals(_session, session) || _session == null)
+        {
+            StopScreenStreaming("主会话断开");
+        }
         PostWork(() =>
         {
             Session? current = _session;
@@ -1134,6 +1296,8 @@ public sealed class BridgeEngine : IDisposable
             _micLevel = 0;
             _micLevelTick = Stopwatch.GetTimestamp();
         }
+
+        StopScreenStreaming("停止全部通道");
     }
 
     // ------------------------------------------------------------------
@@ -1751,6 +1915,7 @@ public sealed class BridgeEngine : IDisposable
             }
 
             _lastClipboardText = cur;
+            _clipHistory.Add(cur, "pc");
             bool sent = _scheduler.SendControl(new ControlMessage
             {
                 Command = "clipboard",

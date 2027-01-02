@@ -100,6 +100,8 @@ public sealed class Session
     private const int AudioQueueCapacity = 16;
     private const int ControlQueueCapacity = 64;
     private const int HeartbeatQueueCapacity = 16;
+    /// <summary>投屏队列上限 2 帧：解码端来不及消费时丢最旧帧，绝不堆积。</summary>
+    private const int ScreenQueueCapacity = 2;
 
     private sealed class ChannelSlot
     {
@@ -125,13 +127,14 @@ public sealed class Session
     private readonly TaskCompletionSource _closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly SemaphoreSlim _sendSignal = new(0);
-    private readonly int[] _seq = new int[5];
+    private readonly int[] _seq = new int[6];
 
     private readonly BoundedQueue<OutboundFrame> _controlQueue;
     private readonly BoundedQueue<OutboundFrame> _videoQueue;
     private readonly BoundedQueue<OutboundFrame> _micQueue;
     private readonly BoundedQueue<OutboundFrame> _speakerQueue;
     private readonly BoundedQueue<OutboundFrame> _heartbeatQueue;
+    private readonly BoundedQueue<OutboundFrame> _screenQueue;
     private long _totalBytesSent;
 
     private readonly object _stateLock = new();
@@ -190,6 +193,7 @@ public sealed class Session
         _micQueue = new BoundedQueue<OutboundFrame>(AudioQueueCapacity, SignalSender);
         _speakerQueue = new BoundedQueue<OutboundFrame>(AudioQueueCapacity, SignalSender);
         _heartbeatQueue = new BoundedQueue<OutboundFrame>(HeartbeatQueueCapacity, SignalSender);
+        _screenQueue = new BoundedQueue<OutboundFrame>(ScreenQueueCapacity, SignalSender);
 
         _slots[(int)StreamChannel.Video] = new ChannelSlot { Video = (options.VideoConfig ?? new VideoConfig()).Normalized() };
         _slots[(int)StreamChannel.Microphone] = new ChannelSlot { Audio = NormalizeMic(options.MicConfig ?? new AudioConfig { SampleRate = 44100, Channels = 1 }) };
@@ -227,6 +231,11 @@ public sealed class Session
     public event Action<Session, StatsMessage>? RemoteStatsReceived;
 
     public event Action<Session, ControlMessage>? ControlReceived;
+    /// <summary>
+    /// 手机请求开启/停止电脑画面投屏（CONTROL screen_start / screen_stop）。
+    /// 会话层只做分发，抓屏与编码由宿主（Desktop BridgeEngine + ScreenStreamer）负责。
+    /// </summary>
+    public event Action<Session, ControlMessage>? ScreenStreamRequested;
     /// <summary>手机触控板原始触点帧（MessageTypes.Touchpad = 0x61），在读帧线程上同步分发以保证触点顺序。</summary>
     public event Action<Session, byte[]>? TouchpadFrameReceived;
     /// <summary>手机键盘输入帧（MessageTypes.Keyboard = 0x62），在读帧线程上同步分发以保证按键顺序。</summary>
@@ -336,7 +345,7 @@ public sealed class Session
 
     internal uint NextSeq(byte channel)
     {
-        int idx = channel <= 4 ? channel : 0;
+        int idx = channel < _seq.Length ? channel : 0;
         return unchecked((uint)(Interlocked.Increment(ref _seq[idx]) - 1));
     }
 
@@ -442,6 +451,22 @@ public sealed class Session
             Interlocked.Increment(ref _droppedVideo);
         }
 
+        return true;
+    }
+
+    /// <summary>发送电脑画面投屏帧（JPEG，电脑 → 手机）。队列上限 2，满丢最旧，绝不堆积。</summary>
+    public bool SendScreenFrame(byte[] jpeg)
+    {
+        if (_closeStarted != 0 || jpeg == null || jpeg.Length == 0 || jpeg.Length > ProtocolConstants.MaxPayloadLength) return false;
+        var item = new OutboundFrame
+        {
+            Type = MessageTypes.ScreenFrame,
+            Channel = Channels.Screen,
+            Flags = FrameFlags.None,
+            Timestamp = unchecked(Environment.TickCount64 * 1000L),
+            Payload = jpeg,
+        };
+        _screenQueue.Enqueue(item, out _);
         return true;
     }
 
@@ -552,11 +577,12 @@ public sealed class Session
     public int PendingAudioCount => _micQueue.Count + _speakerQueue.Count;
     public int PendingVideoCount => _videoQueue.Count;
     public int PendingControlCount => _controlQueue.Count;
+    public int PendingScreenCount => _screenQueue.Count;
     public long TotalBytesSent => Interlocked.Read(ref _totalBytesSent);
 
     private bool TryDequeueNext(out OutboundFrame item)
     {
-        // 严格优先级：心跳/心跳ACK（防看门狗误断） > 控制帧 > 麦克风/扬声器音频 > 视频
+        // 严格优先级：心跳/心跳ACK（防看门狗误断） > 控制帧 > 麦克风/扬声器音频 > 投屏 > 视频
         if (_heartbeatQueue.TryDequeue(out item)) return true;
         if (_controlQueue.TryDequeue(out item))
         {
@@ -565,6 +591,7 @@ public sealed class Session
         }
         if (_micQueue.TryDequeue(out item)) return true;
         if (_speakerQueue.TryDequeue(out item)) return true;
+        if (_screenQueue.TryDequeue(out item)) return true;
         if (_videoQueue.TryDequeue(out item)) return true;
         item = default;
         return false;
@@ -896,6 +923,11 @@ public sealed class Session
         EnqueueControlFrame(MessageTypes.StreamState, ProtocolJson.SerializeToUtf8Bytes(message));
     }
 
+    /// <summary>手机端投屏启停命令（screen_start / screen_stop）。</summary>
+    private static bool IsScreenStreamCommand(ControlMessage msg)
+        => string.Equals(msg.Command, "screen_start", StringComparison.Ordinal)
+           || string.Equals(msg.Command, "screen_stop", StringComparison.Ordinal);
+
     private void HandleSetSpeakerConfig(ControlMessage msg)
     {
         if (msg.SampleRate is not int sr || msg.Channels is not int ch ||
@@ -1064,6 +1096,20 @@ public sealed class Session
                     if (string.Equals(control.Command, "set_speaker_config", StringComparison.Ordinal))
                     {
                         HandleSetSpeakerConfig(control);
+                    }
+                    else if (IsScreenStreamCommand(control))
+                    {
+                        // 投屏启停交给宿主（Desktop BridgeEngine）处理：会话层不抓屏、不编码
+                        try
+                        {
+                            ScreenStreamRequested?.Invoke(this, control);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLog.Error($"[会话 {SessionShortId}] ScreenStreamRequested 处理异常", ex);
+                        }
+
+                        break;
                     }
                     else
                     {

@@ -55,6 +55,14 @@ public final class Messages {
     public static final String CMD_PROCESS_LIST = "process_list";
     /** 双向：结束进程（手机发 pid，电脑回 ok/error/target）。 */
     public static final String CMD_PROCESS_KILL = "process_kill";
+    /** 手机 → 电脑：开启电脑画面实时投屏（quality 30~90 / fps 5,10,15,20 / maxWidth 640,960,1280,1920）。 */
+    public static final String CMD_SCREEN_START = "screen_start";
+    /** 手机 → 电脑：停止电脑画面投屏。 */
+    public static final String CMD_SCREEN_STOP = "screen_stop";
+    /** 电脑 → 手机：投屏状态（running / width / height / fps / error）。 */
+    public static final String CMD_SCREEN_STATE = "screen_state";
+    /** 手机 → 电脑：拉取剪贴板历史；电脑 → 手机：返回 items 数组。 */
+    public static final String CMD_CLIPBOARD_HISTORY = "clipboard_history";
 
     // ---------------------------------------------------------------------
     // 通用辅助
@@ -316,7 +324,7 @@ public final class Messages {
         public String model = "";
         public String osVersion = "";
         public int sdk = 0;
-        public String appVersion = "1.2.34";
+        public String appVersion = "1.2.35";
         public String pin = "";
         /** 本连接使用的物理链路：wifi / usb / bt。 */
         public String link = "wifi";
@@ -701,6 +709,13 @@ public final class Messages {
         return o;
     }
 
+    /** 剪贴板历史：手机向电脑拉取最近 20 条（请求无参数，响应见 {@link ClipboardHistory}）。 */
+    public static JSONObject controlClipboardHistory() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_CLIPBOARD_HISTORY);
+        return o;
+    }
+
     /** 双向剪贴板同步：text 为纯文本内容。 */
     public static JSONObject controlClipboard(String text) {
         JSONObject o = new JSONObject();
@@ -926,6 +941,47 @@ public final class Messages {
         }
     }
 
+    /** 电脑 → 手机：剪贴板历史快照（纯文本，最新在前，已去重）。 */
+    public static class ClipboardHistory {
+        public final java.util.List<Entry> items = new java.util.ArrayList<Entry>();
+        public long updatedAtMs = 0;
+
+        public static ClipboardHistory fromJson(JSONObject c) {
+            ClipboardHistory h = new ClipboardHistory();
+            if (c == null) {
+                return h;
+            }
+            JSONArray arr = c.optJSONArray("items");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) {
+                        continue;
+                    }
+                    String text = o.optString("text", "");
+                    if (text == null || text.length() == 0) {
+                        continue;
+                    }
+                    Entry e = new Entry();
+                    e.text = text;
+                    e.ts = o.optLong("ts", 0);
+                    String src = o.optString("source", "pc");
+                    e.source = src == null || src.length() == 0 ? "pc" : src;
+                    h.items.add(e);
+                }
+            }
+            h.updatedAtMs = System.currentTimeMillis();
+            return h;
+        }
+
+        /** 单条剪贴板历史（source：pc = 电脑复制，phone = 手机复制）。 */
+        public static class Entry {
+            public String text = "";
+            public long ts = 0;
+            public String source = "pc";
+        }
+    }
+
     public static JSONObject controlSetCamera(String facing) {
         JSONObject o = new JSONObject();
         put(o, "command", CMD_SET_CAMERA);
@@ -966,6 +1022,48 @@ public final class Messages {
         JSONObject o = new JSONObject();
         put(o, "command", CMD_REQUEST_KEYFRAME);
         return o;
+    }
+
+    /** 手机请求电脑开启画面投屏：quality 30~90，fps 5/10/15/20，maxWidth 640/960/1280/1920。 */
+    public static JSONObject controlScreenStart(int quality, int fps, int maxWidth) {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SCREEN_START);
+        put(o, "quality", Math.max(30, Math.min(90, quality)));
+        put(o, "fps", fps <= 0 ? 15 : fps);
+        put(o, "maxWidth", maxWidth <= 0 ? 1280 : maxWidth);
+        return o;
+    }
+
+    /** 手机请求电脑停止画面投屏。 */
+    public static JSONObject controlScreenStop() {
+        JSONObject o = new JSONObject();
+        put(o, "command", CMD_SCREEN_STOP);
+        return o;
+    }
+
+    /** 电脑 → 手机：投屏状态（screen_state，running=false 时 error 为真实失败原因）。 */
+    public static class ScreenState {
+        public boolean running = false;
+        public int width = 0;
+        public int height = 0;
+        public int fps = 0;
+        public String error = "";
+        public boolean valid = false;
+
+        public static ScreenState fromJson(JSONObject c) {
+            ScreenState s = new ScreenState();
+            if (c == null) {
+                return s;
+            }
+            s.running = c.optBoolean("running", false);
+            s.width = Math.max(0, c.optInt("width", 0));
+            s.height = Math.max(0, c.optInt("height", 0));
+            s.fps = Math.max(0, c.optInt("fps", 0));
+            String e = c.optString("error", "");
+            s.error = e == null ? "" : e;
+            s.valid = true;
+            return s;
+        }
     }
 
     /** 手机请求电脑进程列表：sort ∈ cpu/mem/name/pid，limit 为条数上限。 */

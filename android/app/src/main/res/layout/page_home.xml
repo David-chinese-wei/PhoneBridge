@@ -16,8 +16,9 @@
         android:layout_height="match_parent"
         android:orientation="horizontal">
 
-        <!-- 左列 -->
+        <!-- 左列（首屏卡片顺序由设置页「界面模块」控制） -->
         <LinearLayout
+            android:id="@+id/homeLeftCol"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginRight="6dp"
@@ -26,6 +27,7 @@
 
             <!-- CPU 卡（占左列一半高度） -->
             <LinearLayout
+                android:id="@+id/cardCpu"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
@@ -38,6 +40,12 @@
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
+
+                    <View
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_marginRight="6dp"
+                        android:background="@drawable/bg_dot_lime" />
 
                     <TextView
                         android:layout_width="0dp"
@@ -205,6 +213,7 @@
 
             <!-- GPU 卡（占左列另一半高度，与 CPU 卡分开独立展示） -->
             <LinearLayout
+                android:id="@+id/cardGpu"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_marginTop="4dp"
@@ -218,6 +227,12 @@
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
+
+                    <View
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_marginRight="6dp"
+                        android:background="@drawable/bg_dot_lime" />
 
                     <TextView
                         android:layout_width="0dp"
@@ -280,6 +295,7 @@
 
             <!-- 桌面小工具：翻页时钟 / 音乐播放器（已移除快捷操作行，卡片按内容自适应高度） -->
             <LinearLayout
+                android:id="@+id/boxTools"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"

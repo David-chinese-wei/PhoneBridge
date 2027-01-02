@@ -278,6 +278,12 @@ public sealed class ControlMessage
     public int? Width { get; set; }
     public int? Height { get; set; }
     public int? Fps { get; set; }
+    /// <summary>screen_state 命令：电脑投屏是否正在运行。</summary>
+    public bool? Running { get; set; }
+    /// <summary>screen_start 命令：JPEG 质量 30..90。</summary>
+    public int? Quality { get; set; }
+    /// <summary>screen_start 命令：投屏最大宽度 640/960/1280/1920。</summary>
+    public int? MaxWidth { get; set; }
     public string? Facing { get; set; }
     public bool? On { get; set; }
     public int? SampleRate { get; set; }
@@ -345,6 +351,8 @@ public sealed class ControlMessage
     public bool? Ok { get; set; }
     /// <summary>clipboard 命令：同步的纯文本内容。</summary>
     public string? Text { get; set; }
+    /// <summary>clipboard_history 响应：最近剪贴板条目（最新在前，已去重）。</summary>
+    public List<ClipboardEntry>? Items { get; set; }
     /// <summary>screenshot_data 命令：本次截图请求 id。</summary>
     public string? Id { get; set; }
     /// <summary>screenshot_data 命令：图片 MIME（image/jpeg）。</summary>
@@ -356,6 +364,16 @@ public sealed class ControlMessage
     /// <summary>扩展字段（如 link_plan 的 routes / link_mbps / audio_priority）。</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+/// <summary>clipboard_history 响应中的单条剪贴板历史（真实收发记录）。</summary>
+public sealed class ClipboardEntry
+{
+    public string Text { get; set; } = string.Empty;
+    /// <summary>入队时间（Unix 毫秒）。</summary>
+    public long Ts { get; set; }
+    /// <summary>来源：pc = 电脑复制，phone = 手机复制。</summary>
+    public string Source { get; set; } = "pc";
 }
 
 /// <summary>process_list 响应中的单条进程信息（全部来自本机真实采样）。</summary>
