@@ -9,7 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>PhoneBridge.Linux</RootNamespace>
     <AssemblyName>PhoneBridge</AssemblyName>
-    <Version>1.2.37</Version>
+    <Version>1.2.38</Version>
     <Company>点星科技</Company>
     <Product>PhoneBridge</Product>
     <Description>PhoneBridge Linux 桌面客户端：手机摄像头/麦克风/扬声器共享，Wi-Fi/USB/蓝牙多链路，触控板与键盘</Description>

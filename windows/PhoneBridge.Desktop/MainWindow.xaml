@@ -81,7 +81,7 @@
                 <!-- 底部版本 -->
                 <StackPanel Grid.Row="2" Margin="24,0,24,20">
                     <Border Height="1" Background="{StaticResource BorderSoftBrush}" Margin="0,0,0,14" />
-                    <TextBlock x:Name="VersionText" Text="版本 1.2.37" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                    <TextBlock x:Name="VersionText" Text="版本 1.2.38" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
                     <TextBlock Text="PhoneBridge Core Protocol v1" FontSize="10" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0" />
                 </StackPanel>
             </Grid>
